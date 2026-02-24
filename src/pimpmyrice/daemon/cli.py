@@ -6,8 +6,17 @@ import os
 import signal
 import subprocess
 import sys
+import warnings
 from contextlib import nullcontext
 from importlib.metadata import PackageNotFoundError, version
+
+# Python 3.13 surfaces SyntaxWarning in docopt's legacy regex strings.
+warnings.filterwarnings(
+    "ignore",
+    message=r"invalid escape sequence.*",
+    category=SyntaxWarning,
+    module=r"docopt",
+)
 
 from docopt import DocoptExit, docopt
 from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
