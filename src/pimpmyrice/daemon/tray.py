@@ -30,14 +30,18 @@ class NoopTray:
 
 class TrayIcon:
     def __init__(self) -> None:
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
+
         try:
+            import pystray
             from PIL import Image
             from pystray import Icon, Menu, MenuItem
         except Exception as exc:  # pragma: no cover
             raise RuntimeError("tray dependencies not installed") from exc
 
-        pystray_logger = logging.getLogger("pystray")
-        pystray_logger.addFilter(_PystrayDockNoiseFilter())
+        logging.getLogger("pystray").addFilter(_PystrayDockNoiseFilter())
+        logging.getLogger("pystray._xorg").addFilter(_PystrayDockNoiseFilter())
 
         if (
             os.environ.get("XDG_SESSION_TYPE") == "wayland"
@@ -46,6 +50,14 @@ class TrayIcon:
             log.warning(
                 "Wayland tray support is limited without GI/AppIndicator; "
                 "install system tray libs for reliable tray docking."
+            )
+
+        if (
+            os.environ.get("XDG_SESSION_TYPE") == "wayland"
+            and pystray.Icon.__module__.endswith("._xorg")
+        ):
+            raise RuntimeError(
+                "pystray is using Xorg backend on Wayland; AppIndicator backend is required"
             )
 
         exe = shutil.which(GUI_CMD)
