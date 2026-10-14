@@ -93,6 +93,8 @@ class ModuleManager:
         2. theme_apply: parallel execution, main theming actions
         3. after_theme_apply: runs after theme_apply completes
 
+        Failed or skipped modules do not execute their remaining stages.
+
         Args:
             theme_dict (AttrDict): Generated theme dictionary.
             include_modules (list[str] | None): Allowlist of module names.
@@ -114,7 +116,7 @@ class ModuleManager:
 
             modules_state: dict[str, ModuleState] = {}
             before_runners = []
-            theme_runners = []
+            apply_runners = []
             after_runners = []
 
             for module_name, module in self.modules.items():
@@ -141,12 +143,12 @@ class ModuleManager:
                 if module.on_events.before_theme_apply:
                     before_runners.append(module_name)
                 if module.on_events.theme_apply:
-                    theme_runners.append(module_name)
+                    apply_runners.append(module_name)
                 if module.on_events.after_theme_apply:
                     after_runners.append(module_name)
 
             if (
-                len(theme_runners) == 0
+                len(apply_runners) == 0
                 and len(before_runners) == 0
                 and len(after_runners) == 0
             ):
@@ -162,6 +164,9 @@ class ModuleManager:
                     modules_state,
                     self.modules[name].execute_before_theme_apply(deepcopy(theme_dict)),
                 )
+                if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
+                    continue
+
                 if mod_res and isinstance(mod_res, AttrDict):
                     theme_dict = mod_res
 
@@ -173,7 +178,12 @@ class ModuleManager:
                 )
 
             # Stage 2: theme_apply (parallel)
-            log.debug(f"running theme_apply for {len(theme_runners)} modules")
+            apply_runners = [
+                name
+                for name in apply_runners
+                if modules_state[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
+            ]
+            log.debug(f"running theme_apply for {len(apply_runners)} modules")
             theme_tasks = [
                 module_context_wrapper(
                     name,
@@ -182,7 +192,7 @@ class ModuleManager:
                         theme_dict, modules_state=modules_state, out_dir=out_dir
                     ),
                 )
-                for name in theme_runners
+                for name in apply_runners
             ]
 
             for t in asyncio.as_completed(theme_tasks):
@@ -193,6 +203,11 @@ class ModuleManager:
                     log.error(str(e))
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
+            after_runners = [
+                name
+                for name in after_runners
+                if modules_state[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
+            ]
             log.debug(f"running after_theme_apply for {len(after_runners)} modules")
             for name in after_runners:
                 await module_context_wrapper(
