@@ -12,16 +12,28 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+_REFERENCE_PATTERN = re.compile(
+    r"{{.*?}}|{%.*?%}|{\#.*?\#}|"
+    r"\$(?P<reference>[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)",
+    re.DOTALL,
+)
+
+
+def _convert_string(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        reference = match.group("reference")
+        # Existing Jinja expressions, statements, and comments stay unchanged.
+        return "{{" + reference + "}}" if reference is not None else match.group(0)
+
+    return _REFERENCE_PATTERN.sub(replace, value)
+
 
 def _has_old_syntax(data: dict[str, Any]) -> bool:
     """Check if data contains $var references (not {{...}})."""
-    old_ref_pattern = re.compile(r"\$[a-zA-Z_][a-zA-Z0-9_]*")
 
     def contains_old_ref(value: Any) -> bool:
         if isinstance(value, str):
-            if "{{" in value and "}}" in value:
-                return False
-            return bool(old_ref_pattern.search(value))
+            return _convert_string(value) != value
         elif isinstance(value, dict):
             return any(contains_old_ref(v) for v in value.values())
         elif isinstance(value, list):
@@ -34,9 +46,7 @@ def _has_old_syntax(data: dict[str, Any]) -> bool:
 def _convert_refs_recursively(value: Any) -> Any:
     """Convert $var references to {{var}} in values."""
     if isinstance(value, str):
-        if "{{" in value and "}}" in value:
-            return value
-        return re.sub(r"\$([a-zA-Z_][a-zA-Z0-9_]*)", r"{{\1}}", value)
+        return _convert_string(value)
     elif isinstance(value, dict):
         return {k: _convert_refs_recursively(v) for k, v in value.items()}
     elif isinstance(value, list):
