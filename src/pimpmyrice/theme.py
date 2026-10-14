@@ -402,10 +402,11 @@ class ThemeManager:
             raise Exception(f'"{theme.path}" not in "{THEMES_DIR}"')
 
         shutil.rmtree(theme.path)
+        self.themes.pop(theme_name)
 
         if theme_name == self.config.theme:
             self.config.theme = None
-        self.themes.pop(theme_name)
+            self.save_config()
 
         log.info(f'theme "{theme_name}" deleted')
 
