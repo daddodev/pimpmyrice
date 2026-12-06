@@ -269,6 +269,7 @@ class ModuleManager:
     async def rewrite_modules(
         self,
         name_includes: str | None = None,
+        names: list[str] | None = None,
     ) -> None:
         """
         Rewrite module manifests from in-memory state.
@@ -276,11 +277,24 @@ class ModuleManager:
         Args:
             name_includes (str | None): Restrict to modules whose name contains
                 this substring. Defaults to None.
+            names (list[str] | None): Only modules with exactly these names.
+                Defaults to None, meaning every module.
 
         Returns:
             None
+
+        Raises:
+            Exception: If a name in `names` is not a module.
         """
+        if names:
+            for module_name in names:
+                if module_name not in self.modules:
+                    raise Exception(f'module "{module_name}" not found')
+
         for module in self.modules.values():
+            if names and module.name not in names:
+                continue
+
             if name_includes and name_includes not in module.name:
                 continue
 

@@ -43,8 +43,14 @@ async def process_args(tm: ThemeManager, args: dict[str, Any]) -> None:
     elif modules := args["--exclude-modules"]:
         options["exclude_modules"] = modules.split(",")
 
+    # The first branch whose key is set wins, so commands that share a word
+    # with another command ("theme gen", "theme regen", "mode list",
+    # "theme rewrite") must come before the branch for that word.
     if args["list"]:
-        if args["module"]:
+        if args["mode"]:
+            await tm.list_modes()
+            return
+        elif args["module"]:
             await tm.mm.list_modules()
             return
         elif args["theme"]:
@@ -74,6 +80,36 @@ async def process_args(tm: ThemeManager, args: dict[str, Any]) -> None:
         await tm.apply_theme(**options)
         return
 
+    elif args["gen"]:
+        a = {}
+
+        if args["--name"]:
+            a["name"] = args["--name"]
+
+        if tags:
+            a["tags"] = tags
+
+        if apply := args["--apply"]:
+            a["apply"] = apply
+
+        for img in args["IMAGE"]:
+            await tm.generate_theme(image=img, **a)
+        return
+
+    elif args["regen"]:
+        await tm.rewrite_themes(regen_colors=True, names=args["THEMES"])
+        return
+
+    elif args["rewrite"]:
+        if args["theme"] or args["themes"]:
+            await tm.rewrite_themes(name_includes=args["--name"], names=args["THEMES"])
+            return
+        elif args["module"] or args["modules"]:
+            await tm.mm.rewrite_modules(
+                name_includes=args["--name"], names=args["MODULES"]
+            )
+            return
+
     elif args["theme"]:
         if args["set"]:
             await tm.apply_theme(theme_name=args["THEME"], **options)
@@ -94,10 +130,6 @@ async def process_args(tm: ThemeManager, args: dict[str, Any]) -> None:
             await tm.export_theme(
                 args["THEME"], out_dir=Path(args["OUT_DIR"]).absolute(), **options
             )
-            return
-
-        elif args["rewrite"]:
-            await tm.rewrite_themes(name_includes=args["--name"])
             return
 
     elif args["module"]:
@@ -134,10 +166,6 @@ async def process_args(tm: ThemeManager, args: dict[str, Any]) -> None:
                 await tm.mm.set_enabled(module_name, False)
             return
 
-        elif args["rewrite"]:
-            await tm.mm.rewrite_modules(name_includes=args["--name"])
-            return
-
         elif args["script"]:
             await tm.mm.run_module_script(
                 tm,
@@ -165,22 +193,6 @@ async def process_args(tm: ThemeManager, args: dict[str, Any]) -> None:
         await tm.set_mode(mode)
         return
 
-    elif args["gen"]:
-        a = {}
-
-        if args["--name"]:
-            a["name"] = args["--name"]
-
-        if tags:
-            a["tags"] = tags
-
-        if apply := args["--apply"]:
-            a["apply"] = apply
-
-        for img in args["IMAGE"]:
-            await tm.generate_theme(image=img, **a)
-        return
-
     elif args["info"]:
         # TODO use Rich Table?
         msg = f"""🍙 PimpMyRice {version("pimpmyrice")}
@@ -191,11 +203,6 @@ modules: {len(tm.mm.modules)}
 """
 
         log.info(msg)
-        return
-
-    elif args["regen"]:
-        for theme_name in args["THEMES"]:
-            await tm.rewrite_themes(regen_colors=True, name_includes=theme_name)
         return
 
     log.error("not implemented")
