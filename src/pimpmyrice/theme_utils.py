@@ -162,6 +162,19 @@ class ThemeConfig(BaseModel):
     disabled_modules: list[str] = []
 
 
+def read_config() -> ThemeConfig:
+    """
+    Load the config file, or the defaults when there is none.
+
+    Returns:
+        ThemeConfig: The config on disk.
+    """
+    migrate_json_to_yaml(CONFIG_FILE)
+    if not CONFIG_FILE.exists():
+        return ThemeConfig()
+    return ThemeConfig(**load_yaml(CONFIG_FILE))
+
+
 def edit_config(edit: Callable[[dict[str, Any]], None]) -> ThemeConfig:
     """
     Change the config file from its content on disk, not from memory.

@@ -91,11 +91,8 @@ class ThemeManager:
         Returns:
             ThemeConfig: Current configuration (theme/mode, etc.).
         """
-        migrate_json_to_yaml(CONFIG_FILE)
-        if CONFIG_FILE.exists():
-            config = ThemeConfig(**load_yaml(CONFIG_FILE))
-        else:
-            config = ThemeConfig()
+        config = tutils.read_config()
+        if not CONFIG_FILE.exists():
             save_yaml(CONFIG_FILE, config.model_dump(mode="json"))
         if config.theme not in self.themes:
             config.theme = None

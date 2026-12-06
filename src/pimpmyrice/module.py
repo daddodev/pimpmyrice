@@ -26,7 +26,7 @@ from pimpmyrice.module_utils import (
     module_context_wrapper,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module
-from pimpmyrice.theme_utils import ThemeConfig, edit_config
+from pimpmyrice.theme_utils import ThemeConfig, edit_config, read_config
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
 if TYPE_CHECKING:
@@ -89,9 +89,10 @@ class ModuleManager:
             None
         """
         module = parse_module(module_dir, lambda name: self.set_disabled(name, True))
-        module.enabled = module.name not in self.config.disabled_modules
-
         self.modules[module.name] = module
+        # A long-running daemon loads modules long after its config: the
+        # file on disk says which are disabled now.
+        self.sync_disabled(read_config().disabled_modules)
         log.debug(f'module "{module.name}" loaded')
 
     def sync_disabled(self, disabled_modules: list[str]) -> None:

@@ -528,3 +528,17 @@ async def test_config_saves_start_from_disk(
     with pytest.raises(OSError):
         await stale.mm.create_module("rmw_new")
     assert not (MODULES_DIR / "rmw_new").exists()
+
+
+def test_load_module_reads_disabled_from_disk(make_module: MakeModule) -> None:
+    daemon = ThemeManager()
+    # another process disables a module the daemon has not loaded yet
+    config = load_yaml(CONFIG_FILE)
+    config["disabled_modules"] = [*config["disabled_modules"], "late_module"]
+    save_yaml(CONFIG_FILE, config)
+    module_dir = make_module("late_module", "{}\n")
+
+    daemon.mm.load_module(module_dir)
+
+    assert not daemon.mm.modules["late_module"].enabled
+    assert "late_module" in daemon.config.disabled_modules
