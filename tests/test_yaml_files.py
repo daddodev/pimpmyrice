@@ -12,7 +12,7 @@ os.environ.pop("XDG_CONFIG_HOME", None)
 os.environ.pop("XDG_CACHE_HOME", None)
 os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, STYLES_DIR, THEMES_DIR
-from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.files import create_config_dirs, load_yaml, same_data, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
 from pimpmyrice.theme import ThemeManager
 
@@ -280,3 +280,55 @@ def test_backup_never_overwrites(
         json_migrations._rename_no_replace(tmp_path / "y.json", tmp_path / "y.json.bak")
     assert (tmp_path / "y.json.bak").read_text() == "raced"
     assert (tmp_path / "y.json").read_text() == "y"
+
+
+def test_save_yaml_falls_back_to_a_fresh_dump(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    file = tmp_path / "data.yaml"
+
+    # ruamel's YAML 1.1 reads a bare y as true, PyYAML as "y"
+    file.write_text("# comment\ny: 1\nn: [y]\n")
+    data = {"y": 2, "n": ["y"], 1: "one", True: "true"}
+    with caplog.at_level(logging.WARNING):
+        save_yaml(file, data)
+    assert same_data(load_yaml(file), data)
+    assert "comments" in caplog.text and str(file) in caplog.text
+
+    # updating through an alias changes both places, which no longer reads
+    # back as the data
+    file.write_text("a: &x [1]\nb: *x\n")
+    data = {"a": [1], "b": [1, 2]}
+    save_yaml(file, data)
+    assert load_yaml(file) == data
+
+
+def test_same_data_is_strict() -> None:
+    assert same_data({1: [1.0]}, {1: [1.0]})
+    assert not same_data({1: "x"}, {True: "x"})
+    assert not same_data([1], [1.0])
+    assert not same_data({"a": 1}, {"a": True})
+
+
+def test_dropped_key_keeps_following_comments(tmp_path: Path) -> None:
+    file = tmp_path / "data.yaml"
+    file.write_text(
+        "a: 1\n"
+        "b:\n"
+        "    c: 2\n"
+        "drop_middle: 3  # inline, may go\n"
+        "# after middle\n"
+        "seq:\n"
+        "-   x\n"
+        "drop_last: 4\n"
+        "# after last\n"
+    )
+    data = {"a": 1, "b": {"c": 2}, "seq": ["x"]}
+
+    save_yaml(file, data)
+
+    text = file.read_text()
+    assert load_yaml(file) == data
+    assert "# after middle" in text
+    assert "# after last" in text
+    assert "drop" not in text

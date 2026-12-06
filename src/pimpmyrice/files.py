@@ -143,14 +143,49 @@ def _kind(value: Any) -> type:
     return type(value)
 
 
-def _same_data(a: Any, b: Any) -> bool:
+def same_data(a: Any, b: Any) -> bool:
+    """
+    Compare loaded YAML data, with strict types for keys and values.
+
+    1 and True, or 1 and 1.0, differ here although Python finds them equal.
+    """
     if _kind(a) is not _kind(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(_same_data(a[k], b[k]) for k in a)
+        b_keys = {(_kind(k), k): k for k in b}
+        return len(a) == len(b_keys) and all(
+            (_kind(k), k) in b_keys and same_data(v, b[b_keys[_kind(k), k]])
+            for k, v in a.items()
+        )
     if isinstance(a, list):
-        return len(a) == len(b) and all(map(_same_data, a, b))
+        return len(a) == len(b) and all(map(same_data, a, b))
     return bool(a == b)
+
+
+def _add_comment_after(node: Any, key: Any, text: str) -> None:
+    """Add full comment lines after the entry of a ruamel mapping or sequence."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    value = node[key]
+    # ruamel prints the comments after a block collection from its last entry
+    if (
+        isinstance(value, (CommentedMap, CommentedSeq))
+        and value
+        and not value.fa.flow_style()
+    ):
+        last = next(reversed(value)) if isinstance(value, dict) else len(value) - 1
+        _add_comment_after(value, last, text)
+        return
+
+    position = 2 if isinstance(node, dict) else 0
+    slot = node.ca.items.setdefault(key, [None] * 4)
+    token = slot[position]
+    if token is None:
+        slot[position] = CommentToken(f"\n{text}", CommentMark(0), None)
+    else:
+        token.value = token.value + text
 
 
 def _drop_key(node: Any, key: Any) -> None:
@@ -164,20 +199,19 @@ def _drop_key(node: Any, key: Any) -> None:
     del node[key]
 
     # ruamel stores the full-line comments that follow an entry with that
-    # entry, so deleting it would delete them too. They move in front of the
-    # next key, or to the end of the mapping.
+    # entry, so deleting it would delete them too. They move to the entry
+    # before it; an inline comment on the deleted line goes with it.
     token = slot[2] if slot and len(slot) > 2 else None
     if token is None or "\n" not in token.value:
         return
     rest = token.value.split("\n", 1)[1]
     if not rest.strip():
         return
-    comment = CommentToken(rest, CommentMark(0), None)
-    if index + 1 < len(keys):
-        next_slot = node.ca.items.setdefault(keys[index + 1], [None] * 4)
-        next_slot[1] = [comment, *(next_slot[1] or [])]
-    else:
-        node.ca.end = [comment, *(node.ca.end or [])]
+    if index > 0:
+        _add_comment_after(node, keys[index - 1], rest)
+    elif len(keys) > 1:
+        next_slot = node.ca.items.setdefault(keys[1], [None] * 4)
+        next_slot[1] = [CommentToken(rest, CommentMark(0), None), *(next_slot[1] or [])]
 
 
 def _update_node(old: Any, new: Any) -> Any:
@@ -203,7 +237,7 @@ def _update_node(old: Any, new: Any) -> Any:
             else:
                 old.append(value)
         return old
-    return old if _same_data(old, new) else new
+    return old if same_data(old, new) else new
 
 
 def _schema_ref(file: Path) -> str | None:
@@ -221,14 +255,99 @@ def _schema_ref(file: Path) -> str | None:
         return schema_file.as_uri()
 
 
+def _round_trip_yaml() -> Any:
+    # ruamel is slower to import than PyYAML and only saves need it
+    from ruamel.yaml import YAML
+
+    rt = YAML(typ="rt")
+    # PyYAML reads YAML 1.1, so ruamel must read and quote values such as
+    # "yes" or "1:30" the way 1.1 does. Version 1.1 also makes it emit a
+    # "%YAML 1.1" directive, removed in _dump.
+    rt.version = (1, 1)
+    rt.allow_duplicate_keys = True
+    rt.indent(mapping=4, sequence=4, offset=0)
+    # wrapped lines would split long commands
+    rt.width = 1 << 16
+    return rt
+
+
+def _dump(document: Any) -> str:
+    stream = io.StringIO()
+    _round_trip_yaml().dump(document, stream)
+    return stream.getvalue().removeprefix("%YAML 1.1\n---\n")
+
+
+def _reads_back(dump: str, data: dict[str, Any]) -> bool:
+    loaded = yaml.load(dump, Loader=YAML_LOADER)
+    return same_data({} if loaded is None else loaded, data)
+
+
+def dump_yaml(
+    file: Path,
+    data: dict[str, Any],
+    schema_ref: str | None = None,
+    keep_comments: bool = True,
+) -> str:
+    """
+    Dump a dict to YAML text for a file, keeping the comments of that file.
+
+    The existing file is updated: kept keys keep their order and comments,
+    removed keys go and new keys are appended. When ruamel and PyYAML read
+    the existing file differently, or the update does not read back as the
+    data, the text is a fresh dump and the file's comments are lost.
+    theme.yaml and module.yaml get a yaml-language-server schema comment on
+    the first line when they have none.
+
+    Args:
+        file (Path): The file the text is for.
+        data (dict[str, Any]): Data to serialize.
+        schema_ref (str | None): Schema target for a new schema comment.
+            Defaults to the relative path to the file's schema.
+        keep_comments (bool): Whether to update the existing file.
+            Defaults to True.
+
+    Returns:
+        str: YAML text that PyYAML loads back to `data`.
+
+    Raises:
+        Exception: If the YAML would not load back to the same data.
+    """
+    dump = None
+    target = resolve_link(file)
+    if keep_comments and target.exists():
+        try:
+            text = target.read_text(encoding="utf-8")
+            document = _round_trip_yaml().load(text)
+            # ruamel's YAML 1.1 differs from PyYAML's, for example on "y"
+            if not same_data(document, yaml.load(text, Loader=YAML_LOADER)):
+                raise Exception("ruamel and PyYAML read it differently")
+            dump = _dump(_update_node(document, data))
+            if not _reads_back(dump, data):
+                raise Exception("the updated YAML does not load back the same")
+        except Exception as e:
+            log.warning(f'the comments of "{file}" were not kept: {e}')
+            dump = None
+
+    if dump is None:
+        dump = _dump(data)
+        if not _reads_back(dump, data):
+            raise Exception(
+                f'cannot save "{file}": the YAML does not load back the same'
+            )
+
+    if not dump.startswith(SCHEMA_COMMENT):
+        schema_ref = schema_ref or _schema_ref(file)
+        if schema_ref:
+            dump = f"{SCHEMA_COMMENT}{schema_ref}\n\n{dump}"
+
+    return dump
+
+
 def save_yaml(file: Path, data: dict[str, Any], schema_ref: str | None = None) -> None:
     """
     Save a dict to YAML, keeping the comments of the file it replaces.
 
-    An existing file is updated in place: kept keys keep their order and
-    comments, removed keys go and new keys are appended. theme.yaml and
-    module.yaml get a yaml-language-server schema comment on the first line
-    when they have none.
+    See `dump_yaml`.
 
     Args:
         file (Path): Output path.
@@ -242,43 +361,7 @@ def save_yaml(file: Path, data: dict[str, Any], schema_ref: str | None = None) -
     Raises:
         Exception: If the YAML would not load back to the same data.
     """
-    # ruamel is slower to import than PyYAML and only saves need it
-    from ruamel.yaml import YAML
-
-    rt = YAML(typ="rt")
-    # PyYAML reads YAML 1.1, so ruamel must quote strings such as "yes" or
-    # "1:30" the way 1.1 needs. Version 1.1 also makes it emit a "%YAML 1.1"
-    # directive, removed below.
-    rt.version = (1, 1)
-    rt.allow_duplicate_keys = True
-    rt.indent(mapping=4, sequence=4, offset=0)
-    # wrapped lines would split long commands
-    rt.width = 1 << 16
-
-    document: Any = data
-    target = resolve_link(file)
-    if target.exists():
-        try:
-            with open(target, encoding="utf-8") as f:
-                document = _update_node(rt.load(f), data)
-        except Exception as e:
-            log.warning(f'could not keep the comments of "{file}": {e}')
-            document = data
-
-    stream = io.StringIO()
-    rt.dump(document, stream)
-    dump = stream.getvalue().removeprefix("%YAML 1.1\n---\n")
-
-    if not dump.startswith(SCHEMA_COMMENT):
-        schema_ref = schema_ref or _schema_ref(file)
-        if schema_ref:
-            dump = f"{SCHEMA_COMMENT}{schema_ref}\n\n{dump}"
-
-    loaded = yaml.load(dump, Loader=YAML_LOADER)
-    if not _same_data({} if loaded is None else loaded, data):
-        raise Exception(f'cannot save "{file}": the YAML does not load back the same')
-
-    write_atomic(file, dump)
+    write_atomic(file, dump_yaml(file, data, schema_ref))
 
 
 def load_json(file: Path) -> dict[str, Any]:
