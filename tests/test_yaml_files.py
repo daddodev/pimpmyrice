@@ -9,11 +9,6 @@ from typing import Any, Callable, Iterator
 
 import pytest
 
-# Keep every pimpmyrice path in tests/files, as in test_theme.py.
-os.environ["PIMP_TESTING"] = "True"
-os.environ.pop("XDG_CONFIG_HOME", None)
-os.environ.pop("XDG_CACHE_HOME", None)
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, STYLES_DIR, THEMES_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, same_data, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml

@@ -5,8 +5,6 @@ from typing import Any, Iterator
 
 import pytest
 
-# Keep every pimpmyrice path in tests/files, as in test_theme.py.
-os.environ["PIMP_TESTING"] = "True"
 from pimpmyrice import module_utils, theme_utils
 from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, REPOS_BASE_ADDR
 from pimpmyrice.files import load_yaml

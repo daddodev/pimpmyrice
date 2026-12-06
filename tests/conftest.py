@@ -1,0 +1,26 @@
+import os
+from pathlib import Path
+
+import pytest
+
+# pimpmyrice computes its paths once, on first import, and test collection
+# imports test files in any order. This file loads first, so every path lands
+# in tests/files and no test reaches the real config.
+FILES_DIR = Path(__file__).parent.resolve() / "files"
+os.environ["PIMP_TESTING"] = "1"
+os.environ.pop("XDG_CONFIG_HOME", None)
+os.environ.pop("XDG_CACHE_HOME", None)
+os.environ["XDG_RUNTIME_DIR"] = str(FILES_DIR / ".run")
+
+
+def pytest_sessionstart() -> None:
+    from pimpmyrice import config_paths
+
+    for name in ("PIMP_CONFIG_DIR", "PIMP_CACHE_DIR", "PIMP_RUNTIME_DIR"):
+        path = getattr(config_paths, name).resolve()
+        if not path.is_relative_to(FILES_DIR):
+            pytest.exit(
+                f"{name} is {path}, outside {FILES_DIR}: run pytest from the "
+                "repository root",
+                returncode=1,
+            )
