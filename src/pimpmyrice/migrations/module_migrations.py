@@ -79,7 +79,11 @@ def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(on_events, dict):
         return None
 
-    after = list(data.get("after") or [])
+    after = data.get("after", [])
+    # Leave any other shape for validation to reject.
+    if not isinstance(after, list) or not all(isinstance(n, str) for n in after):
+        return None
+    after = list(after)
     new_on_events: dict[str, Any] = {}
     found = False
     for event, actions in on_events.items():

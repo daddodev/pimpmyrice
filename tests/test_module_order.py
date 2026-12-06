@@ -360,3 +360,16 @@ def test_wait_for_outside_apply_stages_is_not_migrated(tmp_path: Path) -> None:
         parse_module(module_dir)
 
     assert load_yaml(module_dir / "module.yaml") == data
+
+
+def test_wait_for_with_invalid_after_is_not_migrated(tmp_path: Path) -> None:
+    data = {
+        "after": "hyprland",
+        "on_events": {"theme_apply": [{"action": "wait_for", "module": "pywal"}]},
+    }
+    module_dir = write_module(tmp_path, "pywalfox", data)
+
+    with pytest.raises(ValidationError, match="after"):
+        parse_module(module_dir)
+
+    assert load_yaml(module_dir / "module.yaml") == data
