@@ -418,7 +418,11 @@ class ModuleManager:
         # saved first, so the new module never runs before it is disabled
         self.set_disabled(module_name, True)
 
-        module_path.mkdir()
+        try:
+            module_path.mkdir()
+        except BaseException:
+            self.set_disabled(module_name, False)
+            raise
         (module_path / "templates").mkdir()
         (module_path / "files").mkdir()
 

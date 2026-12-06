@@ -763,3 +763,22 @@ def test_invalid_enabled_in_matching_manifests_moves_nothing(
     assert "matching_invalid" not in modules
     assert str(module_dir / "module.json") in caplog.text
     assert sorted(os.listdir(module_dir)) == ["module.json", "module.yaml"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX permissions, not root"
+)
+@pytest.mark.asyncio
+async def test_failed_module_create_rolls_back() -> None:
+    tm = ThemeManager()
+    before = load_yaml(CONFIG_FILE)["disabled_modules"]
+    os.chmod(MODULES_DIR, 0o555)
+
+    try:
+        with pytest.raises(PermissionError):
+            await tm.mm.create_module("read_only_parent")
+    finally:
+        os.chmod(MODULES_DIR, 0o755)
+
+    assert load_yaml(CONFIG_FILE)["disabled_modules"] == before
+    assert tm.config.disabled_modules == before
