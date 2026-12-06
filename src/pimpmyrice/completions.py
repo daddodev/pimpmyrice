@@ -448,6 +448,19 @@ class OhMyZshCompletion(ZshCompletion):
 # END FROM infi.docopt_completion
 
 
+def zsh_quote(value: str) -> str:
+    """
+    Quote a value for zsh so that it stays a literal word.
+
+    Args:
+        value (str): Value to quote.
+
+    Returns:
+        str: The value in single quotes, with each "'" written as "'\\''".
+    """
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
 def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> str:
     """
     Inject custom completion suggestions into a zsh completion file.
@@ -472,7 +485,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
                 found_tags = False
                 line = f"""
     case "$state" in flags)
-        _values -s , 'flags' {" ".join(f'"{x}"' for x in values)}
+        _values -s , 'flags' {" ".join(zsh_quote(x) for x in values)}
     esac
 }}
 """
@@ -498,7 +511,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
 """,
             f"""
         local -a available_{arg_name}s
-        available_{arg_name}s=({" ".join(f'"{x}"' for x in values)})
+        available_{arg_name}s=({" ".join(zsh_quote(x) for x in values)})
 
         _describe '{arg_name} name' available_{arg_name}s
 """,

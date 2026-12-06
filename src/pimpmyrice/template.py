@@ -1,4 +1,5 @@
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ def process_template(template: str, values: dict[str, Any]) -> str:
     """
     Render a Jinja2 template string with strict undefined.
 
+    The "quote" filter shell-quotes a value: {{ wallpaper.path | quote }}.
+
     Args:
         template (str): Template string.
         values (dict[str, Any]): Variables to render into the template.
@@ -24,8 +27,9 @@ def process_template(template: str, values: dict[str, Any]) -> str:
     Returns:
         str: Rendered string.
     """
-    # get_template_keywords(template)
-    templ = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(template)
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env.filters["quote"] = lambda value: shlex.quote(str(value))
+    templ = env.from_string(template)
     rendered: str = templ.render(**values)
     return rendered
 
@@ -97,6 +101,8 @@ def parse_string_vars(
     """
     Expand variables and user paths in a string.
 
+    A leading "~" expands to HOME_DIR, so PIMP_TESTING redirects it too.
+
     Args:
         string (str): Input string possibly containing template vars.
         theme_dict (dict[str, Any] | None): Extra variables. Defaults to None.
@@ -121,5 +127,7 @@ def parse_string_vars(
     else:
         theme_dict |= d
     res = process_template(string, theme_dict)
+    if res == "~" or res.startswith(("~/", "~" + os.sep)):
+        return str(HOME_DIR) + res[1:]
     expanded: str = os.path.expanduser(res)
     return expanded
