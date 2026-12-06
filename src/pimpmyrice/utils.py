@@ -65,7 +65,7 @@ class AttrDict(dict[str, Any]):
             to_add = deepcopy(to_add)
             for k, v in to_add.items():
                 if isinstance(v, (dict, AttrDict)):
-                    if k in base:
+                    if k in base and isinstance(base[k], (dict, AttrDict)):
                         base[k] = merged(base[k], to_add[k])
                     else:
                         base[k] = to_add[k]
