@@ -230,8 +230,8 @@ def is_locked(lockfile: Path) -> tuple[bool, int]:
         if not free and sys.platform == "win32":
             # msvcrt has no shared lock, so an overlapping probe from another
             # process looks like a holder. Probes are brief; retry past them.
-            for _ in range(5):
-                time.sleep(0.02)
+            for _ in range(2):
+                time.sleep(0.01)
                 try:
                     free = _try_lock(fd, exclusive=False)
                 except OSError:
@@ -264,10 +264,11 @@ class Lock:
         try:
             fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644)
         except PermissionError as e:
+            # usually left behind by `sudo pimp`
+            culprit = self.lockfile if self.lockfile.exists() else self.lockfile.parent
             raise PermissionError(
                 f'cannot open lock file "{self.lockfile}": {e.strerror}. '
-                "Another user, for example root, probably owns it. "
-                "Delete it and try again."
+                f'Another user, for example root, probably owns "{culprit}".'
             ) from e
         try:
             # Retry so a concurrent `is_locked` probe does not fail acquisition.

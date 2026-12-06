@@ -429,10 +429,10 @@ class ModuleManager:
 
         try:
             name = await mutils.clone_from_git(url, out_dir)
-        except Exception as e:
-            if short_name and Path(source).is_dir():
+        except mutils.GitCloneError as e:
+            if short_name:
                 raise Exception(
-                    f'{e}. To install the local folder "{source}" instead, {local_hint}'
+                    f"{e}. To install a local folder instead, {local_hint}"
                 ) from e
             raise
 

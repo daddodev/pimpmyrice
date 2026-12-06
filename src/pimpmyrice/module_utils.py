@@ -8,7 +8,6 @@ import logging
 import os
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Coroutine, Literal, Union
 from uuid import uuid4
 
+import psutil
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -295,6 +295,9 @@ class PythonAction(BaseAction):
                     return
                 if ok:
                     fut.set_result(value)
+                elif isinstance(value, StopIteration):
+                    # futures refuse StopIteration (Python < 3.12 would hang)
+                    fut.set_exception(RuntimeError(f"function raised {value!r}"))
                 else:
                     fut.set_exception(value)
 
@@ -852,26 +855,25 @@ class ShellResponse:
     returncode: int
 
 
-# On POSIX, child processes start in their own session, so cancellation can
-# kill the whole process group: a shell, its pipelines and command lists.
-_NEW_SESSION = sys.platform != "win32"
+class GitCloneError(Exception):
+    """Raised when git fails to clone a module repository."""
 
 
 async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-    """Kill `proc` and its descendants, then wait for `proc`."""
-    if sys.platform == "win32":
-        if proc.returncode is None:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-    else:
-        # The group can outlive the shell, so kill it even if the shell exited.
+    """Kill `proc` and its descendants, then wait for `proc`.
+
+    Children stay in pimp's session so that sudo and ssh can still prompt on
+    the terminal; the tree is found through psutil instead of a process group.
+    """
+    try:
+        parent = psutil.Process(proc.pid)
+        processes = [*parent.children(recursive=True), parent]
+    except psutil.NoSuchProcess:
+        processes = []
+    for p in processes:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+            p.kill()
+        except psutil.NoSuchProcess:
             pass
     await proc.wait()
 
@@ -892,7 +894,6 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
-        start_new_session=_NEW_SESSION,
     )
     try:
         out, err = await proc.communicate()
@@ -959,7 +960,6 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-                start_new_session=_NEW_SESSION,
             )
         except FileNotFoundError:
             raise Exception("git not found") from None
@@ -977,7 +977,7 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
             log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
 
         if proc.returncode != 0:
-            raise Exception(
+            raise GitCloneError(
                 f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
                 f'repository "{url}" not found'
             )
