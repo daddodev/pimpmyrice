@@ -11,6 +11,7 @@ from jinja2.exceptions import SecurityError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import BaseModel
 
+from pimpmyrice.colors import Color
 from pimpmyrice.config_paths import (
     HOME_DIR,
     MODULES_DIR,
@@ -75,6 +76,14 @@ _OPAQUE = (types.ModuleType, type)
 # exhaust memory with "{{ 'a' * 10**9 }}"; Jinja already caps range().
 MAX_SEQUENCE_LENGTH = 1_000_000
 MAX_EXPONENT = 10_000
+MAX_INT_BITS = 1_000_000
+
+# Largest value one style key may store, counted as items plus characters,
+# and the total for one theme_dict. Later code copies and prints these values.
+MAX_RESULT_SIZE = 100_000
+MAX_TOTAL_RESULT_SIZE = 1_000_000
+
+_PLAIN_SCALARS = (str, int, float, type(None), Color, PurePath)
 
 
 class _KeywordSandbox(ImmutableSandboxedEnvironment):
@@ -120,7 +129,19 @@ class _KeywordSandbox(ImmutableSandboxedEnvironment):
         if operator == "**":
             if isinstance(right, int) and abs(right) > MAX_EXPONENT:
                 raise SecurityError(f"exponent {right} is too large")
+            if (
+                isinstance(left, int)
+                and isinstance(right, int)
+                and left.bit_length() * right > MAX_INT_BITS
+            ):
+                raise SecurityError("the result would be too large")
         elif operator == "*":
+            if (
+                isinstance(left, int)
+                and isinstance(right, int)
+                and left.bit_length() + right.bit_length() > MAX_INT_BITS
+            ):
+                raise SecurityError("the result would be too large")
             for seq, count in ((left, right), (right, left)):
                 if (
                     isinstance(seq, (str, list, tuple))
@@ -286,25 +307,52 @@ def _original_value(node: nodes.Node, theme_map: dict[str, Any]) -> Any:
     return current
 
 
-def _contains_undefined(value: Any) -> bool:
-    if isinstance(value, jinja2.Undefined):
-        return True
-    if isinstance(value, dict):
-        return any(_contains_undefined(v) for v in value.values())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(_contains_undefined(v) for v in value)
-    return False
+def check_result(value: Any) -> int:
+    """
+    Check that an expression result is plain data of bounded size.
 
+    Plain data is str, int, float, None, Color and paths, in dicts, lists and
+    tuples. Anything else, such as a function or a Jinja helper object, could
+    let a later key or template reach code. Shared items count once per
+    occurrence, so "[[0] * 1000] * 1000" counts a million items.
 
-def _contains_unsafe(value: Any) -> bool:
-    # a stored function or method would let a later key call it
-    if isinstance(value, _OPAQUE) or callable(value):
-        return True
-    if isinstance(value, dict):
-        return any(_contains_unsafe(v) for v in value.values())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(_contains_unsafe(v) for v in value)
-    return False
+    Args:
+        value (Any): Expression result.
+
+    Returns:
+        int: Its size, as items plus characters.
+
+    Raises:
+        ReferenceNotFound: If it is or contains an undefined value.
+        SecurityError: If it holds anything else, or is over MAX_RESULT_SIZE.
+    """
+    size = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        size += 1
+        if isinstance(item, jinja2.Undefined):
+            raise ReferenceNotFound("the expression is undefined")
+        if isinstance(item, str):
+            size += len(item)
+        elif isinstance(item, int):
+            size += item.bit_length() // 64
+        elif isinstance(item, dict):
+            size += len(item)
+            if size <= MAX_RESULT_SIZE:
+                stack.extend(item.keys())
+                stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            size += len(item)
+            if size <= MAX_RESULT_SIZE:
+                stack.extend(item)
+        elif not isinstance(item, _PLAIN_SCALARS):
+            raise SecurityError(
+                f"an expression cannot return a {type(item).__name__!r} object"
+            )
+        if size > MAX_RESULT_SIZE:
+            raise SecurityError("the result is too large")
+    return size
 
 
 def process_keyword_template(
@@ -355,12 +403,7 @@ def process_keyword_template(
         template = _keyword_env.from_string(nodes.Template([assign], lineno=1))
         expression = TemplateExpression(template, undefined_to_none=False)
         result = expression(**data_map)
-        if _contains_undefined(result):
-            raise ReferenceNotFound("the expression is undefined")
-        if _contains_unsafe(result):
-            raise SecurityError(
-                "an expression cannot return a module, a class or a function"
-            )
+        check_result(result)
         # A plain reference to a value the copy converted gets the original
         # back, so "{{ wallpaper }}" stays a Wallpaper and paths stay Paths.
         original = _original_value(expr, theme_map)
@@ -368,7 +411,15 @@ def process_keyword_template(
             return original
         return result
 
-    return _keyword_env.from_string(ast).render(**data_map)
+    # render piece by piece, so the size check stops a long output early
+    rendered: list[str] = []
+    length = 0
+    for chunk in _keyword_env.from_string(ast).generate(**data_map):
+        length += len(chunk)
+        if length > MAX_RESULT_SIZE:
+            raise SecurityError("the result is too large")
+        rendered.append(chunk)
+    return "".join(rendered)
 
 
 def parse_string_vars(

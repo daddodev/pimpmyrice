@@ -5,6 +5,7 @@ import logging
 import shutil
 import string
 import unicodedata
+from collections import Counter
 from copy import deepcopy
 from enum import Enum
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable
 
 from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
 from jinja2 import nodes as jinja_nodes
+from jinja2.exceptions import SecurityError
 from pydantic import (
     BaseModel,
     Field,
@@ -29,7 +31,9 @@ from pimpmyrice.module_utils import get_func_from_py_file
 from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
 from pimpmyrice.palette_generators.light import gen_palette as light_generator
 from pimpmyrice.template import (
+    MAX_TOTAL_RESULT_SIZE,
     KeywordPath,
+    check_result,
     keyword_data,
     keyword_references,
     parse_keyword_template,
@@ -381,16 +385,21 @@ def resolve_refs(data: DictOrAttrDict) -> list[str]:
 
     collect(data, ())
 
+    # how many pending values sit at or inside each path
+    pending_prefixes = Counter(p[:i] for p in pending for i in range(1, len(p) + 1))
+
+    def waits(ref: KeywordPath) -> bool:
+        # a reference waits on a pending value at, inside or above its path
+        return pending_prefixes[ref] > 0 or any(
+            ref[:i] in pending for i in range(1, len(ref))
+        )
+
+    # built once and updated as each value resolves
+    context = _pending_as_undefined(data, pending)
+    context_data = keyword_data(context)
+    total_size = 0
     failed: set[KeywordPath] = set()
     while True:
-        # a reference waits on a pending value at, inside or above its path
-        pending_prefixes = {p[:i] for p in pending for i in range(1, len(p) + 1)}
-
-        def waits(ref: KeywordPath) -> bool:
-            return ref in pending_prefixes or any(
-                ref[:i] in pending for i in range(1, len(ref))
-            )
-
         ready = [
             path
             for path, (_, _, refs) in pending.items()
@@ -399,23 +408,32 @@ def resolve_refs(data: DictOrAttrDict) -> list[str]:
         if not ready:
             break
 
-        context = _pending_as_undefined(data, pending)
-        context_data = keyword_data(context)
         for path in ready:
             _, ast, _ = pending[path]
             try:
                 result = process_keyword_template(ast, context, context_data)
+                # the original objects "{{ wallpaper }}" returns count as data
+                plain = keyword_data(result)
+                total_size += check_result(plain)
+                if total_size > MAX_TOTAL_RESULT_SIZE:
+                    raise SecurityError("the style values are too large in total")
+                result = deepcopy(result)
             except (ReferenceNotFound, UndefinedError):
                 failed.add(path)
                 continue
             except Exception as e:
                 raise Exception(f'error in style key "{_dotted(path)}": {e}') from e
 
-            parent = data
-            for key in path[:-1]:
-                parent = parent[key]
-            parent[path[-1]] = deepcopy(result)
+            for tree, value in (
+                (data, result),
+                (context, result),
+                (context_data, plain),
+            ):
+                for key in path[:-1]:
+                    tree = tree[key]
+                tree[path[-1]] = value
             del pending[path]
+            pending_prefixes.subtract(path[:i] for i in range(1, len(path) + 1))
 
     return [f"{_dotted(path)}: {value}" for path, (value, _, _) in pending.items()]
 
