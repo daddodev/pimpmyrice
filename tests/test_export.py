@@ -13,11 +13,13 @@ EXAMPLE = Path(__file__).parent / "example.jpg"
 
 def palette() -> Palette:
     pair = {"bg": "#000000", "fg": "#ffffff"}
-    return Palette(
-        term={f"color{i}": "#808080" for i in range(16)},
-        normal=pair,
-        primary=pair,
-        secondary=pair,
+    return Palette.model_validate(
+        {
+            "term": {f"color{i}": "#808080" for i in range(16)},
+            "normal": pair,
+            "primary": pair,
+            "secondary": pair,
+        }
     )
 
 
