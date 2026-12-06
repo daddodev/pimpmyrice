@@ -332,3 +332,32 @@ def test_dropped_key_keeps_following_comments(tmp_path: Path) -> None:
     assert "# after middle" in text
     assert "# after last" in text
     assert "drop" not in text
+
+
+def test_failed_migration_moves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice.migrations import json_migrations
+
+    # NaN does not read back equal, so the YAML fails validation
+    (tmp_path / "theme.json").write_text('{"a": NaN}')
+    (tmp_path / "theme.yaml").write_text("stale: 1\n")
+    with pytest.raises(Exception, match="theme.json"):
+        migrate_json_to_yaml(tmp_path / "theme.yaml")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["theme.json", "theme.yaml"]
+    assert (tmp_path / "theme.yaml").read_text() == "stale: 1\n"
+
+    # a failure at the final rename puts the stale YAML back
+    (tmp_path / "theme.json").write_text('{"a": 1}')
+    rename = json_migrations._rename_no_replace
+
+    def fail_tmp(source: Path, target: Path) -> None:
+        if source.name.endswith(".tmp"):
+            raise OSError("disk full")
+        rename(source, target)
+
+    monkeypatch.setattr(json_migrations, "_rename_no_replace", fail_tmp)
+    with pytest.raises(Exception, match="disk full"):
+        migrate_json_to_yaml(tmp_path / "theme.yaml")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["theme.json", "theme.yaml"]
+    assert (tmp_path / "theme.yaml").read_text() == "stale: 1\n"

@@ -11,10 +11,11 @@ import itertools
 import json
 import logging
 import os
+import secrets
 from pathlib import Path
 from typing import Any, Callable
 
-from pimpmyrice.files import save_yaml
+from pimpmyrice.files import dump_yaml, load_yaml, same_data, save_yaml
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,15 @@ def _rename_no_replace(source: Path, target: Path) -> None:
         # another process moved the source away: drop the extra name
         os.unlink(target)
         raise
+
+
+def _write_new(file: Path, content: str) -> None:
+    """Write a file that must not exist yet, flushed to disk."""
+    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _backup(file: Path) -> Path | None:
@@ -113,21 +123,40 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
             f"expected type dict, found {type(data).__name__}"
         )
 
-    if os.path.lexists(yaml_file):
-        stale = _backup(yaml_file)
-        if stale:
-            log.warning(
-                f'"{yaml_file}" was not read before 0.5.0, moved it to '
-                f'"{stale.name}" and migrated "{json_file.name}" instead'
-            )
-
     schema_ref = data.pop("$schema", None)
     try:
-        save_yaml(yaml_file, data, schema_ref if isinstance(schema_ref, str) else None)
+        dump = dump_yaml(
+            yaml_file,
+            data,
+            schema_ref if isinstance(schema_ref, str) else None,
+            keep_comments=False,
+        )
     except Exception as e:
         raise Exception(f'failed to migrate "{json_file}" to YAML: {e}') from e
 
+    # Nothing moves until the YAML is written and reads back as the data, so
+    # a failure leaves every original file where it was.
+    tmp = yaml_file.with_name(f".{yaml_file.name}.{secrets.token_hex(4)}.tmp")
+    stale = None
+    try:
+        _write_new(tmp, dump)
+        if not same_data(load_yaml(tmp), data):
+            raise Exception("the YAML does not load back the same")
+        if os.path.lexists(yaml_file):
+            stale = _backup(yaml_file)
+        _rename_no_replace(tmp, yaml_file)
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        if stale:
+            _rename_no_replace(stale, yaml_file)
+        raise Exception(f'failed to migrate "{json_file}" to YAML: {e}') from e
+
     _backup(json_file)
+    if stale:
+        log.warning(
+            f'"{yaml_file}" was not read before 0.5.0, moved it to '
+            f'"{stale.name}" and migrated "{json_file.name}" instead'
+        )
     log.info(f'migrated "{json_file}" to YAML')
 
 
