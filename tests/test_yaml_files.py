@@ -2,6 +2,7 @@ import errno
 import json
 import logging
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -361,3 +362,16 @@ def test_failed_migration_moves_nothing(
         migrate_json_to_yaml(tmp_path / "theme.yaml")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["theme.json", "theme.yaml"]
     assert (tmp_path / "theme.yaml").read_text() == "stale: 1\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+@pytest.mark.parametrize(("json_mode", "yaml_mode"), [(0o600, 0o600), (0o444, 0o644)])
+def test_migrated_yaml_keeps_json_permissions(
+    tmp_path: Path, json_mode: int, yaml_mode: int
+) -> None:
+    (tmp_path / "config.json").write_text('{"theme": null}')
+    os.chmod(tmp_path / "config.json", json_mode)
+
+    migrate_json_to_yaml(tmp_path / "config.yaml")
+
+    assert stat.S_IMODE((tmp_path / "config.yaml").stat().st_mode) == yaml_mode

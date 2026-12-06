@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
@@ -109,6 +110,10 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     try:
         with open(json_file, encoding="utf-8") as f:
             data = json.load(f)
+            # The YAML keeps the JSON's permissions, so a private config stays
+            # private. The owner may write it: a JSON linked from a read-only
+            # store still had a writable name.
+            mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode) | stat.S_IWUSR
     except FileNotFoundError:
         return
     except Exception as e:
@@ -140,6 +145,8 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     stale = None
     try:
         _write_new(tmp, dump)
+        if os.name != "nt":
+            os.chmod(tmp, mode)
         if not same_data(load_yaml(tmp), data):
             raise Exception("the YAML does not load back the same")
         if os.path.lexists(yaml_file):
