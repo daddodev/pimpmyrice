@@ -683,3 +683,18 @@ def test_invalid_enabled_writes_nothing(
     assert str(module_dir / manifest) in caplog.text
     assert os.listdir(module_dir) == [manifest]
     assert (module_dir / manifest).read_text() == text
+
+
+@pytest.mark.asyncio
+async def test_create_module_over_existing_dir(make_module: MakeModule) -> None:
+    tm = ThemeManager()
+    # a folder without a manifest is no module, but its name is taken
+    module_dir = make_module("taken_name", "{}\n")
+    (module_dir / "module.yaml").unlink()
+    before = load_yaml(CONFIG_FILE)["disabled_modules"]
+
+    with pytest.raises(Exception, match="already exists"):
+        await tm.mm.create_module("taken_name")
+
+    assert load_yaml(CONFIG_FILE)["disabled_modules"] == before
+    assert os.listdir(module_dir) == []

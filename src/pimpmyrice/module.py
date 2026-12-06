@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -408,6 +409,8 @@ class ModuleManager:
             ),
         )
         module_path = MODULES_DIR / module.name
+        if os.path.lexists(module_path):
+            raise Exception(f'"{module_path}" already exists')
 
         # saved first, so the new module never runs before it is disabled
         self.set_disabled(module_name, True)
