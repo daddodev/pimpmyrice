@@ -146,6 +146,19 @@ async def test_stage_1_and_3_follow_after_then_name(
 
 
 @pytest.mark.asyncio
+async def test_each_stage_orders_only_its_own_modules(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "alpha", before="mark", after=["zulu"])
+    add(mm, recorder, "beta", before="mark")
+    add(mm, recorder, "zulu", apply="record")
+
+    await mm.run_modules(theme_dict(tmp_path))
+
+    assert starts(events(tmp_path)) == ["alpha", "beta", "zulu"]
+
+
+@pytest.mark.asyncio
 async def test_stage_2_waits_for_after_only(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:

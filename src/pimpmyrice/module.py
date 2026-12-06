@@ -204,13 +204,18 @@ class ModuleManager:
                 for name, state in modules_state.items()
                 if state == ModuleState.PENDING
             }
-            order = mutils.run_order(
-                {name: module.after for name, module in modules.items()}
-            )
-            if not order:
+            if not modules:
                 raise Exception(
                     f"no modules to run!\nSee {REPOS_BASE_ADDR} for available modules"
                 )
+
+            # Fail on a cycle before any module runs. Each stage then orders
+            # its own modules, so a module that is not in a stage does not
+            # change the name order of the others there.
+            mutils.run_order({name: module.after for name, module in modules.items()})
+
+            def stage_order(names: list[str]) -> list[str]:
+                return mutils.run_order({name: modules[name].after for name in names})
 
             warned: set[tuple[str, str]] = set()
 
@@ -228,9 +233,9 @@ class ModuleManager:
                 return True
 
             # Stage 1: before_theme_apply (sequential, transforms theme_dict)
-            before_runners = [
-                name for name in order if modules[name].on_events.before_theme_apply
-            ]
+            before_runners = stage_order(
+                [name for name in modules if modules[name].on_events.before_theme_apply]
+            )
             log.debug(f"running before_theme_apply for {len(before_runners)} modules")
             for name in before_runners:
                 if not runnable(name):
@@ -258,7 +263,7 @@ class ModuleManager:
             # Stage 2: theme_apply (parallel, each module after its `after` list)
             apply_runners = [
                 name
-                for name in order
+                for name in sorted(modules)
                 if modules[name].on_events.theme_apply
                 and modules_state[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
             ]
@@ -296,9 +301,9 @@ class ModuleManager:
                 await asyncio.gather(*theme_tasks, return_exceptions=True)
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
-            after_runners = [
-                name for name in order if modules[name].on_events.after_theme_apply
-            ]
+            after_runners = stage_order(
+                [name for name in modules if modules[name].on_events.after_theme_apply]
+            )
             log.debug(f"running after_theme_apply for {len(after_runners)} modules")
             for name in after_runners:
                 if not runnable(name):
