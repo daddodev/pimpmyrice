@@ -311,6 +311,27 @@ async def test_reload_during_run_uses_modules_from_start(
 
 
 @pytest.mark.asyncio
+async def test_summary_counts_modules_removed_during_run(
+    mm: ModuleManager,
+    recorder: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    add(mm, recorder, "first", before="mark")
+    add(mm, recorder, "gone", apply="record")
+    add(mm, recorder, "idle", enabled=False)
+
+    with caplog.at_level(logging.INFO):
+        run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, first=0.2)))
+        await asyncio.sleep(0.05)
+        del mm.modules["gone"]
+        await asyncio.wait_for(run, timeout=5)
+
+    assert "3 modules finished" in caplog.text
+    assert "2 completed, 1 skipped, 0 failed" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_cancel_stops_waiting_dependents(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:

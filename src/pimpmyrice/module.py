@@ -337,7 +337,7 @@ class ModuleManager:
                         failed += 1
 
             log.info(
-                f"{len(self.modules)} modules finished in {timer.elapsed:.2f} sec: "
+                f"{len(modules_state)} modules finished in {timer.elapsed:.2f} sec: "
                 f"{completed} completed, {skipped} skipped, {failed} failed"
             )
 
