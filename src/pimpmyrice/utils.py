@@ -31,12 +31,12 @@ class AttrDict(dict[str, Any]):
     """
     Dict allowing attribute accessing values using keys as attributes.
 
+    Dict methods win over keys with the same name: use `d["items"]` for those.
     Allows deep-merging with `+` operator.
     Values in `other` take precedence over values in `self`.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        self.__dict__ = self
         super().__init__(*args, **kwargs)
 
         for k in self:
@@ -47,6 +47,21 @@ class AttrDict(dict[str, Any]):
         if isinstance(value, dict):
             value = AttrDict(value)
         super().__setitem__(key, value)
+
+    def __getattr__(self, key: str) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(key) from None
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        self[key] = value
+
+    def __delattr__(self, key: str) -> None:
+        try:
+            del self[key]
+        except KeyError:
+            raise AttributeError(key) from None
 
     def __add__(self, other: DictOrAttrDict) -> AttrDict:
         """
