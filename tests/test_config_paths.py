@@ -32,3 +32,14 @@ def test_testing_paths_stay_in_home(
     for name in ("PIMP_CONFIG_DIR", "PIMP_CACHE_DIR", "PIMP_RUNTIME_DIR"):
         assert paths[name].is_relative_to(home), (name, paths[name])
     assert os.environ["APPDATA"] == str(outside / "APPDATA")
+
+
+def test_imported_paths_are_in_test_home() -> None:
+    # conftest.py sets PIMP_TESTING before this module imported config_paths
+    files = Path(__file__).parent.resolve() / "files"
+    for path in (
+        pimpmyrice.config_paths.CONFIG_FILE,
+        pimpmyrice.config_paths.PIMP_CACHE_DIR,
+        pimpmyrice.config_paths.PIMP_RUNTIME_DIR,
+    ):
+        assert path.resolve().is_relative_to(files)
