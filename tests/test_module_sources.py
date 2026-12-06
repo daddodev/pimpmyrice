@@ -8,7 +8,12 @@ from typing import Any, Iterator
 import pytest
 
 from pimpmyrice import module_utils, theme_utils
-from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, REPOS_BASE_ADDR
+from pimpmyrice.config_paths import (
+    CONFIG_FILE,
+    MODULES_DIR,
+    PIMP_RUNTIME_DIR,
+    REPOS_BASE_ADDR,
+)
 from pimpmyrice.files import load_yaml
 from pimpmyrice.module_utils import GitCloneError, Module
 from pimpmyrice.theme import ThemeManager
@@ -180,8 +185,6 @@ def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 async def test_clone_never_nests_into_a_new_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from pimpmyrice.config_paths import PIMP_RUNTIME_DIR
-
     out_dir = tmp_path / "modules"
     out_dir.mkdir()
     monkeypatch.setenv("FAKE_GIT_DEST", str(out_dir / "raced"))
@@ -204,10 +207,13 @@ async def test_clone_copies_across_devices(
         raise OSError(errno.EXDEV, "cross-device link")
 
     monkeypatch.setattr(os, "rename", cross_device)
+    runtime_before = set(os.listdir(PIMP_RUNTIME_DIR))
 
     await module_utils.clone_from_git("https://example.invalid/x/copied", tmp_path)
 
     assert (tmp_path / "copied" / "module.yaml").read_text() == "{}\n"
+    # the checkout in the runtime dir is gone after the copy
+    assert set(os.listdir(PIMP_RUNTIME_DIR)) == runtime_before
 
 
 @pytest.mark.skipif(os.name == "nt", reason="shell script git")

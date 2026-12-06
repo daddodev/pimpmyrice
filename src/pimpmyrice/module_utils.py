@@ -1064,7 +1064,6 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
         raise Exception(f'module "{name}" already present')
 
     tmp_dir = PIMP_RUNTIME_DIR / str(uuid4())
-    moved = False
 
     try:
         try:
@@ -1102,10 +1101,9 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
             )
 
         _publish_checkout(tmp_dir, dest_dir, name)
-        moved = True
     finally:
-        if not moved:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+        # gone after a rename; a cross-device copy leaves it behind
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return name
 
