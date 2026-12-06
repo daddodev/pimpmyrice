@@ -179,6 +179,20 @@ async def test_each_stage_orders_only_its_own_modules(
 
 
 @pytest.mark.asyncio
+async def test_stage_3_orders_only_modules_still_running(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "alpha", after_stage="record", after=["zulu"])
+    add(mm, recorder, "beta", after_stage="record")
+    add(mm, recorder, "zulu", before="fail", after_stage="record")
+
+    states = await mm.run_modules(theme_dict(tmp_path))
+
+    assert states["zulu"] == ModuleState.FAILED
+    assert starts(events(tmp_path)) == ["zulu", "alpha", "beta"]
+
+
+@pytest.mark.asyncio
 async def test_stage_2_waits_for_after_only(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:

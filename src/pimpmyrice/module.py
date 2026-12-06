@@ -216,6 +216,13 @@ class ModuleManager:
             def stage_order(names: list[str]) -> list[str]:
                 return mutils.run_order({name: modules[name].after for name in names})
 
+            def eligible(name: str) -> bool:
+                """Whether `name` has not failed or been skipped in an earlier stage."""
+                return modules_state[name] not in (
+                    ModuleState.FAILED,
+                    ModuleState.SKIPPED,
+                )
+
             warned: set[tuple[str, str]] = set()
 
             def runnable(name: str) -> bool:
@@ -263,8 +270,7 @@ class ModuleManager:
             apply_runners = [
                 name
                 for name in sorted(modules)
-                if modules[name].on_events.theme_apply
-                and modules_state[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
+                if modules[name].on_events.theme_apply and eligible(name)
             ]
             log.debug(f"running theme_apply for {len(apply_runners)} modules")
             finished = {name: asyncio.Event() for name in apply_runners}
@@ -301,7 +307,11 @@ class ModuleManager:
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
             after_runners = stage_order(
-                [name for name in modules if modules[name].on_events.after_theme_apply]
+                [
+                    name
+                    for name in modules
+                    if modules[name].on_events.after_theme_apply and eligible(name)
+                ]
             )
             log.debug(f"running after_theme_apply for {len(after_runners)} modules")
             for name in after_runners:
