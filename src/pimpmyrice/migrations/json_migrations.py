@@ -1,9 +1,9 @@
 """
 Conversion of the JSON config files used before 0.5.0 to YAML.
 
-Each loader calls `migrate_json_to_yaml` with the YAML path it reads. When
-only the JSON file exists, its data is written as YAML and the JSON file is
-renamed to `<name>.json.bak`.
+Each loader calls `migrate_json_to_yaml` with the YAML path it reads. The
+JSON data is written as YAML and the JSON file is renamed to
+`<name>.json.bak`.
 """
 
 import itertools
@@ -20,29 +20,36 @@ log = logging.getLogger(__name__)
 _warned: set[Path] = set()
 
 
-def _backup(json_file: Path) -> None:
+def _backup(file: Path) -> Path | None:
+    """Rename a file to a free `<name>.bak[.N]`; None if it is already gone."""
     for n in itertools.count():
-        backup = json_file.with_name(f"{json_file.name}.bak{f'.{n}' if n else ''}")
+        backup = file.with_name(f"{file.name}.bak{f'.{n}' if n else ''}")
         if os.path.lexists(backup):
             continue
         try:
-            os.rename(json_file, backup)
+            os.rename(file, backup)
         except FileExistsError:
             continue
         except FileNotFoundError:
             # another pimp process migrated it first
-            pass
-        return
+            return None
+        return backup
+    raise AssertionError("unreachable")
 
 
-def migrate_json_to_yaml(yaml_file: Path) -> None:
+def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     """
-    Convert the JSON file next to a YAML path when only the JSON exists.
+    Convert the JSON file next to a YAML path to YAML.
 
     A `$schema` key becomes a yaml-language-server comment on the first line.
+    When both files exist, the one pimp read before 0.5.0 wins: the JSON,
+    except for modules. A losing YAML is renamed to `<name>.yaml.bak`, a
+    losing JSON is left as is.
 
     Args:
         yaml_file (Path): YAML path the caller reads.
+        json_wins (bool): Whether the JSON wins over an existing YAML.
+            Defaults to True; module.json loses to module.yaml.
 
     Returns:
         None
@@ -51,12 +58,14 @@ def migrate_json_to_yaml(yaml_file: Path) -> None:
         Exception: If the JSON file cannot be converted. It is left as is.
     """
     json_file = yaml_file.with_suffix(".json")
-    if yaml_file.exists():
+    if yaml_file.exists() and not json_wins:
         if json_file.exists() and json_file not in _warned:
             _warned.add(json_file)
             log.warning(f'ignoring "{json_file}", "{yaml_file.name}" is used instead')
         return
 
+    # Read the JSON before touching the YAML: when another pimp process has
+    # just migrated it, the JSON is gone and its YAML stays.
     try:
         with open(json_file, encoding="utf-8") as f:
             data = json.load(f)
@@ -70,6 +79,14 @@ def migrate_json_to_yaml(yaml_file: Path) -> None:
             f'failed to migrate "{json_file}" to YAML: '
             f"expected type dict, found {type(data).__name__}"
         )
+
+    if os.path.lexists(yaml_file):
+        stale = _backup(yaml_file)
+        if stale:
+            log.warning(
+                f'"{yaml_file}" was not read before 0.5.0, moved it to '
+                f'"{stale.name}" and migrated "{json_file.name}" instead'
+            )
 
     schema_ref = data.pop("$schema", None)
     try:

@@ -114,11 +114,12 @@ def test_migrate_json_to_yaml_backup_and_both_files(
     assert (tmp_path / "x.json.bak").read_text() == "old backup"
     assert json.loads((tmp_path / "x.json.bak.1").read_text()) == data
 
-    # both present: the YAML wins, the JSON stays, one warning
+    # both present for a module: module.yaml wins, module.json stays, one
+    # warning
     json_file.write_text(json.dumps({"other": 1}))
     with caplog.at_level(logging.WARNING):
-        migrate_json_to_yaml(tmp_path / "x.yaml")
-        migrate_json_to_yaml(tmp_path / "x.yaml")
+        migrate_json_to_yaml(tmp_path / "x.yaml", json_wins=False)
+        migrate_json_to_yaml(tmp_path / "x.yaml", json_wins=False)
     assert json_file.exists()
     assert load_yaml(tmp_path / "x.yaml") == data
     assert sum(str(json_file) in r.message for r in caplog.records) == 1
@@ -136,18 +137,27 @@ def test_migrate_invalid_json_left_untouched(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_migrate_theme() -> None:
+async def test_migrate_theme(caplog: pytest.LogCaptureFixture) -> None:
     tm = ThemeManager()
     await tm.generate_theme("./tests/example.jpg", name="json theme")
     theme_dir = THEMES_DIR / "json_theme"
     data = load_yaml(theme_dir / "theme.yaml")
 
-    (theme_dir / "theme.yaml").unlink()
+    # a stale theme.yaml, which pimp did not read before 0.5.0, loses to
+    # theme.json and moves aside without replacing an existing backup
+    stale = "$schema: ../../.json_schemas/theme.json\nwallpaper: stale.jpg\n"
+    (theme_dir / "theme.yaml").write_text(stale)
+    (theme_dir / "theme.yaml.bak").write_text("older backup")
     old = {"$schema": "../../.json_schemas/theme.json", **data}
     old["style"] = {"bar": {"bg": "$primary.bg"}}
     (theme_dir / "theme.json").write_text(json.dumps(old, indent=4))
 
-    tm = ThemeManager()
+    with caplog.at_level(logging.WARNING):
+        tm = ThemeManager()
+
+    assert (theme_dir / "theme.yaml.bak").read_text() == "older backup"
+    assert (theme_dir / "theme.yaml.bak.1").read_text() == stale
+    assert any("theme.yaml.bak.1" in r.message for r in caplog.records)
 
     text = (theme_dir / "theme.yaml").read_text()
     assert text.startswith(

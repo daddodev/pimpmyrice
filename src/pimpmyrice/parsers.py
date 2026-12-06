@@ -118,7 +118,7 @@ def parse_module(
     module_name = module_path.name
     module_yaml = module_path / "module.yaml"
 
-    migrate_json_to_yaml(module_yaml)
+    migrate_json_to_yaml(module_yaml, json_wins=False)
     if not module_yaml.exists():
         raise Exception("module.yaml not found")
     data = load_yaml(module_yaml)

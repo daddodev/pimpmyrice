@@ -135,7 +135,7 @@ async def process_edit_args(args: dict[str, Any]) -> None:
         module = args["MODULE"]
 
         module_path = child_path(MODULES_DIR, module)
-        migrate_json_to_yaml(module_path / "module.yaml")
+        migrate_json_to_yaml(module_path / "module.yaml", json_wins=False)
         if not (module_path / "module.yaml").is_file():
             log.error(f'module "{module}" not found')
             return
