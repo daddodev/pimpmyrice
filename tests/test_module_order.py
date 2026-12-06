@@ -1,0 +1,318 @@
+import os
+from pathlib import Path
+
+import pytest
+
+# This file sorts before test_theme.py, so it sets the test home first.
+os.environ["PIMP_TESTING"] = "True"
+os.environ.pop("XDG_CONFIG_HOME", None)
+os.environ.pop("XDG_CACHE_HOME", None)
+os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+from typing import Any  # noqa: E402
+
+from pimpmyrice.config_paths import CORE_PID_FILE  # noqa: E402
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml  # noqa: E402
+from pimpmyrice.module import ModuleManager  # noqa: E402
+from pimpmyrice.module_utils import (  # noqa: E402
+    Module,
+    ModuleState,
+    OnEvents,
+    PythonAction,
+)
+from pimpmyrice.parsers import parse_module  # noqa: E402
+from pimpmyrice.utils import AttrDict, is_locked  # noqa: E402
+
+RECORDER = """
+import asyncio
+import time
+
+from pimpmyrice.logger import current_module
+
+
+def log(theme_dict, event):
+    with open(theme_dict["log"], "a") as f:
+        f.write(f"{current_module.get()} {event} {time.monotonic()}\\n")
+
+
+async def mark(theme_dict):
+    log(theme_dict, "start")
+    theme_dict["seen"] = [*theme_dict.get("seen", []), current_module.get()]
+    log(theme_dict, "end")
+    return theme_dict
+
+
+async def record(theme_dict):
+    log(theme_dict, "start " + ",".join(theme_dict.get("seen", [])))
+    await asyncio.sleep(theme_dict["delays"].get(current_module.get(), 0))
+    log(theme_dict, "end")
+
+
+async def fail(theme_dict):
+    log(theme_dict, "start")
+    raise Exception("boom")
+"""
+
+
+Events = list[tuple[str, str, float]]
+
+
+@pytest.fixture
+def recorder(tmp_path: Path) -> Path:
+    path = tmp_path / "recorder.py"
+    path.write_text(RECORDER)
+    return path
+
+
+@pytest.fixture
+def mm() -> ModuleManager:
+    create_config_dirs()
+    manager = ModuleManager()
+    manager.modules = {}
+    return manager
+
+
+def add(
+    mm: ModuleManager,
+    recorder: Path,
+    name: str,
+    before: str | None = None,
+    apply: str | None = None,
+    after_stage: str | None = None,
+    after: list[str] | None = None,
+    enabled: bool = True,
+) -> None:
+    def actions(fn: str | None) -> list[Any]:
+        if fn is None:
+            return []
+        return [
+            PythonAction(module_name=name, py_file_path=str(recorder), function_name=fn)
+        ]
+
+    mm.modules[name] = Module(
+        name=name,
+        enabled=enabled,
+        after=after or [],
+        on_events=OnEvents(
+            before_theme_apply=actions(before),
+            theme_apply=actions(apply),
+            after_theme_apply=actions(after_stage),
+        ),
+    )
+
+
+def theme_dict(tmp_path: Path, **delays: float) -> AttrDict:
+    return AttrDict({"log": str(tmp_path / "log"), "delays": delays})
+
+
+def events(tmp_path: Path) -> Events:
+    out = []
+    for line in (tmp_path / "log").read_text().splitlines():
+        name, *rest, t = line.split(" ")
+        out.append((name, " ".join(rest), float(t)))
+    return out
+
+
+def starts(evs: Events) -> list[str]:
+    return [name for name, event, _ in evs if event.startswith("start")]
+
+
+def time_of(evs: Events, name: str, event: str) -> float:
+    return next(t for n, e, t in evs if n == name and e.startswith(event))
+
+
+@pytest.mark.asyncio
+async def test_stage_1_and_3_follow_after_then_name(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "c", before="mark", after_stage="record")
+    add(mm, recorder, "a", before="mark", after_stage="record", after=["b"])
+    add(mm, recorder, "b", before="mark", after_stage="record", after=["c"])
+    add(mm, recorder, "d", before="mark", after_stage="record")
+    add(mm, recorder, "z", apply="record")
+
+    states = await mm.run_modules(theme_dict(tmp_path))
+
+    assert all(s == ModuleState.COMPLETED for s in states.values())
+    evs = events(tmp_path)
+    assert starts(evs)[:4] == ["c", "b", "a", "d"]
+    # Stage 1 passes its theme_dict on; stages 2 and 3 get the final one.
+    assert ("z", "start c,b,a,d") in [(n, e) for n, e, _ in evs]
+    stage_3 = [(n, e) for n, e, _ in evs if e.startswith("start ")][1:]
+    assert stage_3 == [(n, "start c,b,a,d") for n in ["c", "b", "a", "d"]]
+
+
+@pytest.mark.asyncio
+async def test_stage_2_waits_for_after_only(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "slow", apply="record")
+    add(mm, recorder, "dependent", apply="record", after=["slow"])
+    add(mm, recorder, "other", apply="record")
+
+    await mm.run_modules(theme_dict(tmp_path, slow=0.3, other=0.3))
+
+    evs = events(tmp_path)
+    assert time_of(evs, "dependent", "start") >= time_of(evs, "slow", "end")
+    # "other" runs alongside "slow" instead of after it.
+    assert time_of(evs, "other", "start") < time_of(evs, "slow", "end")
+
+
+@pytest.mark.asyncio
+async def test_failed_dependency_lets_dependent_run(
+    mm: ModuleManager,
+    recorder: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    add(mm, recorder, "broken", apply="fail")
+    add(mm, recorder, "dependent", apply="record", after=["broken"])
+
+    with caplog.at_level(logging.WARNING):
+        states = await mm.run_modules(theme_dict(tmp_path))
+
+    assert states == {
+        "broken": ModuleState.FAILED,
+        "dependent": ModuleState.COMPLETED,
+    }
+    assert 'module "broken" failed, running "dependent" anyway' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_stage_1_skips_later_stages(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "broken", before="fail", apply="record")
+    add(mm, recorder, "dependent", before="mark", after=["broken"])
+
+    states = await mm.run_modules(theme_dict(tmp_path))
+
+    assert states["broken"] == ModuleState.FAILED
+    assert starts(events(tmp_path)) == ["broken", "dependent"]
+
+
+@pytest.mark.asyncio
+async def test_missing_disabled_and_idle_dependencies_count_as_done(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "off", apply="record", enabled=False)
+    add(mm, recorder, "late", after_stage="record")
+    add(mm, recorder, "excluded", apply="record")
+    add(
+        mm,
+        recorder,
+        "dependent",
+        apply="record",
+        after=["missing", "off", "late", "excluded"],
+    )
+
+    states = await asyncio.wait_for(
+        mm.run_modules(theme_dict(tmp_path), exclude_modules=["excluded"]),
+        timeout=5,
+    )
+
+    assert states["dependent"] == ModuleState.COMPLETED
+    assert starts(events(tmp_path)) == ["dependent", "late"]
+
+
+@pytest.mark.asyncio
+async def test_cycle_fails_before_any_module_runs(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "first", before="mark")
+    add(mm, recorder, "a", apply="record", after=["b"])
+    add(mm, recorder, "b", apply="record", after=["a"])
+
+    with pytest.raises(Exception, match=r'modules "a, b" form a cycle'):
+        await mm.run_modules(theme_dict(tmp_path))
+
+    assert not (tmp_path / "log").exists()
+    assert not is_locked(CORE_PID_FILE)[0]
+
+
+@pytest.mark.asyncio
+async def test_cycle_outside_the_run_is_ignored(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "a", apply="record", after=["b"])
+    add(mm, recorder, "b", apply="record", after=["a"], enabled=False)
+
+    states = await mm.run_modules(theme_dict(tmp_path))
+
+    assert states["a"] == ModuleState.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_waiting_dependents(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "slow", apply="record")
+    add(mm, recorder, "dependent", apply="record", after=["slow"])
+
+    run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, slow=30)))
+    for _ in range(100):
+        if (tmp_path / "log").exists():
+            break
+        await asyncio.sleep(0.01)
+    run.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert starts(events(tmp_path)) == ["slow"]
+    assert not is_locked(CORE_PID_FILE)[0]
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+def write_module(tmp_path: Path, name: str, data: dict[str, Any]) -> Path:
+    module_dir = tmp_path / name
+    module_dir.mkdir()
+    save_yaml(module_dir / "module.yaml", data)
+    return module_dir
+
+
+def test_leading_wait_for_migrates_to_after(tmp_path: Path) -> None:
+    shell = {"action": "shell", "command": "true"}
+    module_dir = write_module(
+        tmp_path,
+        "pywalfox",
+        {
+            "after": ["hyprland"],
+            "on_events": {
+                "theme_apply": [
+                    {"action": "wait_for", "module": "pywal", "timeout": 5},
+                    {"action": "wait_for", "module": "hyprland"},
+                    shell,
+                ],
+                "after_theme_apply": [{"action": "wait_for", "module": "pywal"}],
+            },
+        },
+    )
+
+    module = parse_module(module_dir)
+
+    assert module.after == ["hyprland", "pywal"]
+    assert load_yaml(module_dir / "module.yaml") == {
+        "after": ["hyprland", "pywal"],
+        "on_events": {"theme_apply": [shell]},
+    }
+
+
+def test_late_wait_for_fails_to_load(tmp_path: Path) -> None:
+    module_dir = write_module(
+        tmp_path,
+        "waybar",
+        {
+            "on_events": {
+                "theme_apply": [
+                    {"action": "shell", "command": "true"},
+                    {"action": "wait_for", "module": "hyprland"},
+                ]
+            }
+        },
+    )
+
+    with pytest.raises(Exception, match=r'"hyprland".*under "after:"'):
+        parse_module(module_dir)
