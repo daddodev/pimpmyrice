@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import psutil
 from typing_extensions import TypeVar
@@ -134,66 +134,131 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     return False
 
 
+# Windows locks a byte far past the PID, because its byte-range locks are
+# mandatory and would otherwise block readers of the PID at offset 0.
+_WIN_LOCK_OFFSET = 1 << 30
+_MAX_PID = (1 << 31) - 1
+
+
+def _try_lock(fd: int, exclusive: bool) -> bool:
+    """Take a non-blocking lock on `fd`. Returns False if another holds it."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    import fcntl
+
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _read_pid(fd: int) -> int:
+    """Read the holder PID from `fd`, or 0 if it cannot be read or parsed."""
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        pid = int(os.read(fd, 32).decode("ascii").strip())
+    except (OSError, ValueError):
+        return 0
+    return pid if 0 < pid <= _MAX_PID else 0
+
+
 def is_locked(lockfile: Path) -> tuple[bool, int]:
     """
-    Determine whether a lockfile is held by a live process.
+    Determine whether a process holds the lock on `lockfile`.
 
-    Deletes a stale lockfile: a dead PID, or an empty or garbled file.
+    Probes the OS advisory lock that `Lock` takes, so a stale file or a PID
+    reused by another process never counts as locked.
 
     Args:
-        lockfile (Path): Path to lockfile containing the holder PID.
+        lockfile (Path): Path to the lockfile.
 
     Returns:
-        tuple[bool, int]: (locked, pid). If unlocked, pid is 0.
+        tuple[bool, int]: (locked, pid). pid is 0 if unlocked or unreadable.
     """
     try:
-        content = lockfile.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        fd = os.open(lockfile, os.O_RDONLY)
+    except OSError:
         return False, 0
-
     try:
-        file_pid = int(content.strip())
-    except ValueError:
-        file_pid = 0
-
-    if file_pid > 0 and is_process_running(pid=file_pid):
-        return True, file_pid
-
-    lockfile.unlink(missing_ok=True)
-    return False, 0
+        try:
+            free = _try_lock(fd, exclusive=False)
+        except OSError as e:
+            log.debug(f'could not probe "{lockfile}": {e}')
+            return False, 0
+        if free:
+            _unlock(fd)
+            return False, 0
+        return True, _read_pid(fd)
+    finally:
+        os.close(fd)
 
 
 class Lock:
-    """PID file lock context manager. Raises if a live process holds it."""
+    """
+    Exclusive lock on a file holding the holder's PID.
+
+    Uses an OS advisory lock, which the OS releases when the holder exits,
+    however it exits. The file is never deleted: deleting it would let a new
+    process lock a fresh file while another still holds the old one.
+    """
 
     def __init__(self, lockfile: Path) -> None:
         self.lockfile = lockfile
+        self._fd: int | None = None
 
     def __enter__(self) -> None:
-        """Create the lockfile atomically, recovering a stale one once."""
-        # Write the PID to a temporary file and hard-link it into place: the
-        # link fails if the lockfile exists, and the lockfile is never seen
-        # empty, which `is_locked` would treat as stale.
-        tmp = self.lockfile.with_name(f".{self.lockfile.name}.{uuid4().hex}")
-        tmp.write_text(str(os.getpid()), encoding="utf-8")
+        """Take the lock, retrying for about a second, then write the PID."""
+        fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            for _ in range(2):
-                try:
-                    os.link(tmp, self.lockfile)
-                    return
-                except FileExistsError:
-                    locked, pid = is_locked(self.lockfile)
-                    if locked:
-                        raise Exception(
-                            f'"{self.lockfile.name}" is held by process {pid}'
-                        ) from None
-        finally:
-            tmp.unlink(missing_ok=True)
-        raise Exception(f'could not acquire "{self.lockfile.name}"')
+            # Retry so a concurrent `is_locked` probe does not fail acquisition.
+            deadline = time.monotonic() + 1
+            while not _try_lock(fd, exclusive=True):
+                if time.monotonic() >= deadline:
+                    raise Exception(
+                        f'"{self.lockfile.name}" is held by process {_read_pid(fd)}'
+                    )
+                time.sleep(0.05)
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
 
     def __exit__(self, *_: Any) -> None:
-        """Release the lock by removing the lockfile."""
-        self.lockfile.unlink(missing_ok=True)
+        """Clear the PID and release the lock."""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            os.ftruncate(fd, 0)
+            _unlock(fd)
+        finally:
+            os.close(fd)
 
 
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
