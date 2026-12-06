@@ -91,6 +91,11 @@ async def cli() -> None:
         if not server_running:
             log.error("daemon not running")
             return
+        # is_locked returns pid 0 while the daemon is still writing its PID;
+        # os.kill(0, ...) would signal this whole process group
+        if server_pid <= 0:
+            log.error("daemon is starting, try again")
+            return
         os.kill(server_pid, signal.SIGTERM)
         log.info("daemon stopped")
         return
