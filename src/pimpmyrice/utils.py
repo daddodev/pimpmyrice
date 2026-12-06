@@ -6,6 +6,7 @@ import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import psutil
 from typing_extensions import TypeVar
@@ -98,6 +99,9 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     """
     Check if a process is running by name or PID (mutually exclusive).
 
+    A name matches the process name, the basename of its executable or of its
+    first argument, and the `.{name}-wrapped` name of Nix wrappers.
+
     Args:
         name (str | None): Process name to look for.
         pid (int | None): Process ID to look for.
@@ -111,11 +115,21 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     if (not name and not pid) or (name and pid):
         raise Exception("provide either process pid or name")
 
-    attr = "name" if name else "pid"
-    val = name if name else pid
+    if pid:
+        return pid > 0 and psutil.pid_exists(pid)
 
-    for proc in psutil.process_iter([attr]):
-        if proc.info[attr] == val:
+    wrapped = f".{name}-wrapped"
+    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+        try:
+            info = proc.info
+            candidates = {info["name"]}
+            if info["exe"]:
+                candidates.add(os.path.basename(info["exe"]))
+            if info["cmdline"]:
+                candidates.add(os.path.basename(info["cmdline"][0]))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        if name in candidates or wrapped in candidates:
             return True
     return False
 
@@ -124,38 +138,62 @@ def is_locked(lockfile: Path) -> tuple[bool, int]:
     """
     Determine whether a lockfile is held by a live process.
 
+    Deletes a stale lockfile: a dead PID, or an empty or garbled file.
+
     Args:
         lockfile (Path): Path to lockfile containing the holder PID.
 
     Returns:
         tuple[bool, int]: (locked, pid). If unlocked, pid is 0.
     """
-    if lockfile.exists():
-        with open(lockfile, "r", encoding="utf-8") as f:
-            file_pid = int(f.read())
+    try:
+        content = lockfile.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False, 0
 
-        if is_process_running(pid=file_pid):
-            return True, file_pid
+    try:
+        file_pid = int(content.strip())
+    except ValueError:
+        file_pid = 0
 
-        lockfile.unlink()
+    if file_pid > 0 and is_process_running(pid=file_pid):
+        return True, file_pid
+
+    lockfile.unlink(missing_ok=True)
     return False, 0
 
 
 class Lock:
-    """Simple PID file lock context manager."""
+    """PID file lock context manager. Raises if a live process holds it."""
 
     def __init__(self, lockfile: Path) -> None:
         self.lockfile = lockfile
 
     def __enter__(self) -> None:
-        """Create the lock by writing current PID to the lockfile."""
-        pid = os.getpid()
-        with open(self.lockfile, "w", encoding="utf-8") as f:
-            f.write(str(pid))
+        """Create the lockfile atomically, recovering a stale one once."""
+        # Write the PID to a temporary file and hard-link it into place: the
+        # link fails if the lockfile exists, and the lockfile is never seen
+        # empty, which `is_locked` would treat as stale.
+        tmp = self.lockfile.with_name(f".{self.lockfile.name}.{uuid4().hex}")
+        tmp.write_text(str(os.getpid()), encoding="utf-8")
+        try:
+            for _ in range(2):
+                try:
+                    os.link(tmp, self.lockfile)
+                    return
+                except FileExistsError:
+                    locked, pid = is_locked(self.lockfile)
+                    if locked:
+                        raise Exception(
+                            f'"{self.lockfile.name}" is held by process {pid}'
+                        ) from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        raise Exception(f'could not acquire "{self.lockfile.name}"')
 
     def __exit__(self, *_: Any) -> None:
         """Release the lock by removing the lockfile."""
-        self.lockfile.unlink()
+        self.lockfile.unlink(missing_ok=True)
 
 
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:

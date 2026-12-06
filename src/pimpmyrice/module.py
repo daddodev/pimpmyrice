@@ -185,22 +185,28 @@ class ModuleManager:
             ]
             log.debug(f"running theme_apply for {len(apply_runners)} modules")
             theme_tasks = [
-                module_context_wrapper(
-                    name,
-                    modules_state,
-                    self.modules[name].execute_theme_apply(
-                        theme_dict, modules_state=modules_state, out_dir=out_dir
-                    ),
+                asyncio.create_task(
+                    module_context_wrapper(
+                        name,
+                        modules_state,
+                        self.modules[name].execute_theme_apply(
+                            theme_dict, modules_state=modules_state, out_dir=out_dir
+                        ),
+                    )
                 )
                 for name in apply_runners
             ]
 
-            for t in asyncio.as_completed(theme_tasks):
-                try:
-                    await t
-                except Exception as e:
-                    log.debug("exception:", exc_info=e)
-                    log.error(str(e))
+            try:
+                for res in await asyncio.gather(*theme_tasks, return_exceptions=True):
+                    if isinstance(res, Exception):
+                        log.debug("exception:", exc_info=res)
+                        log.error(str(res))
+            finally:
+                # On cancellation, stop every task before the lock is released.
+                for task in theme_tasks:
+                    task.cancel()
+                await asyncio.gather(*theme_tasks, return_exceptions=True)
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
             after_runners = [
