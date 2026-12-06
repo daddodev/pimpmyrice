@@ -635,11 +635,14 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     )
     cleaned_filename = "".join(c for c in cleaned_filename if c in whitelist)
     name = cleaned_filename[:char_limit].replace(" ", "_").lower().strip()
-    if name in ("", ".", ".."):
-        name = "theme"
     # Windows reserves these names before the first dot, whatever follows
     if name.split(".")[0].upper() in WINDOWS_RESERVED_NAMES:
         name = f"_{name}"[:char_limit]
+    # Windows drops trailing dots and spaces, so "a." would name the same
+    # directory as "a"
+    name = name.rstrip(". ")
+    if not name:
+        name = "theme"
 
     tries = 1
     n = name
