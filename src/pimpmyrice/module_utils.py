@@ -14,10 +14,16 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Coroutine, Literal, Union
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Coroutine, Literal, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from pimpmyrice.config_paths import (
@@ -108,10 +114,26 @@ def add_action_type_to_schema(
         "type": "string",
         "const": action_type,
     }
-    schema["required"].append("action")
+    if "action" not in schema.get("required", []):
+        schema.setdefault("required", []).append("action")
 
 
-class ShellAction(BaseModel):
+class BaseAction(BaseModel):
+    """Common base of module actions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+
+    @model_serializer(mode="wrap")
+    def _keep_action(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # `exclude_defaults` would drop the `action` discriminator, which every
+        # action in module.yaml needs.
+        data: dict[str, Any] = handler(self)
+        return {"action": self.action, **data}
+
+
+class ShellAction(BaseAction):
     """Execute a shell command, optionally detached."""
 
     action: Literal["shell"] = Field(default="shell")
@@ -159,34 +181,25 @@ class ShellAction(BaseModel):
         log.debug(f'executed "{cmd}"')
 
 
-class FileAction(BaseModel):
+class FileAction(BaseAction):
     """Render a template file and write it to a target path."""
 
     action: Literal["file"] = Field(default="file")
     module_name: SkipJsonSchema[str] = Field(exclude=True)
     target: str
-    template: str = ""
+    template: str | SkipJsonSchema[None] = Field(
+        default=None,
+        description="template in templates/, defaults to <target file name>.j2",
+    )
 
     model_config = ConfigDict(
         json_schema_extra=partial(add_action_type_to_schema, "file")
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def set_fields(cls, data: Any) -> Any:
-        """
-        Default `template` to `<target-filename>.j2` if not explicitly set.
-
-        Args:
-            data (Any): Raw model input data.
-
-        Returns:
-            Any: Possibly augmented data.
-        """
-        if "target" in data and "template" not in data:
-            template_path = f"{Path(data['target']).name}.j2"
-            data["template"] = template_path
-        return data
+    @property
+    def template_name(self) -> str:
+        """`template`, or `<target file name>.j2` when unset."""
+        return self.template or f"{Path(self.target).name}.j2"
 
     async def run(self, theme_dict: AttrDict, out_dir: Path | None = None) -> None:
         """
@@ -202,7 +215,7 @@ class FileAction(BaseModel):
         template = Path(
             parse_string_vars(
                 string=str(
-                    MODULES_DIR / self.module_name / "templates" / self.template
+                    MODULES_DIR / self.module_name / "templates" / self.template_name
                 ),
                 module_name=self.module_name,
                 theme_dict=theme_dict,
@@ -217,10 +230,7 @@ class FileAction(BaseModel):
         )
 
         if out_dir:
-            if target.is_relative_to(HOME_DIR):
-                target = out_dir / target.relative_to(HOME_DIR)
-            else:
-                target = out_dir / target
+            target = export_path(target, out_dir)
 
         if not target.parent.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -233,7 +243,7 @@ class FileAction(BaseModel):
         log.debug(f'generated "{target}"')
 
 
-class PythonAction(BaseModel):
+class PythonAction(BaseAction):
     """Invoke an async Python function from a module file."""
 
     action: Literal["python"] = Field(default="python")
@@ -279,7 +289,7 @@ class PythonAction(BaseModel):
         return res
 
 
-class WaitForAction(BaseModel):
+class WaitForAction(BaseAction):
     """Pause until another module reaches a terminal state or timeout expires."""
 
     action: Literal["wait_for"] = Field(default="wait_for")
@@ -318,7 +328,7 @@ class WaitForAction(BaseModel):
         return f'wait for "{self.module}" to finish'
 
 
-class IfRunningAction(BaseModel):
+class IfRunningAction(BaseAction):
     """Conditionally gate execution based on a process running/not running."""
 
     action: Literal["if_running"] = Field(default="if_running")
@@ -349,7 +359,7 @@ class IfRunningAction(BaseModel):
         return f'if "{self.program_name}" {"running" if self.should_be_running else "not running"}'
 
 
-class LinkAction(BaseModel):
+class LinkAction(BaseAction):
     """Create a symbolic link from module-managed origin to destination."""
 
     action: Literal["link"] = Field(default="link")
@@ -390,7 +400,7 @@ class LinkAction(BaseModel):
         log.info(f'init: "{destination_path}" linked to "{origin_path}"')
 
 
-class AppendAction(BaseModel):
+class AppendAction(BaseAction):
     """Append a string content to a destination file."""
 
     action: Literal["append"] = Field(default="append")
@@ -437,15 +447,23 @@ class AppendAction(BaseModel):
 
 
 # Action type unions for different lifecycle stages
-ModuleInitAction = Union[LinkAction, AppendAction]
-ModuleLifecycleAction = Union[
-    ShellAction, FileAction, PythonAction, IfRunningAction, WaitForAction
+ModuleInitAction = Annotated[
+    Union[LinkAction, AppendAction], Field(discriminator="action")
 ]
-ModuleScriptAction = Union[ShellAction, FileAction, PythonAction, IfRunningAction]
+ModuleLifecycleAction = Annotated[
+    Union[ShellAction, FileAction, PythonAction, IfRunningAction, WaitForAction],
+    Field(discriminator="action"),
+]
+ModuleScriptAction = Annotated[
+    Union[ShellAction, FileAction, PythonAction, IfRunningAction],
+    Field(discriminator="action"),
+]
 
 
 class OnEvents(BaseModel):
     """Lifecycle hooks for module execution."""
+
+    model_config = ConfigDict(extra="forbid")
 
     module_install: list[ModuleInitAction] = []
     before_theme_apply: list[ModuleLifecycleAction] = []
@@ -458,11 +476,27 @@ class OnEvents(BaseModel):
 class Module(BaseModel):
     """Module definition with lifecycle hooks and scripts."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: SkipJsonSchema[str] = Field(exclude=True)
     enabled: bool = True
     os: list[Os] = list(Os)
     on_events: OnEvents = Field(default_factory=OnEvents)
     scripts: dict[str, list[ModuleScriptAction]] = {}
+
+    @property
+    def compatible(self) -> bool:
+        """Whether the module supports the current OS."""
+        return CLIENT_OS in self.os
+
+    @property
+    def has_theme_actions(self) -> bool:
+        """Whether any apply stage has actions."""
+        return bool(
+            self.on_events.before_theme_apply
+            or self.on_events.theme_apply
+            or self.on_events.after_theme_apply
+        )
 
     async def execute_script(
         self, script_name: str, tm: ThemeManager, *args: Any, **kwargs: Any
@@ -517,16 +551,18 @@ class Module(BaseModel):
                         module_name=self.name,
                     )
                 ).absolute()
-                if target.exists():
-                    copy_path = f"{target}.bkp"
+                copy_path = target.with_name(f"{target.name}.bkp")
+                if copy_path.exists():
+                    log.info(f'keeping existing backup "{copy_path}"')
+                elif target.exists():
                     shutil.copyfile(target, copy_path)
-                    log.info(f'"{target}" copied to "{target.name}.bkp"')
+                    log.info(f'"{target}" copied to "{copy_path.name}"')
 
                 link_path = target.with_name(target.name + ".j2")
                 template_path = Path(
                     parse_string_vars(
                         string=str(
-                            MODULES_DIR / self.name / "templates" / action.template
+                            MODULES_DIR / self.name / "templates" / action.template_name
                         ),
                         module_name=self.name,
                     )
@@ -544,17 +580,24 @@ class Module(BaseModel):
 
         log.info(f'module "{self.name}" initialized')
 
-    async def execute_before_theme_apply(self, theme_dict: AttrDict) -> AttrDict:
+    async def execute_before_theme_apply(
+        self, theme_dict: AttrDict, out_dir: Path | None = None
+    ) -> AttrDict:
         """
         Run before_theme_apply actions and allow them to transform the theme dict.
         Actions run sequentially.
 
         Args:
             theme_dict (AttrDict): Input theme dictionary.
+            out_dir (Path | None): If set, export file actions only.
 
         Returns:
             AttrDict: Possibly modified theme dictionary.
         """
+        if out_dir:
+            await export_actions(self.on_events.before_theme_apply, theme_dict, out_dir)
+            return theme_dict
+
         for action in self.on_events.before_theme_apply:
             if isinstance(action, WaitForAction):
                 raise Exception("WaitForAction not supported in before_theme_apply")
@@ -589,13 +632,8 @@ class Module(BaseModel):
             else deepcopy(theme_dict)
         )
 
-        # output to custom directory (needed for testing)
         if out_dir:
-            for action in self.on_events.theme_apply:
-                if isinstance(action, FileAction):
-                    await action.run(theme_dict, out_dir=out_dir)
-                else:
-                    log.warning(f"dumping {action} not implemented, skipping")
+            await export_actions(self.on_events.theme_apply, theme_dict, out_dir)
             return
 
         for action in self.on_events.theme_apply:
@@ -608,6 +646,7 @@ class Module(BaseModel):
         self,
         theme_dict: AttrDict,
         modules_state: dict[str, Any],
+        out_dir: Path | None = None,
     ) -> None:
         """
         Run after_theme_apply actions for the module.
@@ -615,6 +654,7 @@ class Module(BaseModel):
         Args:
             theme_dict (AttrDict): Theme data for rendering/actions.
             modules_state (dict[str, Any]): Shared state for coordination.
+            out_dir (Path | None): If set, export file actions only.
 
         Returns:
             None
@@ -626,11 +666,83 @@ class Module(BaseModel):
             else deepcopy(theme_dict)
         )
 
+        if out_dir:
+            await export_actions(self.on_events.after_theme_apply, theme_dict, out_dir)
+            return
+
         for action in self.on_events.after_theme_apply:
             if isinstance(action, WaitForAction):
                 await action.run(theme_dict, modules_state)
             else:
                 await action.run(theme_dict)
+
+
+def export_path(target: Path, out_dir: Path) -> Path:
+    """
+    Map a file action target under `out_dir`.
+
+    Keeps the path relative to `HOME_DIR` when it is under it, otherwise the
+    path without its anchor, so `/etc/foo.conf` becomes `out_dir/etc/foo.conf`.
+
+    Args:
+        target (Path): Rendered target path.
+        out_dir (Path): Export directory.
+
+    Returns:
+        Path: Path under `out_dir`.
+    """
+    if target.is_relative_to(HOME_DIR):
+        relative = target.relative_to(HOME_DIR)
+    elif target.anchor:
+        relative = target.relative_to(target.anchor)
+    else:
+        relative = target
+
+    mapped = out_dir / relative
+    if not mapped.resolve().is_relative_to(out_dir.resolve()):
+        raise Exception(f'export target "{target}" resolves outside "{out_dir}"')
+    return mapped
+
+
+async def export_actions(
+    actions: list[ModuleLifecycleAction], theme_dict: AttrDict, out_dir: Path
+) -> None:
+    """
+    Run only the file actions of a stage, writing under `out_dir`.
+
+    Args:
+        actions (list[ModuleLifecycleAction]): Actions of one stage.
+        theme_dict (AttrDict): Theme data for rendering.
+        out_dir (Path): Export directory.
+
+    Returns:
+        None
+    """
+    for action in actions:
+        if isinstance(action, FileAction):
+            await action.run(theme_dict, out_dir=out_dir)
+        else:
+            log.warning(f'export: skipping "{action.action}" action')
+
+
+def validate_module_name(name: str) -> None:
+    """
+    Raise unless `name` is a single path component usable as a module name.
+
+    Args:
+        name (str): Module name.
+
+    Returns:
+        None
+    """
+    if (
+        not name
+        or name.startswith((".", "-"))
+        or "/" in name
+        or "\\" in name
+        or Path(name).name != name
+    ):
+        raise Exception(f'invalid module name "{name}"')
 
 
 def get_func_from_py_file(py_file: Path, func_name: str) -> Any:
@@ -737,29 +849,6 @@ def load_module_conf(module_name: str) -> dict[str, Any]:
     return data
 
 
-async def clone_from_folder(source: Path, out_dir: Path = MODULES_DIR) -> str:
-    """
-    Clone a module from a local directory.
-
-    Args:
-        source (Path): Source directory with a module manifest.
-        out_dir (Path): Destination modules directory. Defaults to MODULES_DIR.
-
-    Returns:
-        str: New module name.
-    """
-    if not (source / "module.yaml").exists():
-        raise Exception(f'module not found at "{source.absolute()}"')
-
-    name = source.name
-    dest_dir = out_dir / name
-    if dest_dir.exists():
-        raise Exception(f'module "{name}" already present')
-
-    shutil.copytree(source, MODULES_DIR / name)
-    return name
-
-
 async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     """
     Clone a module from a Git repository.
@@ -771,30 +860,43 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     Returns:
         str: New module name.
     """
-    name = url.split("/")[-1].removesuffix(".git")
+    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
+    validate_module_name(name)
+
     dest_dir = out_dir / name
     if dest_dir.exists():
         raise Exception(f'module "{name}" already present')
 
-    random = str(uuid4())
+    tmp_dir = PIMP_RUNTIME_DIR / str(uuid4())
 
-    if CLIENT_OS == Os.WINDOWS:
-        cmd = f'set GIT_TERMINAL_PROMPT=0 && git clone "{url}" {random}'
-    else:
-        cmd = f'GIT_TERMINAL_PROMPT=0 git clone "{url}" {random}'
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "clone",
+            "--",
+            url,
+            str(tmp_dir),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except FileNotFoundError:
+        raise Exception("git not found") from None
+    out, err = await proc.communicate()
 
-    r = await run_shell_command(cmd, cwd=PIMP_RUNTIME_DIR)
-    if r.out:
-        log.debug(f'git clone "{url}" stdout:\n{r.out}')
-    if r.err:
-        log.debug(f'git clone "{url}" stderr:\n{r.err}')
+    if out:
+        log.debug(f'git clone "{url}" stdout:\n{out.decode()}')
+    if err:
+        log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
 
-    if r.returncode != 0:
+    if proc.returncode != 0:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         raise Exception(
-            f'git clone failed with code {r.returncode}:\r\n{r.err}\r\nrepository "{url}" not found'
+            f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
+            f'repository "{url}" not found'
         )
 
-    shutil.move(PIMP_RUNTIME_DIR / random, dest_dir)
+    shutil.move(tmp_dir, dest_dir)
 
     return name
 
