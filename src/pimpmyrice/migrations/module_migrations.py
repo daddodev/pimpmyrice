@@ -80,6 +80,8 @@ def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     after = data.get("after", [])
+    if isinstance(after, str):
+        after = [after]
     # Leave any other shape for validation to reject.
     if not isinstance(after, list) or not all(isinstance(n, str) for n in after):
         return None

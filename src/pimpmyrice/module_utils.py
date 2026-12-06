@@ -30,6 +30,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     computed_field,
+    field_validator,
     model_serializer,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -511,6 +512,12 @@ class Module(BaseModel):
     @enabled.setter
     def enabled(self, value: bool) -> None:
         self._enabled = value
+
+    @field_validator("after", mode="before", json_schema_input_type=str | list[str])
+    @classmethod
+    def wrap_single_after(cls, value: Any) -> Any:
+        """Accept `after: name` for `after: [name]`."""
+        return [value] if isinstance(value, str) else value
 
     @property
     def compatible(self) -> bool:

@@ -23,7 +23,7 @@ from pimpmyrice.module_utils import (  # noqa: E402
     OnEvents,
     PythonAction,
 )
-from pimpmyrice.parsers import parse_module  # noqa: E402
+from pimpmyrice.parsers import clean_module_dump, parse_module  # noqa: E402
 from pimpmyrice.utils import AttrDict, is_locked  # noqa: E402
 
 RECORDER = """
@@ -83,7 +83,7 @@ def add(
     before: str | None = None,
     apply: str | None = None,
     after_stage: str | None = None,
-    after: list[str] | None = None,
+    after: str | list[str] | None = None,
     enabled: bool = True,
 ) -> None:
     def actions(fn: str | None) -> list[Any]:
@@ -93,15 +93,17 @@ def add(
             PythonAction(module_name=name, py_file_path=str(recorder), function_name=fn)
         ]
 
-    mm.modules[name] = Module(
-        name=name,
-        enabled=enabled,
-        after=after or [],
-        on_events=OnEvents(
-            before_theme_apply=actions(before),
-            theme_apply=actions(apply),
-            after_theme_apply=actions(after_stage),
-        ),
+    mm.modules[name] = Module.model_validate(
+        {
+            "name": name,
+            "enabled": enabled,
+            "after": after or [],
+            "on_events": OnEvents(
+                before_theme_apply=actions(before),
+                theme_apply=actions(apply),
+                after_theme_apply=actions(after_stage),
+            ),
+        }
     )
 
 
@@ -362,9 +364,12 @@ def test_wait_for_outside_apply_stages_is_not_migrated(tmp_path: Path) -> None:
     assert load_yaml(module_dir / "module.yaml") == data
 
 
-def test_wait_for_with_invalid_after_is_not_migrated(tmp_path: Path) -> None:
+@pytest.mark.parametrize("after", [3, {"name": "hyprland"}, ["hyprland", 1]])
+def test_wait_for_with_invalid_after_is_not_migrated(
+    tmp_path: Path, after: Any
+) -> None:
     data = {
-        "after": "hyprland",
+        "after": after,
         "on_events": {"theme_apply": [{"action": "wait_for", "module": "pywal"}]},
     }
     module_dir = write_module(tmp_path, "pywalfox", data)
@@ -373,3 +378,59 @@ def test_wait_for_with_invalid_after_is_not_migrated(tmp_path: Path) -> None:
         parse_module(module_dir)
 
     assert load_yaml(module_dir / "module.yaml") == data
+
+
+def test_single_string_after_is_a_list(tmp_path: Path) -> None:
+    module_dir = write_module(
+        tmp_path,
+        "pywalfox",
+        {
+            "after": "pywal",
+            "on_events": {"theme_apply": [{"action": "shell", "command": "true"}]},
+        },
+    )
+
+    module = parse_module(module_dir)
+
+    assert module.after == ["pywal"]
+    assert clean_module_dump(module.model_dump(mode="json", exclude_defaults=True))[
+        "after"
+    ] == ["pywal"]
+
+
+def test_wait_for_migrates_into_single_string_after(tmp_path: Path) -> None:
+    shell = {"action": "shell", "command": "true"}
+    module_dir = write_module(
+        tmp_path,
+        "pywalfox",
+        {
+            "after": "hyprland",
+            "on_events": {
+                "theme_apply": [
+                    {"action": "wait_for", "module": "hyprland"},
+                    {"action": "wait_for", "module": "pywal"},
+                    shell,
+                ]
+            },
+        },
+    )
+
+    module = parse_module(module_dir)
+
+    assert module.after == ["hyprland", "pywal"]
+    assert load_yaml(module_dir / "module.yaml") == {
+        "after": ["hyprland", "pywal"],
+        "on_events": {"theme_apply": [shell]},
+    }
+
+
+@pytest.mark.asyncio
+async def test_single_string_after_orders_stage_1(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "alpha", before="mark", after="beta")
+    add(mm, recorder, "beta", before="mark")
+
+    await mm.run_modules(theme_dict(tmp_path))
+
+    assert starts(events(tmp_path)) == ["beta", "alpha"]
