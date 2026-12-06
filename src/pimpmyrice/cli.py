@@ -1,3 +1,5 @@
+import codecs
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -7,15 +9,27 @@ from docopt import DocoptExit, docopt
 from pimpmyrice.config_paths import SERVER_PID_FILE
 from pimpmyrice.doc import __doc__ as cli_doc
 from pimpmyrice.edit_args import process_edit_args
-from pimpmyrice.logger import deserialize_logrecord
+from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.utils import is_locked
 
 log = logging.getLogger(__name__)
 
 
+class ErrorCounter(logging.Handler):
+    """Count ERROR and higher records, to set the exit status."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno >= logging.ERROR:
+            self.count += 1
+
+
 def send_to_server(
     args: dict[str, Any], address: str = "http://127.0.0.1:5000"
-) -> None:
+) -> bool:
     """
     Forward CLI args to a running server and stream back logs.
 
@@ -24,7 +38,7 @@ def send_to_server(
         address (str): Server base URL. Defaults to localhost.
 
     Returns:
-        None
+        bool: False if the server could not be reached, True otherwise.
     """
     import requests
 
@@ -38,58 +52,108 @@ def send_to_server(
             for img in args["IMAGE"]
         ]
 
-    if args["OUT_DIR"]:
-        args["OUT_DIR"] = str(Path(args["OUT_DIR"]).absolute())
+    for key in ("OUT_DIR", "--out"):
+        if args.get(key):
+            args[key] = str(Path(args[key]).absolute())
 
     log.debug(f"connecting to {address}")
 
     try:
-        with requests.post(
-            f"{address}/v1/cli_command", json=args, stream=True
-        ) as response:
-            if response.status_code == 200:
-                for chunk in response.iter_content(chunk_size=8192):
-                    log_record = deserialize_logrecord(chunk.decode())
-                    if log_record.levelno >= log.getEffectiveLevel():
-                        log.handle(log_record)
+        # commands can run for minutes, so only connecting has a timeout
+        response = requests.post(
+            f"{address}/v1/cli_command", json=args, stream=True, timeout=(5, None)
+        )
+    except requests.ConnectionError:
+        return False
 
-    except Exception as e:
-        log.exception(e)
-    finally:
-        log.debug("closing connection")
+    with response:
+        if response.status_code != 200:
+            log.error(f"daemon returned status {response.status_code}: {response.text}")
+            return True
+
+        # records arrive with no delimiter and chunks can split or join them
+        text_decoder = codecs.getincrementaldecoder("utf-8")()
+        json_decoder = json.JSONDecoder()
+        buffer = ""
+
+        for chunk in response.iter_content(chunk_size=8192):
+            buffer += text_decoder.decode(chunk)
+            while True:
+                buffer = buffer.lstrip()
+                if not buffer:
+                    break
+                try:
+                    log_dict, end = json_decoder.raw_decode(buffer)
+                except json.JSONDecodeError:
+                    break
+                buffer = buffer[end:]
+
+                log_record = logrecord_from_dict(log_dict)
+                if log_record.levelno >= log.getEffectiveLevel():
+                    log.handle(log_record)
+
+        buffer += text_decoder.decode(b"", final=True)
+        if buffer.strip():
+            log.error("daemon sent an incomplete log record")
+
+    log.debug("closing connection")
+    return True
 
 
-async def cli() -> None:
+async def run_command(args: dict[str, Any]) -> None:
     """
-    Parse CLI args and execute locally or proxy to server.
+    Run a parsed command locally or on the daemon.
+
+    Args:
+        args (dict[str, Any]): Parsed docopt arguments.
 
     Returns:
         None
     """
-    try:
-        args = docopt(cli_doc)
-    except DocoptExit:
-        log.info(cli_doc)
-        return
-
-    if args["--verbose"]:
-        logging.getLogger().setLevel(logging.DEBUG)
-
     if args["edit"]:
         await process_edit_args(args)
         return
 
     server_running, server_pid = is_locked(SERVER_PID_FILE)
 
-    try:
-        if server_running:
-            send_to_server(args)
-        else:
-            from pimpmyrice.args import process_args
-            from pimpmyrice.theme import ThemeManager
+    if server_running:
+        if send_to_server(args):
+            return
+        log.warning("daemon not reachable, running the command locally")
 
-            tm = ThemeManager()
-            await process_args(tm, args)
+    from pimpmyrice.args import process_args
+    from pimpmyrice.theme import ThemeManager
+
+    tm = ThemeManager()
+    await process_args(tm, args)
+
+
+async def cli() -> int:
+    """
+    Parse CLI args and execute locally or proxy to server.
+
+    Returns:
+        int: Exit status, 1 if the command logged an error or raised.
+    """
+    try:
+        args = docopt(cli_doc)
+    except DocoptExit:
+        log.info(cli_doc)
+        return 1
+
+    if args["--verbose"]:
+        logging.getLogger().setLevel(logging.DEBUG)
+
+    errors = ErrorCounter()
+    root_logger = logging.getLogger()
+    root_logger.addHandler(errors)
+
+    try:
+        await run_command(args)
     except Exception as e:
         log.debug("exception:", exc_info=e)
         log.error(e)
+    finally:
+        root_logger.removeHandler(errors)
+
+    return 1 if errors.count else 0
