@@ -6,10 +6,10 @@ import unicodedata
 from copy import deepcopy
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Tuple
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Tuple
 
 from jinja2 import UndefinedError
-from pydantic import BaseModel, Field, computed_field, validator
+from pydantic import BaseModel, Field, computed_field, field_validator, validator
 from pydantic.json_schema import SkipJsonSchema
 
 from pimpmyrice import files
@@ -132,11 +132,35 @@ class WallpaperMode(str, Enum):
         return self.value
 
 
+FocusCoordinate = Annotated[str, Field(pattern=r"^\d+(\.\d+)?(px|%)$")]
+
+
+class WallpaperFocus(BaseModel):
+    """
+    Point of the original image to keep in view when cropping.
+
+    Each coordinate needs a unit: "%" of the image size (0-100%) or "px"
+    of the original file, not of a resized copy.
+    """
+
+    x: FocusCoordinate = "50%"
+    y: FocusCoordinate = "50%"
+
+    @field_validator("x", "y")
+    @classmethod
+    def percent_in_range(cls, value: str) -> str:
+        """Reject percentages above 100%."""
+        if value.endswith("%") and float(value[:-1]) > 100:
+            raise ValueError(f'"{value}" is above 100%')
+        return value
+
+
 class Wallpaper(BaseModel):
     """Wallpaper resource and display mode."""
 
     path: Path
     mode: WallpaperMode = WallpaperMode.FILL
+    focus: WallpaperFocus = WallpaperFocus()
 
     @computed_field(repr=False)  # type: ignore
     @property
@@ -200,6 +224,8 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
             mode["wallpaper"]["path"] = str(Path(mode["wallpaper"]["path"]).name)
             if mode["wallpaper"]["mode"] == "fill":
                 mode["wallpaper"].pop("mode")
+            if mode["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
+                mode["wallpaper"].pop("focus")
 
     if not dump["style"]:
         dump.pop("style")
@@ -208,6 +234,8 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
 
     if dump["wallpaper"]["mode"] == "fill":
         dump["wallpaper"].pop("mode")
+    if dump["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
+        dump["wallpaper"].pop("focus")
 
     if not dump["tags"]:
         dump.pop("tags")
