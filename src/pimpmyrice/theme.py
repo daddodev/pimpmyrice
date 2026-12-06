@@ -58,7 +58,7 @@ class ThemeManager:
         self.palette_generators = self.get_palette_generators()
         self.themes = self.get_themes()
         self.config = self.get_config()
-        self.mm = ModuleManager(self.config, self.save_config)
+        self.mm = ModuleManager(self.config)
 
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
@@ -103,12 +103,21 @@ class ThemeManager:
 
     def save_config(self) -> None:
         """
-        Persist current configuration to disk.
+        Save the current theme and mode to the config file.
+
+        The other settings, such as `disabled_modules`, keep their content on
+        disk, which is loaded back into memory.
 
         Returns:
             None
         """
-        save_yaml(CONFIG_FILE, self.config.model_dump(mode="json"))
+
+        def set_theme_and_mode(data: dict[str, Any]) -> None:
+            data["theme"] = self.config.theme
+            data["mode"] = self.config.mode
+
+        config = tutils.edit_config(set_theme_and_mode)
+        self.mm.sync_disabled(config.disabled_modules)
 
     @staticmethod
     def get_base_style() -> dict[str, Any]:

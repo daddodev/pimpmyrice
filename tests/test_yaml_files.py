@@ -491,3 +491,45 @@ def test_read_only_module_still_loads(
     assert "read_only" in load_yaml(CONFIG_FILE)["disabled_modules"]
     assert (module_dir / "module.yaml").read_text() == "enabled: false\n"
     assert str(module_dir / "module.yaml") in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_config_saves_start_from_disk(
+    make_module: MakeModule, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice import theme_utils
+
+    make_module("rmw_a", "{}\n")
+    make_module("rmw_b", "{}\n")
+    stale = ThemeManager()
+    other = ThemeManager()
+
+    # an apply in a stale manager keeps what another process disabled
+    await other.mm.set_enabled("rmw_a", False)
+    stale.config.mode = "light"
+    stale.save_config()
+    assert load_yaml(CONFIG_FILE)["disabled_modules"] == ["rmw_a"]
+    assert load_yaml(CONFIG_FILE)["mode"] == "light"
+    assert not stale.mm.modules["rmw_a"].enabled
+
+    # enabling and disabling from a stale manager edit only that name
+    await other.mm.set_enabled("rmw_a", True)
+    await stale.mm.set_enabled("rmw_b", False)
+    await stale.mm.set_enabled("rmw_b", False)
+    assert load_yaml(CONFIG_FILE)["disabled_modules"] == ["rmw_b"]
+    assert stale.mm.modules["rmw_a"].enabled
+
+    # a failed save leaves memory as it was
+    def fail(*_: object) -> None:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(theme_utils, "save_yaml", fail)
+    with pytest.raises(OSError):
+        await stale.mm.set_enabled("rmw_b", True)
+    assert not stale.mm.modules["rmw_b"].enabled
+    assert stale.config.disabled_modules == ["rmw_b"]
+
+    # create_module saves the disabled entry before the module exists
+    with pytest.raises(OSError):
+        await stale.mm.create_module("rmw_new")
+    assert not (MODULES_DIR / "rmw_new").exists()

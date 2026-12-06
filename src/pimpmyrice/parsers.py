@@ -98,19 +98,19 @@ def _inject_module_name_into_actions(data: dict[str, Any], module_name: str) -> 
 
 def parse_module(
     module_path: Path,
-    disabled_modules: list[str],
-    save_config: Callable[[], None],
+    disable_module: Callable[[str], object],
 ) -> Module:
     """
     Parse a module directory from its module.yaml into a Module.
 
     Automatically migrates old syntax (pre-0.5.0) to new format if needed,
-    including an `enabled` key, which moves to `disabled_modules`.
+    including an `enabled` key, which moves to the config's
+    `disabled_modules`. The returned module is enabled; the caller sets it
+    from the config.
 
     Args:
         module_path: Module directory path.
-        disabled_modules: The config's disabled modules, updated in place.
-        save_config: Saves the config file.
+        disable_module: Adds a module name to the config's disabled modules.
 
     Returns:
         Parsed Module model.
@@ -129,12 +129,11 @@ def parse_module(
         save_yaml(module_yaml, migrated)
         data = migrated
 
-    migrate_module_enabled(module_yaml, data, disabled_modules, save_config)
+    migrate_module_enabled(module_yaml, data, disable_module)
 
     _inject_module_name_into_actions(data, module_name)
 
     module = Module(**data, name=module_name)
-    module.enabled = module_name not in disabled_modules
 
     if not module.compatible:
         log.warning(f'module "{module.name}" skipped: not compatible with {CLIENT_OS}')

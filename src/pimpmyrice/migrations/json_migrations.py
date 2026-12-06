@@ -233,8 +233,7 @@ def migrate_json_files(directory: Path) -> None:
 def migrate_module_enabled(
     module_yaml: Path,
     data: dict[str, Any],
-    disabled_modules: list[str],
-    save_config: Callable[[], None],
+    disable_module: Callable[[str], object],
 ) -> None:
     """
     Move a module's `enabled` key from module.yaml to `disabled_modules`.
@@ -245,8 +244,8 @@ def migrate_module_enabled(
     Args:
         module_yaml (Path): The module's module.yaml.
         data (dict[str, Any]): Its data as on disk; `enabled` is removed.
-        disabled_modules (list[str]): The config's list, updated in place.
-        save_config (Callable[[], None]): Saves the config file.
+        disable_module (Callable[[str], object]): Adds a module name to the
+            config's disabled modules and saves the config.
 
     Returns:
         None
@@ -262,9 +261,8 @@ def migrate_module_enabled(
         raise Exception(
             f'invalid "enabled" in "{module_yaml}": {e.errors()[0]["msg"]}'
         ) from e
-    if not enabled and module_name not in disabled_modules:
-        disabled_modules.append(module_name)
-        save_config()
+    if not enabled:
+        disable_module(module_name)
 
     try:
         save_yaml(module_yaml, data)

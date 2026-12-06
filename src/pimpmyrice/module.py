@@ -5,7 +5,7 @@ import logging
 import re
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from pimpmyrice import module_utils as mutils
 from pimpmyrice.config_paths import (
@@ -26,7 +26,7 @@ from pimpmyrice.module_utils import (
     module_context_wrapper,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module
-from pimpmyrice.theme_utils import ThemeConfig
+from pimpmyrice.theme_utils import ThemeConfig, edit_config
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
 if TYPE_CHECKING:
@@ -43,15 +43,13 @@ class ModuleManager:
     helpers for install, clone, init, rewrite, and deletion.
     """
 
-    def __init__(self, config: ThemeConfig, save_config: Callable[[], None]) -> None:
+    def __init__(self, config: ThemeConfig) -> None:
         """
         Args:
             config (ThemeConfig): The loaded config, whose `disabled_modules`
-                this manager reads and edits.
-            save_config (Callable[[], None]): Saves the config file.
+                this manager keeps in sync with the config file.
         """
         self.config = config
-        self.save_config = save_config
         self.modules: dict[str, Module] = {}
         self.load_modules()
 
@@ -88,12 +86,54 @@ class ModuleManager:
         Returns:
             None
         """
-        module = parse_module(
-            module_dir, self.config.disabled_modules, self.save_config
-        )
+        module = parse_module(module_dir, lambda name: self.set_disabled(name, True))
+        module.enabled = module.name not in self.config.disabled_modules
 
         self.modules[module.name] = module
         log.debug(f'module "{module.name}" loaded')
+
+    def sync_disabled(self, disabled_modules: list[str]) -> None:
+        """
+        Take the disabled modules saved in the config file.
+
+        Args:
+            disabled_modules (list[str]): The saved `disabled_modules`.
+
+        Returns:
+            None
+        """
+        self.config.disabled_modules = disabled_modules
+        for name, module in self.modules.items():
+            module.enabled = name not in disabled_modules
+
+    def set_disabled(self, module_name: str, disabled: bool) -> bool:
+        """
+        Add a module to the config file's disabled modules, or remove it.
+
+        Memory changes only once the config file is saved.
+
+        Args:
+            module_name (str): Module name.
+            disabled (bool): Whether the module is disabled.
+
+        Returns:
+            bool: Whether the saved state changed.
+        """
+        changed = False
+
+        def edit(data: dict[str, Any]) -> None:
+            nonlocal changed
+            names = data.get("disabled_modules") or []
+            # anything but a list fails validation in edit_config
+            if isinstance(names, list):
+                changed = (module_name in names) != disabled
+                names = [n for n in names if n != module_name]
+                if disabled:
+                    names.append(module_name)
+            data["disabled_modules"] = names
+
+        self.sync_disabled(edit_config(edit).disabled_modules)
+        return changed
 
     async def run_modules(
         self,
@@ -366,6 +406,9 @@ class ModuleManager:
         )
         module_path = MODULES_DIR / module.name
 
+        # saved first, so the new module never runs before it is disabled
+        self.set_disabled(module_name, True)
+
         module_path.mkdir()
         (module_path / "templates").mkdir()
         (module_path / "files").mkdir()
@@ -373,10 +416,6 @@ class ModuleManager:
         dump = module.model_dump(mode="json", exclude_defaults=True)
         dump = clean_module_dump(dump)
         save_yaml(module_path / "module.yaml", dump)
-
-        if module_name not in self.config.disabled_modules:
-            self.config.disabled_modules.append(module_name)
-            self.save_config()
 
         with open(module_path / "apply.py", "w", encoding="utf-8") as f:
             f.write(
@@ -495,9 +534,7 @@ class ModuleManager:
         self.modules.pop(module_name)
 
         # a module installed later under this name starts enabled
-        if module_name in self.config.disabled_modules:
-            self.config.disabled_modules.remove(module_name)
-            self.save_config()
+        self.set_disabled(module_name, False)
 
         log.info(f'module "{module_name}" deleted')
 
@@ -515,20 +552,12 @@ class ModuleManager:
         if module_name not in self.modules:
             raise Exception(f'module "{module_name}" not found')
 
-        module = self.modules[module_name]
-        if module.enabled == enabled:
-            status = "enabled" if enabled else "disabled"
-            log.info(f'module "{module_name}" is already {status}')
-            return
-
-        if enabled:
-            self.config.disabled_modules.remove(module_name)
-        else:
-            self.config.disabled_modules.append(module_name)
-        self.save_config()
-        module.enabled = enabled
+        changed = self.set_disabled(module_name, not enabled)
         status = "enabled" if enabled else "disabled"
-        log.info(f'module "{module_name}" {status}')
+        if changed:
+            log.info(f'module "{module_name}" {status}')
+        else:
+            log.info(f'module "{module_name}" is already {status}')
 
     async def list_modules(self) -> None:
         """
