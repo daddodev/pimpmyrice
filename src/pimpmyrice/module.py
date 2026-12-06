@@ -405,7 +405,13 @@ class ModuleManager:
             str: Cloned module name.
         """
         out_dir = Path(out_dir) if out_dir else MODULES_DIR
+        local_hint = (
+            f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
+        )
 
+        # A single path component is always a remote short name, even when a
+        # folder of that name exists in the current directory.
+        short_name = False
         if source.startswith(("git@", "http://", "https://")):
             url = source
         elif (
@@ -413,16 +419,22 @@ class ModuleManager:
             or "\\" in source
             or source in ("", ".", "..")
             or source.startswith("~")
-            or Path(source).exists()
+            or Path(source).is_absolute()
+            or Path(source).drive
         ):
-            raise Exception(
-                f'"{source}" is a local path: copy the folder into "{MODULES_DIR}" '
-                'and run "pimp module init NAME"'
-            )
+            raise Exception(f'"{source}" is a local path: {local_hint}')
         else:
             url = f"{REPOS_BASE_ADDR}/{source}"
+            short_name = True
 
-        name = await mutils.clone_from_git(url, out_dir)
+        try:
+            name = await mutils.clone_from_git(url, out_dir)
+        except Exception as e:
+            if short_name and Path(source).is_dir():
+                raise Exception(
+                    f'{e}. To install the local folder "{source}" instead, {local_hint}'
+                ) from e
+            raise
 
         log.info(f'module "{name}" cloned')
 

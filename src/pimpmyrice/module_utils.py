@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib.util
 import inspect
 import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -278,19 +281,49 @@ class PythonAction(BaseAction):
         if inspect.iscoroutinefunction(fn):
             res = await fn(*args, **kwargs)
         else:
-            # Wrap sync function to make it async
-            def sync_wrapper() -> Any:
-                return fn(*args, **kwargs)
-
             # A thread cannot be stopped, so on cancellation wait for it to
-            # finish before the caller releases its lock.
-            task = asyncio.ensure_future(asyncio.to_thread(sync_wrapper))
+            # finish before the caller releases its lock. The thread starts
+            # before the first await and sets `done` itself, so neither a
+            # repeated cancel nor loop teardown can end the wait early.
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[Any] = loop.create_future()
+            done = threading.Event()
+            ctx = contextvars.copy_context()
+
+            def deliver(ok: bool, value: Any) -> None:
+                if fut.done():
+                    return
+                if ok:
+                    fut.set_result(value)
+                else:
+                    fut.set_exception(value)
+
+            def sync_wrapper() -> None:
+                ok: bool = True
+                value: Any = None
+                try:
+                    value = ctx.run(fn, *args, **kwargs)
+                except BaseException as e:
+                    ok, value = False, e
+                finally:
+                    done.set()
+                try:
+                    loop.call_soon_threadsafe(deliver, ok, value)
+                except RuntimeError:
+                    # The loop closed while the function ran.
+                    pass
+
+            threading.Thread(target=sync_wrapper, name=self.function_name).start()
             try:
-                res = await asyncio.shield(task)
+                res = await asyncio.shield(fut)
             except asyncio.CancelledError:
-                await asyncio.wait([task])
-                if not task.cancelled():
-                    task.exception()
+                # Nobody reads the result now; drop it instead of logging it.
+                fut.cancel()
+                while not done.is_set():
+                    try:
+                        await asyncio.shield(asyncio.sleep(0.05))
+                    except asyncio.CancelledError:
+                        pass
                 raise
 
         log.debug(f"{file_path.name}: {self.function_name} returned:\n{res}")
@@ -819,6 +852,30 @@ class ShellResponse:
     returncode: int
 
 
+# On POSIX, child processes start in their own session, so cancellation can
+# kill the whole process group: a shell, its pipelines and command lists.
+_NEW_SESSION = sys.platform != "win32"
+
+
+async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill `proc` and its descendants, then wait for `proc`."""
+    if sys.platform == "win32":
+        if proc.returncode is None:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+    else:
+        # The group can outlive the shell, so kill it even if the shell exited.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    await proc.wait()
+
+
 async def run_shell_command(command: str, cwd: Path | None = None) -> ShellResponse:
     """
     Run a shell command asynchronously and capture output.
@@ -835,14 +892,13 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
+        start_new_session=_NEW_SESSION,
     )
     try:
         out, err = await proc.communicate()
     except asyncio.CancelledError:
         # Stop the command before the caller releases its lock.
-        if proc.returncode is None:
-            proc.kill()
-        await proc.wait()
+        await _kill_process_tree(proc)
         raise
 
     if proc.returncode is None:
@@ -903,6 +959,7 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                start_new_session=_NEW_SESSION,
             )
         except FileNotFoundError:
             raise Exception("git not found") from None
@@ -910,10 +967,8 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
         try:
             out, err = await proc.communicate()
         except asyncio.CancelledError:
-            # Stop git before removing the checkout it writes to.
-            if proc.returncode is None:
-                proc.kill()
-            await proc.wait()
+            # Stop git and its helpers before removing the checkout.
+            await _kill_process_tree(proc)
             raise
 
         if out:
@@ -927,7 +982,13 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
                 f'repository "{url}" not found'
             )
 
-        shutil.move(tmp_dir, dest_dir)
+        try:
+            shutil.move(tmp_dir, dest_dir)
+        except BaseException:
+            # A cross-device move copies, so a failure can leave a partial
+            # module. dest_dir did not exist before, so it is ours to remove.
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
         moved = True
     finally:
         if not moved:
