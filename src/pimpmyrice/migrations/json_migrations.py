@@ -56,13 +56,21 @@ def _rename_no_replace(source: Path, target: Path) -> None:
         raise
 
 
-def _write_new(file: Path, content: str) -> None:
-    """Write a file that must not exist yet, flushed to disk."""
-    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+def _write_new(file: Path, content: str, mode: int) -> None:
+    """
+    Write a file that must not exist yet, flushed to disk.
+
+    It stays private until written, then gets its mode, so a private
+    config never shows up readable.
+    """
+    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
         f.flush()
         os.fsync(f.fileno())
+    # on Windows the mode is only the read-only flag
+    if os.name != "nt":
+        os.chmod(file, mode)
 
 
 def _warn_once(file: Path, message: str) -> None:
@@ -187,9 +195,7 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     tmp = yaml_file.with_name(f".{yaml_file.name}.{secrets.token_hex(4)}.tmp")
     stale = None
     try:
-        _write_new(tmp, dump)
-        if os.name != "nt":
-            os.chmod(tmp, mode)
+        _write_new(tmp, dump, mode)
         if not same_data(load_yaml(tmp), data):
             raise Exception("the YAML does not load back the same")
         if os.path.lexists(yaml_file):

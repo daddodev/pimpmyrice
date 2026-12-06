@@ -579,3 +579,25 @@ def test_linked_module_folder_loads(tmp_path: Path) -> None:
         assert "linked_folder" in ThemeManager().mm.modules
     finally:
         (MODULES_DIR / "linked_folder").unlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_migration_temp_file_starts_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[int] = []
+    real_open = os.open
+
+    def recording_open(path: Any, flags: int, mode: int = 0o777, **kw: Any) -> int:
+        if str(path).endswith(".tmp"):
+            created.append(mode)
+        return real_open(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    (tmp_path / "config.json").write_text('{"theme": null}')
+    os.chmod(tmp_path / "config.json", 0o644)
+
+    migrate_json_to_yaml(tmp_path / "config.yaml")
+
+    assert created == [0o600]
+    assert stat.S_IMODE((tmp_path / "config.yaml").stat().st_mode) == 0o644
