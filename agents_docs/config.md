@@ -1,0 +1,90 @@
+# Config, paths and migrations
+
+Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `ThemeConfig`, `read_config` and `edit_config` in `theme_utils.py`, and `Lock` and `is_locked` in `utils.py`.
+
+## Paths
+
+`config_paths.py` computes every path once, when first imported.
+
+- `HOME_DIR` is the user's home, or `./tests/files` resolved from the working directory when `PIMP_TESTING` is set.
+- On Linux the config, cache and runtime roots come from `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR`, with `HOME_DIR/.config`, `.cache` and `.local/run` as fallbacks. macOS uses `~/Library/Application Support` and `~/Library/Caches`. Windows uses `%APPDATA%` and `%LOCALAPPDATA%`.
+- Under `PIMP_TESTING` the environment variables are ignored, so every root falls back under `HOME_DIR`, on every OS.
+- Each root gets a `pimpmyrice/` subdirectory. macOS keeps runtime files in `run/` inside the config one, and Windows keeps them in the cache one.
+
+```
+<config>/pimpmyrice/
+    config.yaml              current theme and mode, disabled_modules
+    base_style.yaml          a default for every style keyword
+    themes/<name>/           theme.yaml and wallpapers
+    styles/<name>.yaml       global styles
+    palettes/<name>.yaml     global palettes
+    palette_generators/<name>.py
+    modules/<name>/          module.yaml, templates/, files/
+    .json_schemas/           theme.json and module.json
+<cache>/pimpmyrice/
+    downloads/               images fetched by `pimp gen URL`
+    thumbnails/<theme>/      512 px wallpaper thumbnails; _external/ for others
+    fonts.json               font families for the theme schema, kept a day
+    logs/
+<runtime>/pimpmyrice/
+    server.pid               locked by the daemon while it runs
+    core.pid                 locked while modules run
+                             git clones land here before moving to modules/
+```
+
+## What a ThemeManager writes at start
+
+Every local command except `edit` builds a `ThemeManager`, and its constructor writes:
+
+- missing directories, `base_style.yaml` (copied from `assets/default_base_style.yaml`) and `config.yaml`
+- each file that needs a migration, JSON to YAML included
+- `.json_schemas/theme.json`, `.json_schemas/module.json` and the zsh completion file `<home>/.cache/oh-my-zsh/completions/_pimp`. Each of the three runs in its own `try`: a failure logs an error and the others still run.
+
+## Reading and writing files
+
+Read and write config files with `files.py`.
+
+- `load_yaml` reads with PyYAML's safe loader (the C one when available), as YAML 1.1. It rejects a file whose top level is not a mapping and reads an empty file as `{}`.
+- `save_yaml` keeps the comments of the file it replaces: it loads the file with ruamel.yaml round-trip, updates the changed keys and checks that PyYAML reads the result back as the data. When ruamel and PyYAML read the old file differently, or the update does not read back, it writes a fresh dump without comments and logs a warning. It prepends a `yaml-language-server` schema comment to `theme.yaml` and `module.yaml` when `.json_schemas/<stem>.json` exists.
+- `write_atomic` writes through a temporary file and a rename, so an interrupted save leaves the old file. A symlink keeps pointing at its target, which gets the new content, so dotfiles links survive. The new file keeps the old one's mode.
+- `load_json` strips `$schema`. Core keeps JSON only for the schemas, the font cache and the files it migrates; the daemon reads `gui_config.json` with `load_json`.
+
+## config.yaml
+
+`ThemeConfig` holds `theme`, `mode` and `disabled_modules`. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
+
+The CLI and the daemon can both save the config, so every save goes through `edit_config`, which reads the file from disk, changes it and saves it. `save_config` writes only `theme` and `mode`. `ModuleManager.set_disabled` writes only `disabled_modules`, and `sync_disabled` copies the saved list into memory. `load_module` rereads `disabled_modules` from disk, so a daemon that loads a new module sees the current list.
+
+## JSON schemas
+
+`schemas.py` regenerates both schemas on every start, and `save_base_style` regenerates the theme schema. The theme schema joins the `Theme` model with a style model built from `base_style.yaml`, plus an entry per installed module under `modules_styles` when the base style has that dict, the known tags, and the font families from `fc-list` (PowerShell on Windows), cached in `fonts.json` for a day. The module schema is `Module.model_json_schema()`. Users' editors validate their files against these, so a model change reaches those editors on the next run.
+
+## Migrations
+
+File formats move one way, where the file is read. The models describe only the current shape.
+
+### JSON to YAML
+
+Before 0.5.0 every config file was JSON. Each loader calls `migrate_json_to_yaml(<yaml path>)` before it reads, and `migrate_json_files(dir)` does the same for each `*.json` in `styles/` and `palettes/`. `edit` calls it too, so the editor opens the YAML.
+
+- It writes the YAML to a private temporary file, checks that it loads back as the JSON's data, gives it the JSON's mode plus owner write, renames it into place, then renames the JSON to `<name>.json.bak` (`.bak.1`, `.bak.2` when taken). `$schema` becomes the schema comment. Until the rename, a failure leaves every file as it was and raises.
+- When both files exist: a YAML that already holds the JSON's data finishes an interrupted migration; a JSON with a `.json.bak` next to it reappeared after its migration, for example from a dotfiles manager, and is ignored with one warning per process; otherwise the JSON wins, except that `module.yaml` wins over `module.json`. A losing YAML moves to `<name>.yaml.bak`.
+
+### Dict migrations
+
+Each `migrate_*_dict` returns the converted dict, or `None` when the data is already current. The loader saves the result over the file and continues with it.
+
+| Function | Called from | Converts |
+| --- | --- | --- |
+| `migrate_theme_dict` | `parsers.parse_theme` | `$var` and `$a.b` references to `{{var}}` and `{{a.b}}`, leaving existing Jinja alone |
+| `migrate_style_dict` | `ThemeManager.get_styles` | the same references, in global styles |
+| `migrate_module_dict` | `parsers.parse_module` | `init`, `pre_run` and `run` to `on_events.module_install`, `before_theme_apply` and `theme_apply`; `commands` to `scripts`, wrapping a single action in a list; a `python` action's `function` to `py_file_path` and `function_name`; `wait_for` actions to `after` (`modules.md`) |
+| `migrate_module_enabled` | `parsers.parse_module` | `enabled: false` to an entry in `disabled_modules`. It saves the config before it removes the key from `module.yaml`. A read-only `module.yaml` keeps the key, logs a warning and loads. |
+
+To change a format, add the conversion here and call it from the loader. The check runs on every load of every file, so detect the old shape exactly. `config.yaml`, `base_style.yaml` and palettes have no dict migration yet.
+
+## Locks
+
+`Lock(path)` takes an exclusive OS advisory lock on the file (`flock`, `msvcrt` on Windows), writes the current PID into it and holds it for a `with` block. It retries for 0.2 s, then raises with the holder's PID. The OS releases the lock when the holder dies, however it dies. `Lock` never follows a symlink and never deletes the file. A forked child closes its copy, so it does not keep the lock alive.
+
+`is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`. `server.pid` belongs to the daemon. The daemon imports both, so their signatures are a contract.

@@ -1,0 +1,118 @@
+# Modules
+
+Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `parsers.py` (`parse_module`, `clean_module_dump`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org, cloned to `../modules/` in the workspace.
+
+## Module files
+
+A module is a directory `modules/<name>/` with `module.yaml`, Jinja templates in `templates/` and static files in `files/`. The directory name is the module name. A `module.json` is migrated to `module.yaml` on load (`config.md`). Whether a module is enabled lives in `config.yaml` (`disabled_modules`), not here.
+
+```yaml
+os: [linux, mac]              # default: all three
+after: [pywal]                # or `after: pywal`
+on_events:
+    module_install:
+        - action: link
+          origin: kitty.conf  # relative to files/
+          destination: "{{config_dir}}/kitty/kitty.conf"
+    theme_apply:
+        - action: if_running
+          program_name: kitty
+        - action: file
+          target: "{{config_dir}}/kitty/theme.conf"  # template: templates/theme.conf.j2
+        - action: shell
+          command: pkill -USR1 kitty
+scripts:
+    reload:
+        - action: python
+          py_file_path: reload.py
+          function_name: main
+```
+
+## Loading
+
+`parse_module`:
+
+1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
+2. migrates `module.json`, old keys and `wait_for` (`config.md`), and writes the file back
+3. moves an `enabled` key to `disabled_modules` in `config.yaml`
+4. adds `module_name` to every action dict, so actions can find their module's files. Dumps and schemas exclude it.
+5. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
+6. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
+
+`load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time.
+
+`rewrite_modules` and `create_module` write `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level, then `clean_module_dump`, which drops `name`, `enabled`, an `os` list naming every OS, empty events, empty `scripts` and other empty lists and dicts. Check both with every field you add to `Module`.
+
+## Stages and `after`
+
+| Event | Runs on | Actions |
+| --- | --- | --- |
+| `module_install` | `module install` (official sources), `module init`, `module create` | `link`, `append` |
+| `before_theme_apply` | stage 1 of every apply, one module at a time | `shell`, `file`, `python`, `if_running` |
+| `theme_apply` | stage 2, modules in parallel | the stage 1 actions |
+| `after_theme_apply` | stage 3, one module at a time | the stage 1 actions |
+| `theme_applied`, `themes_changed` | nothing in core runs these yet | the stage 1 actions |
+
+`after` lists modules that must finish a stage before this module starts that stage. It sets order, not a requirement:
+
+- Stages 1 and 3 run in `run_order`: a topological sort of the `after` lists, ties broken by module name. Each stage sorts only the modules that run in it and have not failed, so the order is the same on every machine.
+- In stage 2 each module awaits the modules in its `after` list, then starts. There is no timeout.
+- A listed module that is missing, disabled, skipped, incompatible or has no actions in that stage holds nothing up. One that failed lets its dependents run with a warning.
+- A cycle fails the apply before any module runs, and the error names the modules in it.
+
+`wait_for` is gone. The migration moves `wait_for` actions at the start of a stage into `after` and drops them from `theme_applied` and `themes_changed`. A `wait_for` after another action in its stage fails to load with a message to use `after`.
+
+## run_modules
+
+`run_modules(theme_dict, include_modules, exclude_modules, out_dir)`:
+
+- Raises if another process holds the `core.pid` lock, and holds it until the run ends.
+- Raises on an unknown name in `include_modules` or `exclude_modules`.
+- Marks `SKIPPED` every module that is filtered out, disabled, incompatible or without actions in stages 1 to 3, and raises "no modules to run!" when none is left.
+- Takes a snapshot of the modules to run, so a daemon that reloads a module mid-run does not change the run.
+- Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning an `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
+- Stages 2 and 3 give each module a copy with `modules_styles.<module name>` layered over it, when the base style has that dict.
+- A module's actions run in order. An exception marks the module `FAILED`, and a failed `if_running` check raises `IfCheckFailed`, which marks it `SKIPPED`. Either one stops that module's remaining actions and later stages, and the other modules carry on.
+- On cancellation it kills running shell commands with their process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before it releases the lock.
+- Logs one summary line and returns `dict[str, ModuleState]`.
+
+`module_context_wrapper` sets the `current_module` context variable around each module, which prefixes its log lines with `[name]`.
+
+## Actions
+
+`shell`, `file`, `link` and `append` render their paths and text with `parse_string_vars`: Jinja over the theme_dict plus `home_dir`, `config_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and `files_dir`, then `~` expansion. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. `parse_string_vars` merges those path keys into the theme_dict in place, and `file` templates see them only because of that. `link` and `append` run at install time with no theme_dict, so only the path keys exist there.
+
+Module templates and commands render with plain Jinja and `StrictUndefined`, outside the style sandbox (`themes.md`): a module is code the user chose to install. Values reach a shell command unquoted, so a module quotes its own, as in `swww img "{{ wallpaper.path }}"`.
+
+| `action` | Fields | Behaviour |
+| --- | --- | --- |
+| `shell` | `command`, `detached` | Runs through the shell, in pimp's session, so `sudo` and `ssh` can prompt. A non-zero exit fails the module, and stderr logs a warning. `detached: true` starts the command with `shlex.split` and no shell, so pipes, `&&` and redirects do nothing there. |
+| `file` | `target`, `template` | Renders `templates/<template>` (default `<target file name>.j2`) and writes it to `target`, creating parent directories. The Jinja loader searches the template's directory, so a template can include its siblings. An undefined variable raises. |
+| `python` | `py_file_path`, `function_name` | Executes the file, relative to the module directory, on every run and calls the function with the theme_dict. A sync function runs in a thread. |
+| `if_running` | `program_name`, `should_be_running` | Skips the rest of the module when the check fails. Matches the psutil process name, the basename of the executable or of argv[0], and the `.NAME-wrapped` name of Nix wrappers. |
+| `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
+| `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |
+
+A new action subclasses `BaseAction` with `action: Literal["<name>"]`, `module_name: SkipJsonSchema[str] = Field(exclude=True)` and the `json_schema_extra` that `add_action_type_to_schema` provides. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. The stage methods call `run(theme_dict)` on every lifecycle action. `execute_init` and `execute_script` dispatch by type, so a new install or script action needs a branch there too.
+
+## Install, clone, init and delete
+
+- `module install` and `module clone` take git sources only. `_resolve_source` reads an `http://`, `https://` or `git@host:path` source as a URL and a single path component as `https://github.com/pimpmyrice-modules/<name>`. Anything that looks like a local path raises, with a hint to copy the folder into `modules/` and run `pimp module init NAME`.
+- `clone_from_git` runs `git clone -- URL <runtime>/<uuid>` without a shell and with `GIT_TERMINAL_PROMPT=0`, then moves the checkout to `modules/<name>`. It refuses a destination that exists and removes the checkout on failure. Logs redact credentials in URLs.
+- A source outside `github.com/pimpmyrice-modules` can run any command, so `clone_module` adds it to `disabled_modules` before the directory appears, skips `execute_init` and the apply, and logs a warning to review it, then run `module init` and `module enable`.
+- `ModuleManager.install_module` clones, then runs `execute_init` for an official module. `ThemeManager.install_module`, which the CLI calls, then applies the current theme to that module alone when it is enabled, compatible and has apply actions.
+- `clone_module(source, out_dir)` with an `out_dir` other than `modules/` only clones; the module is not loaded.
+- `execute_init` runs `module_install`, then prepares each `file` action in `theme_apply`. It copies an existing target to `<target>.bkp`, keeping a `.bkp` that already exists, and symlinks `<target>.j2`, next to the target, to the module's template.
+- `create_module` checks the name and that the directory is free, saves the module as disabled, scaffolds one action of each lifecycle type and an `apply.py`, then runs `execute_init`.
+- `delete_module` removes the module directory and its `disabled_modules` entry. The links and `.bkp` files from init stay.
+- Module names are one path component that does not start with `.` or `-` (`validate_module_name`).
+
+## Scripts
+
+`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [ARGS...]` and the daemon's `/v1/modules/{module}/command/{script}` route run them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first: the CLI calls `fn(tm, script_args=[...])`, and the daemon calls `fn(tm, *args, **kwargs)` with values from the request body.
+
+## Export
+
+With `out_dir` set, as `pimp theme export` does, every stage runs only `file` actions and logs a warning for each other action. Stage 1 `python` actions do not run, so they cannot change the theme_dict. A target under the home directory keeps its path relative to it under `out_dir`; any other goes under `out_dir/_root/`, with the drive letter on Windows. A target that resolves outside `out_dir` raises, and so does a second write to the same output file.
+
+`export_theme` writes into `<out_dir>/<theme>_<mode>/`, which must not exist, then copies the wallpaper and writes a README there.
