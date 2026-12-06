@@ -4,7 +4,7 @@ import random
 import shutil
 from importlib import resources
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 import rich.pretty
 
@@ -19,6 +19,7 @@ from pimpmyrice.config_paths import (
     THEMES_DIR,
     THUMBNAILS_DIR,
 )
+from pimpmyrice.edit_args import child_path
 from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
 from pimpmyrice.migrations import (
     migrate_json_files,
@@ -39,6 +40,22 @@ from pimpmyrice.theme_utils import (
 from pimpmyrice.utils import Timer, move_thumbnails
 
 log = logging.getLogger(__name__)
+
+
+def _new_export_file(path: Path) -> BinaryIO:
+    """
+    Open a new file in an export, refusing one a file action already wrote.
+
+    Args:
+        path (Path): Output path.
+
+    Returns:
+        BinaryIO: The file, open for writing.
+    """
+    try:
+        return open(path, "xb")
+    except FileExistsError:
+        raise Exception(f'another file action already exported "{path}"') from None
 
 
 class ThemeManager:
@@ -792,7 +809,8 @@ class ThemeManager:
             self.themes[theme_name], mode_name or self.config.mode
         )
 
-        dump_dir = out_dir / f"{theme_name}_{mode_name}"
+        # a mode name is a key in theme.yaml, so it may hold a path separator
+        dump_dir = child_path(out_dir, f"{theme_name}_{mode_name}")
 
         if dump_dir.exists():
             raise Exception(f'directory "{dump_dir}" already exists')
@@ -826,7 +844,11 @@ class ThemeManager:
             raise Exception("wallpaper not found")
 
         dump_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy(wp.path, dump_dir)
+        with (
+            open(wp.path, "rb") as src,
+            _new_export_file(dump_dir / wp.path.name) as dst,
+        ):
+            shutil.copyfileobj(src, dst)
 
         readme = f"""# "{theme_name}" {mode_name} theme dotfiles
 
@@ -836,8 +858,8 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
 
 """
 
-        with open(dump_dir / "README.md", "w", encoding="utf-8") as f:
-            f.write(readme)
+        with _new_export_file(dump_dir / "README.md") as f:
+            f.write(readme.encode())
 
         log.info(f'theme "{theme_name}" exported to {dump_dir}')
 
