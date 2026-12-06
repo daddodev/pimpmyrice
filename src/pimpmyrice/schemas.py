@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 from pydantic import BaseModel, create_model
 
 from pimpmyrice.config_paths import CLIENT_OS, JSON_SCHEMA_DIR, PIMP_CACHE_DIR, Os
-from pimpmyrice.files import save_json
+from pimpmyrice.files import save_json, write_atomic
 from pimpmyrice.module_utils import Module
 from pimpmyrice.theme_utils import Theme
 
@@ -75,11 +75,11 @@ def get_fonts() -> tuple[list[str], list[str]]:
     if all_families:
         try:
             FONTS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            FONTS_CACHE_FILE.write_text(
+            write_atomic(
+                FONTS_CACHE_FILE,
                 json.dumps({"all": all_families, "mono": mono_families}),
-                encoding="utf-8",
             )
-        except OSError as e:
+        except Exception as e:  # write_atomic raises Exception on a symlink loop
             log.debug(f"failed to cache fonts: {e!r}")
     return all_families, mono_families
 
