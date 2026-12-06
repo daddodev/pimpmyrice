@@ -51,9 +51,9 @@ def _rename_no_replace(source: Path, target: Path) -> None:
     try:
         os.unlink(source)
     except FileNotFoundError:
-        # another process moved the source away: drop the extra name
-        os.unlink(target)
-        raise
+        # Another process backed up the same file meanwhile; the target is
+        # a link to it, so the rename is done.
+        pass
 
 
 def _write_new(file: Path, content: str, mode: int) -> None:

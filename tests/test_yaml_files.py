@@ -722,3 +722,29 @@ def test_load_module_with_broken_config_keeps_registry(
     CONFIG_FILE.unlink()
     tm.mm.load_module(module_dir)
     assert tm.mm.modules["kept_disabled"].enabled
+
+
+@pytest.mark.skipif(os.name == "nt", reason="hard links")
+def test_backup_raced_by_another_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice.migrations import json_migrations
+
+    real_link = os.link
+
+    def link_then_other_process_finishes(
+        source: Any, target: Any, **kwargs: Any
+    ) -> None:
+        real_link(source, target, **kwargs)
+        # another pimp process backed up the same file and unlinked it
+        real_link(source, tmp_path / "config.json.bak.1", **kwargs)
+        os.unlink(source)
+
+    monkeypatch.setattr(os, "link", link_then_other_process_finishes)
+    (tmp_path / "config.json").write_text("{}")
+
+    backup = json_migrations._backup(tmp_path / "config.json")
+
+    assert backup == tmp_path / "config.json.bak"
+    assert backup.read_text() == "{}"
+    assert not (tmp_path / "config.json").exists()
