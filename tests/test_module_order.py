@@ -39,6 +39,7 @@ def log(theme_dict, event):
 
 async def mark(theme_dict):
     log(theme_dict, "start")
+    await asyncio.sleep(theme_dict["delays"].get(current_module.get(), 0))
     theme_dict["seen"] = [*theme_dict.get("seen", []), current_module.get()]
     log(theme_dict, "end")
     return theme_dict
@@ -242,6 +243,24 @@ async def test_cycle_outside_the_run_is_ignored(
     states = await mm.run_modules(theme_dict(tmp_path))
 
     assert states["a"] == ModuleState.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_reload_during_run_uses_modules_from_start(
+    mm: ModuleManager, recorder: Path, tmp_path: Path
+) -> None:
+    add(mm, recorder, "first", before="mark")
+    add(mm, recorder, "a", apply="record")
+    add(mm, recorder, "b", apply="record", after=["a"])
+
+    run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, first=0.2)))
+    await asyncio.sleep(0.05)
+    # A reload while stage 1 runs would otherwise form a cycle with "b".
+    add(mm, recorder, "a", apply="record", after=["b"])
+    states = await asyncio.wait_for(run, timeout=5)
+
+    assert states["b"] == ModuleState.COMPLETED
+    assert starts(events(tmp_path)) == ["first", "a", "b"]
 
 
 @pytest.mark.asyncio

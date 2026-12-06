@@ -197,12 +197,15 @@ class ModuleManager:
                 else:
                     modules_state[module_name] = ModuleState.PENDING
 
+            # The daemon can reload modules while this runs, so every stage
+            # uses the modules as they were when the run started.
+            modules = {
+                name: self.modules[name]
+                for name, state in modules_state.items()
+                if state == ModuleState.PENDING
+            }
             order = mutils.run_order(
-                {
-                    name: self.modules[name].after
-                    for name, state in modules_state.items()
-                    if state == ModuleState.PENDING
-                }
+                {name: module.after for name, module in modules.items()}
             )
             if not order:
                 raise Exception(
@@ -215,7 +218,7 @@ class ModuleManager:
                 """Whether `name` can run, warning once about failed dependencies."""
                 if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
                     return False
-                for dep in self.modules[name].after:
+                for dep in modules[name].after:
                     if (
                         modules_state.get(dep) == ModuleState.FAILED
                         and (name, dep) not in warned
@@ -226,9 +229,7 @@ class ModuleManager:
 
             # Stage 1: before_theme_apply (sequential, transforms theme_dict)
             before_runners = [
-                name
-                for name in order
-                if self.modules[name].on_events.before_theme_apply
+                name for name in order if modules[name].on_events.before_theme_apply
             ]
             log.debug(f"running before_theme_apply for {len(before_runners)} modules")
             for name in before_runners:
@@ -237,7 +238,7 @@ class ModuleManager:
                 mod_res = await module_context_wrapper(
                     name,
                     modules_state,
-                    self.modules[name].execute_before_theme_apply(
+                    modules[name].execute_before_theme_apply(
                         deepcopy(theme_dict), out_dir=out_dir
                     ),
                 )
@@ -249,8 +250,8 @@ class ModuleManager:
 
                 modules_state[name] = (
                     ModuleState.RUNNING
-                    if self.modules[name].on_events.theme_apply
-                    or self.modules[name].on_events.after_theme_apply
+                    if modules[name].on_events.theme_apply
+                    or modules[name].on_events.after_theme_apply
                     else ModuleState.COMPLETED
                 )
 
@@ -258,7 +259,7 @@ class ModuleManager:
             apply_runners = [
                 name
                 for name in order
-                if self.modules[name].on_events.theme_apply
+                if modules[name].on_events.theme_apply
                 and modules_state[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
             ]
             log.debug(f"running theme_apply for {len(apply_runners)} modules")
@@ -266,14 +267,14 @@ class ModuleManager:
 
             async def apply(name: str) -> None:
                 try:
-                    for dep in self.modules[name].after:
+                    for dep in modules[name].after:
                         if dep in finished:
                             await finished[dep].wait()
                     if runnable(name):
                         await module_context_wrapper(
                             name,
                             modules_state,
-                            self.modules[name].execute_theme_apply(
+                            modules[name].execute_theme_apply(
                                 theme_dict, out_dir=out_dir
                             ),
                         )
@@ -296,7 +297,7 @@ class ModuleManager:
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
             after_runners = [
-                name for name in order if self.modules[name].on_events.after_theme_apply
+                name for name in order if modules[name].on_events.after_theme_apply
             ]
             log.debug(f"running after_theme_apply for {len(after_runners)} modules")
             for name in after_runners:
@@ -305,7 +306,7 @@ class ModuleManager:
                 await module_context_wrapper(
                     name,
                     modules_state,
-                    self.modules[name].execute_after_theme_apply(
+                    modules[name].execute_after_theme_apply(
                         theme_dict, out_dir=out_dir
                     ),
                 )
