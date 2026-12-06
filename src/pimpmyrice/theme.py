@@ -31,11 +31,9 @@ from pimpmyrice.theme_utils import (
     get_palette_generators,
     parse_colors_in_style,
 )
-from pimpmyrice.utils import Timer
+from pimpmyrice.utils import Timer, move_thumbnails
 
 log = logging.getLogger(__name__)
-
-UNSAFE_NAME_CHARS = set("$`\"'\\;&|<>\n")
 
 
 class ThemeManager:
@@ -129,7 +127,11 @@ class ThemeManager:
         """
         save_json(BASE_STYLE_FILE, base_style)
         self.base_style = parse_colors_in_style(base_style)
-        schemas.generate_theme_json_schema(self)
+        try:
+            schemas.generate_theme_json_schema(self)
+        except Exception as e:
+            log.debug("exception:", exc_info=e)
+            log.error(f"failed to generate the theme schema: {e}")
 
     @staticmethod
     def get_styles() -> dict[str, Style]:
@@ -205,14 +207,6 @@ class ThemeManager:
 
         for directory in THEMES_DIR.iterdir():
             if not (directory / "theme.json").is_file():
-                continue
-
-            # theme names reach shell commands and completion scripts
-            if any(c in UNSAFE_NAME_CHARS for c in directory.name):
-                log.warning(
-                    f"skipping theme {directory.name!r}: "
-                    "its name contains a shell-active character"
-                )
                 continue
 
             try:
@@ -311,6 +305,20 @@ class ThemeManager:
         Returns:
             str: Final theme name saved on disk.
         """
+        wallpapers = [
+            wp
+            for wp in (theme.wallpaper, *(m.wallpaper for m in theme.modes.values()))
+            if wp
+        ]
+        # check what can fail before changing anything on disk: images from
+        # outside the theme directory get copied into it
+        current_dir = THEMES_DIR / old_name if old_name else None
+        for wp in wallpapers:
+            if current_dir and wp.path.is_relative_to(current_dir):
+                continue
+            if not wp.path.is_file():
+                raise FileNotFoundError(f'wallpaper not found at "{wp.path}"')
+
         # TODO move theme name check
         if not old_name:
             theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
@@ -321,16 +329,18 @@ class ThemeManager:
             theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
             theme_dir = THEMES_DIR / theme.name
             old_dir = THEMES_DIR / old_name
+            if not old_dir.is_dir():
+                raise FileNotFoundError(f'theme directory "{old_dir}" not found')
+            if theme_dir.exists():
+                raise FileExistsError(f'"{theme_dir}" already exists')
+
             old_dir.rename(theme_dir)
 
-            for wp in (theme.wallpaper, *(m.wallpaper for m in theme.modes.values())):
-                if wp and wp.path.is_relative_to(old_dir):
+            for wp in wallpapers:
+                if wp.path.is_relative_to(old_dir):
                     wp.path = theme_dir / wp.path.relative_to(old_dir)
 
-            old_thumb_dir = THUMBNAILS_DIR / old_name
-            if old_thumb_dir.exists():
-                new_thumb_dir = THUMBNAILS_DIR / theme.name
-                old_thumb_dir.rename(new_thumb_dir)
+            move_thumbnails(old_name, theme.name)
         else:
             theme_dir = THEMES_DIR / theme.name
 
@@ -485,9 +495,9 @@ class ThemeManager:
         elif theme_name not in self.themes:
             raise Exception(f'theme "{theme_name}" not found')
 
-        mode_name = tutils.resolve_mode_name(
-            self.themes[theme_name], mode_name or self.config.mode
-        )
+        # config.mode keeps the requested mode when the theme lacks it
+        requested_mode = mode_name or self.config.mode
+        mode_name = tutils.resolve_mode_name(self.themes[theme_name], requested_mode)
 
         log.info(f'applying theme "{theme_name}" {mode_name}...')
 
@@ -515,7 +525,7 @@ class ThemeManager:
             raise Exception(f'theme "{theme_name}" not applied: every module failed')
 
         self.config.theme = theme_name
-        self.config.mode = mode_name
+        self.config.mode = requested_mode
         self.save_config()
 
         if failed:

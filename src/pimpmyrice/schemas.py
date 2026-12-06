@@ -159,9 +159,10 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
     """
     base_style = deepcopy(tm.base_style)
 
-    for module in tm.mm.modules:
-        if module not in base_style["modules_styles"]:
-            base_style["modules_styles"][module] = {}
+    modules_styles = base_style.get("modules_styles")
+    if isinstance(modules_styles, dict):
+        for module in tm.mm.modules:
+            modules_styles.setdefault(module, {})
 
     style_model = create_dynamic_model("Style", base_style)
     style_schema = style_model.model_json_schema()
@@ -185,37 +186,9 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
         "uniqueItems": True,
     }
 
-    sans_fonts, mono_fonts = get_fonts()
-    normal_font_schema = {
-        "anyOf": [
-            {"type": "string"},
-            {
-                "const": "",
-                "enum": sans_fonts,
-                "type": "string",
-            },
-        ],
-        "title": "Normal font",
-        "default": "",
-    }
-
-    mono_font_schema = {
-        "anyOf": [
-            {"type": "string"},
-            {
-                "const": "",
-                "enum": mono_fonts,
-                "type": "string",
-            },
-        ],
-        "title": "Mono font",
-        "default": "",
-    }
-
     theme_schema["properties"]["tags"] = tags_schema
 
-    theme_schema["$defs"] = {**theme_schema["$defs"], **style_schema["$defs"]}
-    style_schema.pop("$defs")
+    theme_schema["$defs"] = {**theme_schema["$defs"], **style_schema.pop("$defs", {})}
     style_schema["required"] = []
 
     theme_schema["$defs"]["Style"] = style_schema
@@ -224,10 +197,26 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
 
     theme_schema["properties"]["style"] = {"$ref": "#/$defs/Style"}
 
-    theme_schema["$defs"]["Style_font_normal"]["properties"]["family"] = (
-        normal_font_schema
-    )
-    theme_schema["$defs"]["Style_font_mono"]["properties"]["family"] = mono_font_schema
+    # font.normal and font.mono are present only if the base style has them
+    font_defs = {
+        "Style_font_normal": "Normal font",
+        "Style_font_mono": "Mono font",
+    }
+    if any(name in theme_schema["$defs"] for name in font_defs):
+        sans_fonts, mono_fonts = get_fonts()
+        fonts = {"Style_font_normal": sans_fonts, "Style_font_mono": mono_fonts}
+        for def_name, title in font_defs.items():
+            font_def = theme_schema["$defs"].get(def_name)
+            if font_def is None:
+                continue
+            font_def.setdefault("properties", {})["family"] = {
+                "anyOf": [
+                    {"type": "string"},
+                    {"const": "", "enum": fonts[def_name], "type": "string"},
+                ],
+                "title": title,
+                "default": "",
+            }
 
     theme_schema["properties"].pop("name")
     theme_schema["properties"].pop("path")

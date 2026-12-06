@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 import time
 from copy import deepcopy
@@ -311,10 +312,12 @@ class Lock:
 
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
-    Create a square-bounded thumbnail, or reuse one newer than the image.
+    Create a square-bounded thumbnail, or reuse a cached one.
 
     Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
-    image's subdirectory inside the theme.
+    image's subdirectory inside the theme. A thumbnail carries its image's
+    mtime and is regenerated when the two differ. If the image is gone, the
+    cached thumbnail is returned.
 
     Args:
         image_path (Path): Source image path.
@@ -331,10 +334,14 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
         thumb_dir = THUMBNAILS_DIR / image_path.parent.name
     thumb_path = thumb_dir / f".{image_path.stem}_{max_px}{image_path.suffix}"
 
-    if (
-        thumb_path.is_file()
-        and thumb_path.stat().st_mtime >= image_path.stat().st_mtime
-    ):
+    try:
+        image_stat = image_path.stat()
+    except FileNotFoundError:
+        if thumb_path.is_file():
+            return thumb_path
+        raise
+
+    if thumb_path.is_file() and thumb_path.stat().st_mtime_ns == image_stat.st_mtime_ns:
         return thumb_path
 
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
@@ -345,6 +352,34 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
         img.thumbnail((max_px, max_px))
         img.save(thumb_path)
 
+    os.utime(thumb_path, ns=(image_stat.st_atime_ns, image_stat.st_mtime_ns))
+
     log.debug(f'thumbnail generated for "{image_path}"')
 
     return thumb_path
+
+
+def move_thumbnails(old_theme_name: str, new_theme_name: str) -> None:
+    """
+    Move a theme's cached thumbnails after a rename.
+
+    Thumbnails are a cache: a stale target is removed, and on failure the old
+    thumbnails are dropped and regenerate on demand.
+
+    Args:
+        old_theme_name (str): Previous theme name.
+        new_theme_name (str): New theme name.
+
+    Returns:
+        None
+    """
+    old_dir = THUMBNAILS_DIR / old_theme_name
+    new_dir = THUMBNAILS_DIR / new_theme_name
+    try:
+        if new_dir.exists():
+            shutil.rmtree(new_dir)
+        if old_dir.exists():
+            old_dir.rename(new_dir)
+    except OSError as e:
+        log.debug(f"failed to move thumbnails to {new_dir}: {e!r}")
+        shutil.rmtree(old_dir, ignore_errors=True)
