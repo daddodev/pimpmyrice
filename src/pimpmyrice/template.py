@@ -19,6 +19,9 @@ def quote_for_shell(value: Any) -> str:
     """
     Quote a value as one argument for the shell that runs shell actions.
 
+    On Windows, cmd.exe still expands % and ! inside quotes, so values
+    containing them, or a double quote, raise instead of being quoted.
+
     Args:
         value (Any): Value to quote, converted with str().
 
