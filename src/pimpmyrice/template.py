@@ -1,5 +1,7 @@
 import os
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,21 @@ from pimpmyrice.config_paths import (
     PIMP_CONFIG_DIR,
 )
 from pimpmyrice.exceptions import ReferenceNotFound
+
+
+def quote_for_shell(value: Any) -> str:
+    """
+    Quote a value as one argument for the shell that runs shell actions.
+
+    Args:
+        value (Any): Value to quote, converted with str().
+
+    Returns:
+        str: The quoted value, for sh on POSIX and cmd.exe on Windows.
+    """
+    if sys.platform == "win32":
+        return subprocess.list2cmdline([str(value)])
+    return shlex.quote(str(value))
 
 
 def process_template(template: str, values: dict[str, Any]) -> str:
@@ -28,7 +45,7 @@ def process_template(template: str, values: dict[str, Any]) -> str:
         str: Rendered string.
     """
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-    env.filters["quote"] = lambda value: shlex.quote(str(value))
+    env.filters["quote"] = quote_for_shell
     templ = env.from_string(template)
     rendered: str = templ.render(**values)
     return rendered

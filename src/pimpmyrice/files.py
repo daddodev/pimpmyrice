@@ -33,6 +33,14 @@ log = logging.getLogger(__name__)
 
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 SCHEMA_FILE_NAMES = {"theme.json", "module.json"}
+WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 def write_atomic(file: Path, content: str) -> None:
@@ -40,6 +48,8 @@ def write_atomic(file: Path, content: str) -> None:
     Write text to a file through a temporary file and a rename.
 
     An interrupted write leaves the old file in place instead of a cut one.
+    A symlink keeps pointing at its target, which gets the new content, so
+    files managed by a dotfiles repository stay linked.
 
     Args:
         file (Path): Output path.
@@ -48,17 +58,21 @@ def write_atomic(file: Path, content: str) -> None:
     Returns:
         None
     """
-    tmp = file.with_name(f".{file.name}.{secrets.token_hex(4)}.tmp")
-    # os.open applies the umask to 0o666, as open(file, "w") would
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    target = Path(os.path.realpath(file))
+    exists = target.exists()
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+    # A new file gets 0o666 minus the umask, as open(file, "w") would. When
+    # replacing a file, the temporary file stays private until it has the
+    # old file's mode, so a stricter mode never exposes the new content.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if exists else 0o666)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        if file.exists():
-            shutil.copymode(file, tmp)
-        os.replace(tmp, file)
+        if exists:
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -148,7 +162,12 @@ def save_json(file: Path, data: dict[str, Any]) -> None:
         and file.parent.resolve() != JSON_SCHEMA_DIR.resolve()
         and schema_file.exists()
     ):
-        data = {"$schema": os.path.relpath(schema_file, file.parent), **data}
+        try:
+            schema_ref = os.path.relpath(schema_file, file.parent)
+        except ValueError:
+            # on Windows, a schema on another drive has no relative path
+            schema_ref = schema_file.as_uri()
+        data = {"$schema": schema_ref, **data}
 
     write_atomic(file, json.dumps(data, indent=4))
 
@@ -258,13 +277,23 @@ def download_file(url: str, destination: Path = TEMP_DOWNLOADS_DIR) -> Path:
             filename = filename + file_extension
 
         stem = filename.removesuffix(file_extension)
-        save_path = destination / filename
-        n = 2
-        while save_path.exists():
-            save_path = destination / f"{stem}_{n}{file_extension}"
-            n += 1
+        # Windows reserves these names before the first dot, whatever follows
+        if stem.split(".")[0].upper() in WINDOWS_RESERVED_NAMES:
+            stem = f"_{stem}"
 
-        file = open(save_path, "xb")
+        # "xb" claims a free name atomically; a concurrent download that took
+        # it first moves this one on to the next suffix
+        n = 1
+        while True:
+            save_path = destination / (
+                f"{stem}{file_extension}" if n == 1 else f"{stem}_{n}{file_extension}"
+            )
+            try:
+                file = open(save_path, "xb")
+                break
+            except FileExistsError:
+                n += 1
+
         try:
             with file:
                 for chunk in response.iter_content(chunk_size=8192):

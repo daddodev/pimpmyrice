@@ -461,6 +461,27 @@ def zsh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def zsh_completion_value(value: str, brackets: bool = False) -> str:
+    """
+    Quote a candidate for _describe, or for _values with `brackets`.
+
+    Both parse their arguments as specs: ":" separates the name from a
+    message or action, and in _values "[" starts a description. Those
+    characters get a backslash before the value is quoted for the shell.
+
+    Args:
+        value (str): Candidate value.
+        brackets (bool): Also escape "[" and "]", for _values.
+
+    Returns:
+        str: The escaped, quoted value.
+    """
+    escaped = value.replace("\\", "\\\\").replace(":", "\\:")
+    if brackets:
+        escaped = escaped.replace("[", "\\[").replace("]", "\\]")
+    return zsh_quote(escaped)
+
+
 def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> str:
     """
     Inject custom completion suggestions into a zsh completion file.
@@ -485,7 +506,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
                 found_tags = False
                 line = f"""
     case "$state" in flags)
-        _values -s , 'flags' {" ".join(zsh_quote(x) for x in values)}
+        _values -s , 'flags' {" ".join(zsh_completion_value(x, brackets=True) for x in values)}
     esac
 }}
 """
@@ -511,7 +532,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
 """,
             f"""
         local -a available_{arg_name}s
-        available_{arg_name}s=({" ".join(zsh_quote(x) for x in values)})
+        available_{arg_name}s=({" ".join(zsh_completion_value(x) for x in values)})
 
         _describe '{arg_name} name' available_{arg_name}s
 """,

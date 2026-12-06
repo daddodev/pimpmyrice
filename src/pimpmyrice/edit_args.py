@@ -22,8 +22,11 @@ def child_path(root: Path, name: str, suffix: str = "") -> Path:
     """
     Join a user-given name to a root directory.
 
+    Symlinks are followed on purpose: themes, styles and modules may link
+    into a dotfiles repository.
+
     Args:
-        root (Path): Directory the result must stay in.
+        root (Path): Directory the name belongs to.
         name (str): A single path component.
         suffix (str): Appended to the name, such as ".json". Defaults to "".
 
@@ -31,18 +34,13 @@ def child_path(root: Path, name: str, suffix: str = "") -> Path:
         Path: `root / (name + suffix)`.
 
     Raises:
-        Exception: If the name is not a single path component or the path
-            resolves outside root.
+        Exception: If the name is not a single path component.
     """
     separators = {"/", os.sep} | ({os.altsep} if os.altsep else set())
     if name in {"", ".", ".."} or any(sep in name for sep in separators):
         raise Exception(f'invalid name "{name}"')
 
-    path = root / f"{name}{suffix}"
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise Exception(f'"{name}" is outside {root}')
-
-    return path
+    return root / f"{name}{suffix}"
 
 
 def open_editor(path: Path) -> None:
@@ -59,7 +57,13 @@ def open_editor(path: Path) -> None:
     if not editor:
         raise Exception("EDITOR is not set")
 
-    result = subprocess.run([*shlex.split(editor), str(path)])
+    if os.name == "nt":
+        # POSIX splitting would eat the backslashes of C:\Tools\editor.exe
+        command = [part.strip('"') for part in shlex.split(editor, posix=False)]
+    else:
+        command = shlex.split(editor)
+
+    result = subprocess.run([*command, str(path)])
     if result.returncode != 0:
         raise Exception(f"editor exited with status {result.returncode}")
 
