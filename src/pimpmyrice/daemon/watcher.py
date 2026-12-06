@@ -48,15 +48,15 @@ class ConfigDirWatchdog(FileSystemEventHandler):
         if event.is_directory:
             return
 
-        # An atomic save writes a temporary file and renames it over the
-        # target, which arrives as a move. Treat it as a change to the target.
+        # A move is a delete at the source and a change at the destination.
+        # Atomic saves write a temporary file and rename it over the target.
         if event.event_type == "moved":
-            path = Path(os.fsdecode(event.dest_path))
-            event_type = "modified"
+            self._dispatch(Path(os.fsdecode(event.src_path)), "deleted")
+            self._dispatch(Path(os.fsdecode(event.dest_path)), "modified")
         else:
-            path = Path(os.fsdecode(event.src_path))
-            event_type = event.event_type
+            self._dispatch(Path(os.fsdecode(event.src_path)), event.event_type)
 
+    def _dispatch(self, path: Path, event_type: str) -> None:
         if path.name.startswith(".") and path.name.endswith(".tmp"):
             return
 

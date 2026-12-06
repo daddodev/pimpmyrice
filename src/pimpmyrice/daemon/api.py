@@ -32,10 +32,17 @@ class QueueHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if getattr(record, "request_id", None) == self._request_id:
             # Thread-safe, and keeps records in order ahead of the end marker.
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, record)
+            self._put(record)
 
     def end_stream(self) -> None:
-        self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+        self._put(None)
+
+    def _put(self, item: logging.LogRecord | None) -> None:
+        try:
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
+        except RuntimeError:
+            # the event loop closed; nobody reads the stream anymore
+            pass
 
 
 async def _with_end_log(fn: Any, log_handler: QueueHandler) -> None:
