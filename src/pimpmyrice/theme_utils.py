@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import filecmp
 import logging
+import shutil
 import string
 import unicodedata
 from copy import deepcopy
@@ -9,10 +11,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Tuple
 
 from jinja2 import StrictUndefined, TemplateSyntaxError, Undefined, UndefinedError
-from pydantic import BaseModel, Field, computed_field, field_validator, validator
+from pydantic import (
+    BaseModel,
+    Field,
+    computed_field,
+    field_serializer,
+    field_validator,
+    validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
-from pimpmyrice import files
 from pimpmyrice.colors import Color, LinkPalette, Palette
 from pimpmyrice.config_paths import PALETTE_GENERATORS_DIR
 from pimpmyrice.exceptions import ReferenceNotFound
@@ -76,6 +84,18 @@ def parse_colors_in_style(style: dict[str, Any]) -> dict[str, Any]:
 
 Style = dict[str, Any]
 
+
+def serialize_style(value: Any) -> Any:
+    """Turn the Color objects in a style into their file strings."""
+    if isinstance(value, dict):
+        return {k: serialize_style(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [serialize_style(v) for v in value]
+    if isinstance(value, Color):
+        return Color._serialize(value)
+    return value
+
+
 PaletteGeneratorType = Callable[[Path], Awaitable[Palette]]
 
 
@@ -96,8 +116,8 @@ def get_palette_generators() -> dict[str, PaletteGeneratorType]:
             try:
                 gen_fn = get_func_from_py_file(gen_path, "gen_palette")
             except Exception as e:
-                log.error(e, f'error loading palette generator at "{gen_path}"')
-                log.exception(e)
+                log.debug("exception:", exc_info=e)
+                log.error(f'error loading palette generator at "{gen_path}": {e}')
                 continue
 
             generators[gen_path.stem] = gen_fn
@@ -119,6 +139,11 @@ class Mode(BaseModel):
     palette: LinkPalette | Palette
     wallpaper: Wallpaper | None = None
     style: Style = {}
+
+    @field_serializer("style", when_used="json")
+    def _style_to_json(self, style: Style) -> Style:
+        serialized: Style = serialize_style(style)
+        return serialized
 
 
 class WallpaperMode(str, Enum):
@@ -186,6 +211,11 @@ class Theme(BaseModel):
     tags: set[str] = set()
     last_modified: float = 0
 
+    @field_serializer("style", when_used="json")
+    def _style_to_json(self, style: Style) -> Style:
+        serialized: Style = serialize_style(style)
+        return serialized
+
     @validator("tags", pre=True)
     def coerce_to_set(cls, value: Any) -> Any:  # pylint: disable=no-self-argument
         """Ensure tags are stored as a set when parsing from JSON/YAML."""
@@ -214,6 +244,12 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         },
     )
 
+    def file_path(path: str) -> str:
+        p = Path(path)
+        if p.is_absolute() and p.is_relative_to(theme.path):
+            return p.relative_to(theme.path).as_posix()
+        return p.name
+
     for mode in dump["modes"].values():
         if not mode["style"]:
             mode.pop("style")
@@ -221,7 +257,7 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         if mode["wallpaper"] == dump["wallpaper"]:
             mode.pop("wallpaper")
         else:
-            mode["wallpaper"]["path"] = str(Path(mode["wallpaper"]["path"]).name)
+            mode["wallpaper"]["path"] = file_path(mode["wallpaper"]["path"])
             if mode["wallpaper"]["mode"] == "fill":
                 mode["wallpaper"].pop("mode")
             if mode["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
@@ -230,7 +266,7 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
     if not dump["style"]:
         dump.pop("style")
 
-    dump["wallpaper"]["path"] = str(Path(dump["wallpaper"]["path"]).name)
+    dump["wallpaper"]["path"] = file_path(dump["wallpaper"]["path"])
 
     if dump["wallpaper"]["mode"] == "fill":
         dump["wallpaper"].pop("mode")
@@ -242,7 +278,6 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
 
     dump.pop("last_modified")
 
-    # print("dump for file:", json.dumps(dump, indent=4))
     return dump
 
 
@@ -272,11 +307,15 @@ async def gen_from_img(
         try:
             palette = await gen_fn(image)
         except Exception as e:
-            log.exception(e, f'error generating palette for "{gen_name}" mode')
+            log.debug("exception:", exc_info=e)
+            log.error(f'error generating palette for "{gen_name}" mode: {e}')
             continue
 
         mode = Mode(name=gen_name, wallpaper=Wallpaper(path=image), palette=palette)
         theme_modes[gen_name] = mode
+
+    if not theme_modes:
+        raise Exception(f'no palette generator succeeded for "{image}"')
 
     theme_name = valid_theme_name(name or image.stem, themes)
     theme = Theme(
@@ -373,42 +412,23 @@ def gen_theme_dict(
         AttrDict: Theme data including palette, wallpaper, mode, and styles.
     """
     theme = tm.themes[theme_name]
+    mode_name = resolve_mode_name(theme, mode_name)
 
-    if mode_name not in theme.modes:
-        new_mode = [*theme.modes.keys()][0]
-        log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
-        mode_name = new_mode
+    def global_style(name: str) -> Style:
+        if name not in tm.styles:
+            raise Exception(f'global style "{name}" not found in {list(tm.styles)}')
+        return tm.styles[name]
 
+    # merged in this order: theme from_global, theme style, mode from_global,
+    # mode style, then each --style
     styles: list[Style] = []
+    for style in (theme.style, theme.modes[mode_name].style):
+        if from_global := style.get("from_global"):
+            styles.append(global_style(from_global))
+        styles.append({k: v for k, v in style.items() if k != "from_global"})
 
-    if theme.style:
-        if from_global := theme.style.get("from_global"):
-            if from_global not in tm.styles:
-                raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.styles)}'
-                )
-            theme_style = AttrDict(**tm.styles[from_global]) + theme.style
-            styles.append(theme_style)
-        else:
-            styles.append(theme.style)
-
-    if mode_style := theme.modes[mode_name].style:
-        if from_global := mode_style.get("from_global"):
-            if from_global not in tm.styles:
-                raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.styles)}'
-                )
-            mode_style = AttrDict(**tm.styles[from_global]) + mode_style
-
-        styles.append(mode_style)
-
-    if styles_names:
-        for style in styles_names:
-            if style not in tm.styles:
-                raise Exception(
-                    f'global style "{style}" not found in {list(tm.styles)}'
-                )
-            styles.append(tm.styles[style])
+    for name in styles_names or []:
+        styles.append(global_style(name))
 
     palette: Palette
     if palette_name:
@@ -423,7 +443,7 @@ def gen_theme_dict(
 
             if from_global not in tm.palettes:
                 raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.palettes)}'
+                    f'global palette "{from_global}" not found in {list(tm.palettes)}'
                 )
 
             palette = tm.palettes[from_global]
@@ -432,7 +452,7 @@ def gen_theme_dict(
 
     theme = deepcopy(theme)
     styles = deepcopy(styles)
-    palette = palette.copy()
+    palette = palette.model_copy()
     base_style = deepcopy(tm.base_style)
 
     theme_dict = AttrDict(palette.model_dump())
@@ -443,15 +463,8 @@ def gen_theme_dict(
 
     theme_dict += base_style
 
-    if theme.style:
-        theme_dict += theme.style
-
-    if theme.modes[mode_name].style:
-        theme_dict += theme.modes[mode_name].style
-
-    if styles:
-        for s in styles:
-            theme_dict += s
+    for s in styles:
+        theme_dict += s
 
     theme_dict, pending = resolve_refs(theme_dict)
     while len(pending) > 0:
@@ -476,6 +489,26 @@ def gen_theme_dict(
     return theme_dict
 
 
+def resolve_mode_name(theme: Theme, mode_name: str) -> str:
+    """
+    Return the mode to apply: `mode_name`, or the theme's first mode.
+
+    Args:
+        theme (Theme): Theme to look in.
+        mode_name (str): Requested mode.
+
+    Returns:
+        str: A mode present in the theme.
+    """
+    if mode_name in theme.modes:
+        return mode_name
+    if not theme.modes:
+        raise Exception(f'theme "{theme.name}" has no modes')
+    new_mode = next(iter(theme.modes))
+    log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
+    return new_mode
+
+
 def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     """
     Sanitize and de-duplicate a string for use as a theme name.
@@ -494,18 +527,25 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     )
     cleaned_filename = "".join(c for c in cleaned_filename if c in whitelist)
     name = cleaned_filename[:char_limit].replace(" ", "_").lower().strip()
+    if name in ("", ".", ".."):
+        name = "theme"
 
     tries = 1
     n = name
     while n in themes:
-        n = f"{name}_{tries + 1}"
         tries += 1
+        suffix = f"_{tries}"
+        n = f"{name[: char_limit - len(suffix)]}{suffix}"
     return n
 
 
 def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     """
     Ensure a wallpaper image resides in the theme directory.
+
+    An image already inside `theme_dir`, subdirectories included, stays where
+    it is. A file with the same name and content is reused, and a different
+    file with the same name is copied under a free name.
 
     Args:
         wallpaper (Path): Path to the wallpaper image.
@@ -514,6 +554,21 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     Returns:
         Path: Path to the wallpaper inside `theme_dir`.
     """
-    if wallpaper.parent != theme_dir and not (theme_dir / wallpaper.name).exists():
-        wallpaper = files.import_image(wallpaper, theme_dir)
-    return theme_dir / wallpaper.name
+    if wallpaper.is_relative_to(theme_dir):
+        return wallpaper
+
+    if not wallpaper.is_file():
+        raise FileNotFoundError(f'file not found at "{wallpaper}"')
+
+    dest = theme_dir / wallpaper.name
+    if dest.exists() and filecmp.cmp(wallpaper, dest, shallow=False):
+        return dest
+
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = theme_dir / f"{wallpaper.stem}_{n}{wallpaper.suffix}"
+
+    shutil.copy(wallpaper, dest)
+    log.debug(f'image "{wallpaper}" copied to "{dest}"')
+    return dest

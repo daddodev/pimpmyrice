@@ -11,7 +11,7 @@ from typing import Any
 import psutil
 from typing_extensions import TypeVar
 
-from pimpmyrice.config_paths import THUMBNAILS_DIR
+from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
 
 log = logging.getLogger(__name__)
 
@@ -311,7 +311,10 @@ class Lock:
 
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
-    Create (or reuse) a square-bounded thumbnail next to the image.
+    Create a square-bounded thumbnail, or reuse one newer than the image.
+
+    Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
+    image's subdirectory inside the theme.
 
     Args:
         image_path (Path): Source image path.
@@ -322,13 +325,16 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
     from PIL import Image
 
-    thumb_path = (
-        THUMBNAILS_DIR
-        / image_path.parent.name
-        / f".{image_path.stem}_{max_px}{image_path.suffix}"
-    )
+    if image_path.is_relative_to(THEMES_DIR):
+        thumb_dir = THUMBNAILS_DIR / image_path.parent.relative_to(THEMES_DIR)
+    else:
+        thumb_dir = THUMBNAILS_DIR / image_path.parent.name
+    thumb_path = thumb_dir / f".{image_path.stem}_{max_px}{image_path.suffix}"
 
-    if thumb_path.is_file():
+    if (
+        thumb_path.is_file()
+        and thumb_path.stat().st_mtime >= image_path.stat().st_mtime
+    ):
         return thumb_path
 
     thumb_path.parent.mkdir(parents=True, exist_ok=True)

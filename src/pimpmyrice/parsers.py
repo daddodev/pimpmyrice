@@ -7,7 +7,7 @@ from pimpmyrice.config_paths import CLIENT_OS
 from pimpmyrice.files import load_json, load_yaml, save_json, save_yaml
 from pimpmyrice.migrations import migrate_module_dict, migrate_theme_dict
 from pimpmyrice.module_utils import Module
-from pimpmyrice.theme_utils import Theme, Wallpaper
+from pimpmyrice.theme_utils import Theme, Wallpaper, parse_colors_in_style
 
 log = logging.getLogger(__name__)
 
@@ -52,11 +52,16 @@ def parse_theme(path: Path) -> Theme:
 
     data["wallpaper"] = parse_wallpaper(data["wallpaper"], path)
 
+    if isinstance(data.get("style"), dict):
+        data["style"] = parse_colors_in_style(data["style"])
+
     modes = data.get("modes")
     if isinstance(modes, dict):
         for mode_name, mode in modes.items():
             mode["name"] = mode_name
             if isinstance(mode, dict):
+                if isinstance(mode.get("style"), dict):
+                    mode["style"] = parse_colors_in_style(mode["style"])
                 if "wallpaper" not in mode:
                     mode["wallpaper"] = data.get("wallpaper")
                 else:

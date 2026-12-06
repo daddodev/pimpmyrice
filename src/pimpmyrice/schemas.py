@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
+import time
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, create_model
 
-from pimpmyrice.config_paths import CLIENT_OS, JSON_SCHEMA_DIR, Os
+from pimpmyrice.config_paths import CLIENT_OS, JSON_SCHEMA_DIR, PIMP_CACHE_DIR, Os
 from pimpmyrice.files import save_json
 from pimpmyrice.module_utils import Module
 from pimpmyrice.theme_utils import Theme
@@ -42,7 +44,40 @@ def create_dynamic_model(name: str, source: dict[str, Any]) -> BaseModel:
     return model
 
 
+FONTS_CACHE_FILE = PIMP_CACHE_DIR / "fonts.json"
+FONTS_CACHE_MAX_AGE = 24 * 60 * 60
+
+
 def get_fonts() -> tuple[list[str], list[str]]:
+    """
+    Return installed font families and monospaced families.
+
+    The lists are cached in PIMP_CACHE_DIR for a day.
+
+    Returns:
+        tuple[list[str], list[str]]: (all families, monospace families).
+    """
+    try:
+        if time.time() - FONTS_CACHE_FILE.stat().st_mtime < FONTS_CACHE_MAX_AGE:
+            cached = json.loads(FONTS_CACHE_FILE.read_text(encoding="utf-8"))
+            return list(cached["all"]), list(cached["mono"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    all_families, mono_families = list_fonts()
+    if all_families:
+        try:
+            FONTS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            FONTS_CACHE_FILE.write_text(
+                json.dumps({"all": all_families, "mono": mono_families}),
+                encoding="utf-8",
+            )
+        except OSError as e:
+            log.debug(f"failed to cache fonts: {e!r}")
+    return all_families, mono_families
+
+
+def list_fonts() -> tuple[list[str], list[str]]:
     """
     Enumerate installed font families and monospaced families.
 
