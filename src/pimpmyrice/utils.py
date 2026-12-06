@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -315,7 +316,11 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     Create a square-bounded thumbnail, or reuse a cached one.
 
     Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
-    image's subdirectory inside the theme. A thumbnail carries its image's
+    image's subdirectory inside the theme. Images outside THEMES_DIR live in
+    `thumbnails/_external/`, keyed by a hash of their resolved path so that
+    different files with the same name do not share a thumbnail. Paths are
+    resolved first, so `..` in a wallpaper path cannot place a thumbnail
+    outside THUMBNAILS_DIR. A thumbnail carries its image's
     mtime and is regenerated when the two differ. If the image is gone, the
     cached thumbnail is returned.
 
@@ -328,11 +333,20 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
     from PIL import Image
 
-    if image_path.is_relative_to(THEMES_DIR):
-        thumb_dir = THUMBNAILS_DIR / image_path.parent.relative_to(THEMES_DIR)
+    resolved = image_path.resolve()
+    themes_dir = THEMES_DIR.resolve()
+    thumbs_dir = THUMBNAILS_DIR.resolve()
+    thumb_name = f"{resolved.stem}_{max_px}{resolved.suffix}"
+    if resolved.is_relative_to(themes_dir):
+        thumb_path = (
+            thumbs_dir / resolved.parent.relative_to(themes_dir) / f".{thumb_name}"
+        )
     else:
-        thumb_dir = THUMBNAILS_DIR / image_path.parent.name
-    thumb_path = thumb_dir / f".{image_path.stem}_{max_px}{image_path.suffix}"
+        digest = hashlib.sha1(str(resolved).encode()).hexdigest()
+        thumb_path = thumbs_dir / "_external" / f".{digest}_{thumb_name}"
+
+    if not thumb_path.resolve().is_relative_to(thumbs_dir):
+        raise ValueError(f'thumbnail path "{thumb_path}" is outside "{thumbs_dir}"')
 
     try:
         image_stat = image_path.stat()
