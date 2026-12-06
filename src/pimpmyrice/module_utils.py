@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import importlib.util
 import inspect
 import logging
@@ -995,6 +996,35 @@ def module_name_from_url(url: str) -> str:
     return name
 
 
+def _publish_checkout(checkout: Path, dest_dir: Path, name: str) -> None:
+    """
+    Move a finished checkout to its module directory, which must not exist.
+
+    shutil.move would put the checkout inside a directory created there
+    since the clone started.
+    """
+    present = Exception(f'module "{name}" already present')
+    if os.path.lexists(dest_dir):
+        raise present
+    try:
+        os.rename(checkout, dest_dir)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            if os.path.lexists(dest_dir):
+                raise present from e
+            raise
+    # the runtime dir is often a tmpfs, on another device than the config
+    try:
+        shutil.copytree(checkout, dest_dir, symlinks=True)
+    except FileExistsError:
+        raise present from None
+    except BaseException:
+        # copytree created dest_dir, so a partial copy is ours to remove
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+
 async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     """
     Clone a module from a Git repository.
@@ -1048,13 +1078,7 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
                 f'repository "{url}" not found'
             )
 
-        try:
-            shutil.move(tmp_dir, dest_dir)
-        except BaseException:
-            # A cross-device move copies, so a failure can leave a partial
-            # module. dest_dir did not exist before, so it is ours to remove.
-            shutil.rmtree(dest_dir, ignore_errors=True)
-            raise
+        _publish_checkout(tmp_dir, dest_dir, name)
         moved = True
     finally:
         if not moved:

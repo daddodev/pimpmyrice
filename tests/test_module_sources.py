@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 from pathlib import Path
@@ -151,3 +152,75 @@ async def test_failed_outside_clone_keeps_config(
     assert disabled_on_disk() == before
     assert manager.config.disabled_modules == before
     assert not (MODULES_DIR / "outside_failed").exists()
+
+
+@pytest.fixture
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A git that clones a module and creates FAKE_GIT_DEST meanwhile."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    # called as: git clone -- URL CHECKOUT
+    git.write_text(
+        "#!/bin/sh\n"
+        'mkdir -p "$4" && echo "{}" > "$4/module.yaml"\n'
+        'if [ -n "$FAKE_GIT_DEST" ]; then\n'
+        '    mkdir -p "$FAKE_GIT_DEST" && echo mine > "$FAKE_GIT_DEST/user_file"\n'
+        "fi\n"
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return bin_dir
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell script git")
+@pytest.mark.usefixtures("fake_git")
+@pytest.mark.asyncio
+async def test_clone_never_nests_into_a_new_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice.config_paths import PIMP_RUNTIME_DIR
+
+    out_dir = tmp_path / "modules"
+    out_dir.mkdir()
+    monkeypatch.setenv("FAKE_GIT_DEST", str(out_dir / "raced"))
+    runtime_before = set(os.listdir(PIMP_RUNTIME_DIR))
+
+    with pytest.raises(Exception, match='"raced" already present'):
+        await module_utils.clone_from_git("https://example.invalid/x/raced", out_dir)
+
+    assert os.listdir(out_dir / "raced") == ["user_file"]
+    assert set(os.listdir(PIMP_RUNTIME_DIR)) == runtime_before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell script git")
+@pytest.mark.usefixtures("fake_git")
+@pytest.mark.asyncio
+async def test_clone_copies_across_devices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cross_device(*_: Any) -> None:
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    monkeypatch.setattr(os, "rename", cross_device)
+
+    await module_utils.clone_from_git("https://example.invalid/x/copied", tmp_path)
+
+    assert (tmp_path / "copied" / "module.yaml").read_text() == "{}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell script git")
+@pytest.mark.usefixtures("fake_git")
+@pytest.mark.asyncio
+async def test_raced_outside_clone_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = ThemeManager()
+    monkeypatch.setenv("FAKE_GIT_DEST", str(MODULES_DIR / "raced_outside"))
+    before = disabled_on_disk()
+
+    try:
+        with pytest.raises(Exception, match="already present"):
+            await manager.mm.clone_module("https://example.invalid/x/raced_outside")
+        assert disabled_on_disk() == before
+        assert os.listdir(MODULES_DIR / "raced_outside") == ["user_file"]
+    finally:
+        shutil.rmtree(MODULES_DIR / "raced_outside", ignore_errors=True)
