@@ -59,9 +59,12 @@ def migrate_module_dict(data: dict[str, Any]) -> dict[str, Any] | None:
     return _migrate_wait_for(migrated if migrated is not None else data) or migrated
 
 
+_STAGES = ("before_theme_apply", "theme_apply", "after_theme_apply")
+
+
 def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
     """
-    Move `wait_for` actions at the start of a stage into `after`.
+    Move `wait_for` actions at the start of an apply stage into `after`.
 
     Args:
         data: Module data in on_events format.
@@ -80,7 +83,9 @@ def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
     new_on_events: dict[str, Any] = {}
     found = False
     for event, actions in on_events.items():
-        if not isinstance(actions, list):
+        # wait_for never ran outside the apply stages, so validation reports
+        # it there.
+        if event not in _STAGES or not isinstance(actions, list):
             new_on_events[event] = actions
             continue
         leading = 0

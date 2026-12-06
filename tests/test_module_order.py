@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 # This file sorts before test_theme.py, so it sets the test home first.
 os.environ["PIMP_TESTING"] = "True"
@@ -319,15 +320,16 @@ def test_leading_wait_for_migrates_to_after(tmp_path: Path) -> None:
                     shell,
                 ],
                 "after_theme_apply": [{"action": "wait_for", "module": "pywal"}],
+                "before_theme_apply": [{"action": "wait_for", "module": "swww"}],
             },
         },
     )
 
     module = parse_module(module_dir)
 
-    assert module.after == ["hyprland", "pywal"]
+    assert module.after == ["hyprland", "pywal", "swww"]
     assert load_yaml(module_dir / "module.yaml") == {
-        "after": ["hyprland", "pywal"],
+        "after": ["hyprland", "pywal", "swww"],
         "on_events": {"theme_apply": [shell]},
     }
 
@@ -348,3 +350,13 @@ def test_late_wait_for_fails_to_load(tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match=r'"hyprland".*under "after:"'):
         parse_module(module_dir)
+
+
+def test_wait_for_outside_apply_stages_is_not_migrated(tmp_path: Path) -> None:
+    data = {"on_events": {"theme_applied": [{"action": "wait_for", "module": "pywal"}]}}
+    module_dir = write_module(tmp_path, "pywalfox", data)
+
+    with pytest.raises(ValidationError, match="theme_applied"):
+        parse_module(module_dir)
+
+    assert load_yaml(module_dir / "module.yaml") == data
