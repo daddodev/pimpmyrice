@@ -85,10 +85,10 @@ def logrecord_from_dict(log_dict: dict[str, Any]) -> logging.LogRecord:
         logging.LogRecord: Reconstructed record.
     """
     log_record = logging.LogRecord(
-        name=log_dict.get("name"),
-        level=log_dict.get("level"),
-        pathname=log_dict.get("pathname"),
-        lineno=log_dict.get("lineno"),
+        name=str(log_dict.get("name", "")),
+        level=int(log_dict.get("level", logging.INFO)),
+        pathname=str(log_dict.get("pathname", "")),
+        lineno=int(log_dict.get("lineno", 0)),
         msg=log_dict.get("msg"),
         args=(),
         exc_info=None,
