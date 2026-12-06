@@ -601,3 +601,31 @@ def test_migration_temp_file_starts_private(
 
     assert created == [0o600]
     assert stat.S_IMODE((tmp_path / "config.yaml").stat().st_mode) == 0o644
+
+
+def test_concurrent_migration_keeps_published_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice.files import dump_yaml
+
+    yaml_file = tmp_path / "theme.yaml"
+    (tmp_path / "theme.json").write_text('{"a": 1}')
+
+    def other_process_migrates(*args: Any, **kwargs: Any) -> str:
+        dump = dump_yaml(*args, **kwargs)
+        # meanwhile another pimp migrated the file and the user edited it
+        yaml_file.write_text("a: 2  # edited\n")
+        (tmp_path / "theme.json").rename(tmp_path / "theme.json.bak")
+        return dump
+
+    monkeypatch.setattr(
+        "pimpmyrice.migrations.json_migrations.dump_yaml", other_process_migrates
+    )
+
+    migrate_json_to_yaml(yaml_file)
+
+    assert yaml_file.read_text() == "a: 2  # edited\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "theme.json.bak",
+        "theme.yaml",
+    ]

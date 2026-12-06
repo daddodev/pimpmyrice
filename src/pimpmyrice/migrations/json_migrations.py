@@ -73,6 +73,15 @@ def _write_new(file: Path, content: str, mode: int) -> None:
         os.chmod(file, mode)
 
 
+def _is_file(path: Path, known: os.stat_result) -> bool:
+    """Whether a path still names a file that was opened and stat'ed before."""
+    try:
+        current = os.stat(path)
+    except FileNotFoundError:
+        return False
+    return (current.st_dev, current.st_ino) == (known.st_dev, known.st_ino)
+
+
 def _warn_once(file: Path, message: str) -> None:
     if file not in _warned:
         _warned.add(file)
@@ -148,7 +157,8 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
             # The YAML keeps the JSON's permissions, so a private config stays
             # private. The owner may write it: a JSON linked from a read-only
             # store still had a writable name.
-            mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode) | stat.S_IWUSR
+            json_stat = os.fstat(f.fileno())
+            mode = stat.S_IMODE(json_stat.st_mode) | stat.S_IWUSR
     except FileNotFoundError:
         return
     except Exception as e:
@@ -198,6 +208,11 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
         _write_new(tmp, dump, mode)
         if not same_data(load_yaml(tmp), data):
             raise Exception("the YAML does not load back the same")
+        if not _is_file(json_file, json_stat):
+            # Another pimp process migrated it meanwhile; its YAML, maybe
+            # edited since, must not be replaced by this older data.
+            tmp.unlink()
+            return
         if os.path.lexists(yaml_file):
             stale = _backup(yaml_file)
         _rename_no_replace(tmp, yaml_file)
