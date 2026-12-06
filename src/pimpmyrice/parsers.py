@@ -4,8 +4,12 @@ from pathlib import Path
 from typing import Any, Union
 
 from pimpmyrice.config_paths import CLIENT_OS
-from pimpmyrice.files import load_json, load_yaml, save_json, save_yaml
-from pimpmyrice.migrations import migrate_module_dict, migrate_theme_dict
+from pimpmyrice.files import load_yaml, save_yaml
+from pimpmyrice.migrations import (
+    migrate_json_to_yaml,
+    migrate_module_dict,
+    migrate_theme_dict,
+)
 from pimpmyrice.module_utils import Module
 from pimpmyrice.theme_utils import Theme, Wallpaper, parse_colors_in_style
 
@@ -27,7 +31,7 @@ def parse_wallpaper(
 
 def parse_theme(path: Path) -> Theme:
     """
-    Parse a theme directory (theme.json + assets) into a Theme model.
+    Parse a theme directory (theme.yaml + assets) into a Theme model.
 
     Automatically migrates old syntax (pre-0.5.0) to new format if needed.
 
@@ -38,14 +42,15 @@ def parse_theme(path: Path) -> Theme:
         Parsed Theme model.
     """
     name = path.name
-    theme_file = path / "theme.json"
+    theme_file = path / "theme.yaml"
 
-    data = load_json(theme_file)
+    migrate_json_to_yaml(theme_file)
+    data = load_yaml(theme_file)
 
     migrated = migrate_theme_dict(data)
     if migrated is not None:
         log.info(f"migrating theme '{name}' to new syntax")
-        save_json(theme_file, migrated)
+        save_yaml(theme_file, migrated)
         data = migrated
 
     data["last_modified"] = os.path.getmtime(theme_file) * 1000
@@ -92,7 +97,7 @@ def _inject_module_name_into_actions(data: dict[str, Any], module_name: str) -> 
 
 def parse_module(module_path: Path) -> Module:
     """
-    Parse a module directory from YAML/JSON definition into a Module.
+    Parse a module directory from its module.yaml into a Module.
 
     Automatically migrates old syntax (pre-0.5.0) to new format if needed.
 
@@ -104,23 +109,16 @@ def parse_module(module_path: Path) -> Module:
     """
     module_name = module_path.name
     module_yaml = module_path / "module.yaml"
-    module_json = module_path / "module.json"
 
-    if module_yaml.exists():
-        data = load_yaml(module_yaml)
-        file_path = module_yaml
-        save_func = save_yaml
-    elif module_json.exists():
-        data = load_json(module_json)
-        file_path = module_json
-        save_func = save_json
-    else:
-        raise Exception("module.{json,yaml} not found")
+    migrate_json_to_yaml(module_yaml)
+    if not module_yaml.exists():
+        raise Exception("module.yaml not found")
+    data = load_yaml(module_yaml)
 
     migrated = migrate_module_dict(data)
     if migrated is not None:
         log.info(f"migrating module '{module_name}' to new syntax")
-        save_func(file_path, migrated)
+        save_yaml(module_yaml, migrated)
         data = migrated
 
     _inject_module_name_into_actions(data, module_name)

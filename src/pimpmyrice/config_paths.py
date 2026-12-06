@@ -65,8 +65,8 @@ match sys.platform:
 # --- Files & subdirectories ---
 
 # Config
-CONFIG_FILE = PIMP_CONFIG_DIR / "config.json"
-BASE_STYLE_FILE = PIMP_CONFIG_DIR / "base_style.json"
+CONFIG_FILE = PIMP_CONFIG_DIR / "config.yaml"
+BASE_STYLE_FILE = PIMP_CONFIG_DIR / "base_style.yaml"
 
 THEMES_DIR = PIMP_CONFIG_DIR / "themes"
 STYLES_DIR = PIMP_CONFIG_DIR / "styles"

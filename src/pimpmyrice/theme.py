@@ -2,12 +2,13 @@ import asyncio
 import logging
 import random
 import shutil
+from importlib import resources
 from pathlib import Path
 from typing import Any, Callable
 
 import rich.pretty
 
-from pimpmyrice import parsers, schemas
+from pimpmyrice import assets, parsers, schemas
 from pimpmyrice import theme_utils as tutils
 from pimpmyrice.colors import GlobalPalette, get_palettes
 from pimpmyrice.completions import generate_shell_suggestions
@@ -18,8 +19,12 @@ from pimpmyrice.config_paths import (
     THEMES_DIR,
     THUMBNAILS_DIR,
 )
-from pimpmyrice.files import create_config_dirs, download_file, load_json, save_json
-from pimpmyrice.migrations import migrate_style_dict
+from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
+from pimpmyrice.migrations import (
+    migrate_json_files,
+    migrate_json_to_yaml,
+    migrate_style_dict,
+)
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
 from pimpmyrice.theme_utils import (
@@ -86,7 +91,12 @@ class ThemeManager:
         Returns:
             ThemeConfig: Current configuration (theme/mode, etc.).
         """
-        config = ThemeConfig(**load_json(CONFIG_FILE))
+        migrate_json_to_yaml(CONFIG_FILE)
+        if CONFIG_FILE.exists():
+            config = ThemeConfig(**load_yaml(CONFIG_FILE))
+        else:
+            config = ThemeConfig()
+            save_yaml(CONFIG_FILE, config.model_dump(mode="json"))
         if config.theme not in self.themes:
             config.theme = None
         return config
@@ -98,7 +108,7 @@ class ThemeManager:
         Returns:
             None
         """
-        save_json(CONFIG_FILE, vars(self.config))
+        save_yaml(CONFIG_FILE, self.config.model_dump(mode="json"))
 
     @staticmethod
     def get_base_style() -> dict[str, Any]:
@@ -109,10 +119,16 @@ class ThemeManager:
             dict[str, Any]: Base style content.
         """
         try:
-            base_style = load_json(BASE_STYLE_FILE)
+            migrate_json_to_yaml(BASE_STYLE_FILE)
+            if not BASE_STYLE_FILE.exists():
+                with resources.as_file(
+                    resources.files(assets) / "default_base_style.yaml"
+                ) as source:
+                    shutil.copy(source, BASE_STYLE_FILE)
+            base_style = load_yaml(BASE_STYLE_FILE)
             return parse_colors_in_style(base_style)
         except Exception:
-            log.error("failed loading base_style.json")
+            log.error(f'failed loading "{BASE_STYLE_FILE}"')
             raise
 
     async def save_base_style(self, base_style: dict[str, Any]) -> None:
@@ -125,7 +141,7 @@ class ThemeManager:
         Returns:
             None
         """
-        save_json(BASE_STYLE_FILE, base_style)
+        save_yaml(BASE_STYLE_FILE, base_style)
         self.base_style = parse_colors_in_style(base_style)
         try:
             schemas.generate_theme_json_schema(self)
@@ -142,19 +158,16 @@ class ThemeManager:
             dict[str, Style]: Map of style name to style definition.
         """
         styles: dict[str, Style] = {}
-        for f in STYLES_DIR.iterdir():
+        migrate_json_files(STYLES_DIR)
+        for f in STYLES_DIR.glob("*.yaml"):
             try:
-                if f.is_file() and f.suffix == ".json":
-                    style_data = load_json(f)
-                    migrated = migrate_style_dict(style_data)
-                    if migrated is not None:
-                        log.info(f"migrating style '{f.stem}' to new syntax")
-                        save_json(f, migrated)
-                        style_data = migrated
-                    styles[f.stem] = parse_colors_in_style(style_data)
-                else:
-                    style_data = load_json(f)
-                    styles[f.stem] = parse_colors_in_style(style_data)
+                style_data = load_yaml(f)
+                migrated = migrate_style_dict(style_data)
+                if migrated is not None:
+                    log.info(f"migrating style '{f.stem}' to new syntax")
+                    save_yaml(f, migrated)
+                    style_data = migrated
+                styles[f.stem] = parse_colors_in_style(style_data)
             except Exception as e:
                 log.error(f'Failed to load style "{f.stem}": {e}')
                 continue
@@ -206,7 +219,11 @@ class ThemeManager:
         themes: dict[str, Theme] = {}
 
         for directory in THEMES_DIR.iterdir():
-            if not (directory / "theme.json").is_file():
+            if not (
+                (directory / "theme.yaml").is_file()
+                # migrated on load
+                or (directory / "theme.json").is_file()
+            ):
                 continue
 
             try:
@@ -359,8 +376,7 @@ class ThemeManager:
 
         dump = tutils.dump_theme_for_file(theme)
 
-        save_json(theme_dir / "theme.json", dump)
-        # save_yaml(theme_dir / "theme.yaml", dump)
+        save_yaml(theme_dir / "theme.yaml", dump)
 
         parsed_theme = self.parse_theme(THEMES_DIR / theme.name)
 

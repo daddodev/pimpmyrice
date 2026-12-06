@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import mimetypes
@@ -5,17 +6,13 @@ import os
 import re
 import secrets
 import shutil
-from importlib import resources
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from pimpmyrice import assets
 from pimpmyrice.config_paths import (
-    BASE_STYLE_FILE,
-    CONFIG_FILE,
     JSON_SCHEMA_DIR,
     LOGS_DIR,
     MODULES_DIR,
@@ -32,7 +29,8 @@ from pimpmyrice.config_paths import (
 log = logging.getLogger(__name__)
 
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-SCHEMA_FILE_NAMES = {"theme.json", "module.json"}
+SCHEMA_FILE_NAMES = {"theme.yaml", "module.yaml"}
+SCHEMA_COMMENT = "# yaml-language-server: $schema="
 WINDOWS_RESERVED_NAMES = {
     "CON",
     "PRN",
@@ -137,23 +135,148 @@ def load_yaml(file: Path) -> dict[str, Any]:
         return data
 
 
-def save_yaml(file: Path, data: dict[str, Any]) -> None:
+def _kind(value: Any) -> type:
+    # bool before int: True == 1, but a saved bool must not become an int
+    for kind in (bool, int, float, str, dict, list):
+        if isinstance(value, kind):
+            return kind
+    return type(value)
+
+
+def _same_data(a: Any, b: Any) -> bool:
+    if _kind(a) is not _kind(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_data(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(map(_same_data, a, b))
+    return bool(a == b)
+
+
+def _drop_key(node: Any, key: Any) -> None:
+    """Delete a key from a ruamel mapping, keeping the comment lines below it."""
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    keys = list(node)
+    index = keys.index(key)
+    slot = node.ca.items.get(key)
+    del node[key]
+
+    # ruamel stores the full-line comments that follow an entry with that
+    # entry, so deleting it would delete them too. They move in front of the
+    # next key, or to the end of the mapping.
+    token = slot[2] if slot and len(slot) > 2 else None
+    if token is None or "\n" not in token.value:
+        return
+    rest = token.value.split("\n", 1)[1]
+    if not rest.strip():
+        return
+    comment = CommentToken(rest, CommentMark(0), None)
+    if index + 1 < len(keys):
+        next_slot = node.ca.items.setdefault(keys[index + 1], [None] * 4)
+        next_slot[1] = [comment, *(next_slot[1] or [])]
+    else:
+        node.ca.end = [comment, *(node.ca.end or [])]
+
+
+def _update_node(old: Any, new: Any) -> Any:
     """
-    Save a dict to YAML; add $schema header if available.
+    Make a ruamel round-trip node match new data, reusing matching nodes.
+
+    Kept keys keep their order and comments, removed keys go, and new keys
+    are appended.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    if isinstance(old, CommentedMap) and isinstance(new, dict):
+        for key in [k for k in old if k not in new]:
+            _drop_key(old, key)
+        for key, value in new.items():
+            old[key] = _update_node(old[key], value) if key in old else value
+        return old
+    if isinstance(old, CommentedSeq) and isinstance(new, list):
+        del old[len(new) :]
+        for i, value in enumerate(new):
+            if i < len(old):
+                old[i] = _update_node(old[i], value)
+            else:
+                old.append(value)
+        return old
+    return old if _same_data(old, new) else new
+
+
+def _schema_ref(file: Path) -> str | None:
+    schema_file = JSON_SCHEMA_DIR / f"{file.stem}.json"
+    if (
+        file.name not in SCHEMA_FILE_NAMES
+        or file.parent.resolve() == JSON_SCHEMA_DIR.resolve()
+        or not schema_file.exists()
+    ):
+        return None
+    try:
+        return os.path.relpath(schema_file, file.parent)
+    except ValueError:
+        # on Windows, a schema on another drive has no relative path
+        return schema_file.as_uri()
+
+
+def save_yaml(file: Path, data: dict[str, Any], schema_ref: str | None = None) -> None:
+    """
+    Save a dict to YAML, keeping the comments of the file it replaces.
+
+    An existing file is updated in place: kept keys keep their order and
+    comments, removed keys go and new keys are appended. theme.yaml and
+    module.yaml get a yaml-language-server schema comment on the first line
+    when they have none.
 
     Args:
         file (Path): Output path.
         data (dict[str, Any]): Data to serialize.
+        schema_ref (str | None): Schema target for a new schema comment.
+            Defaults to the relative path to the file's schema.
 
     Returns:
         None
-    """
-    dump = yaml.dump(data, indent=4, default_flow_style=False)
 
-    schema_file = JSON_SCHEMA_DIR / f"{file.stem}.json"
-    if schema_file.exists():
-        schema_str = f"# yaml-language-server: $schema={schema_file}\n\n"
-        dump = schema_str + dump
+    Raises:
+        Exception: If the YAML would not load back to the same data.
+    """
+    # ruamel is slower to import than PyYAML and only saves need it
+    from ruamel.yaml import YAML
+
+    rt = YAML(typ="rt")
+    # PyYAML reads YAML 1.1, so ruamel must quote strings such as "yes" or
+    # "1:30" the way 1.1 needs. Version 1.1 also makes it emit a "%YAML 1.1"
+    # directive, removed below.
+    rt.version = (1, 1)
+    rt.allow_duplicate_keys = True
+    rt.indent(mapping=4, sequence=4, offset=0)
+    # wrapped lines would split long commands
+    rt.width = 1 << 16
+
+    document: Any = data
+    target = resolve_link(file)
+    if target.exists():
+        try:
+            with open(target, encoding="utf-8") as f:
+                document = _update_node(rt.load(f), data)
+        except Exception as e:
+            log.warning(f'could not keep the comments of "{file}": {e}')
+            document = data
+
+    stream = io.StringIO()
+    rt.dump(document, stream)
+    dump = stream.getvalue().removeprefix("%YAML 1.1\n---\n")
+
+    if not dump.startswith(SCHEMA_COMMENT):
+        schema_ref = schema_ref or _schema_ref(file)
+        if schema_ref:
+            dump = f"{SCHEMA_COMMENT}{schema_ref}\n\n{dump}"
+
+    loaded = yaml.load(dump, Loader=YAML_LOADER)
+    if not _same_data({} if loaded is None else loaded, data):
+        raise Exception(f'cannot save "{file}": the YAML does not load back the same')
 
     write_atomic(file, dump)
 
@@ -183,10 +306,6 @@ def save_json(file: Path, data: dict[str, Any]) -> None:
     """
     Save a dict to JSON.
 
-    theme.json and module.json files outside JSON_SCHEMA_DIR get a "$schema"
-    key with the relative path to their schema. The caller's dict is not
-    modified.
-
     Args:
         file (Path): Output path.
         data (dict[str, Any]): Data to serialize.
@@ -194,19 +313,6 @@ def save_json(file: Path, data: dict[str, Any]) -> None:
     Returns:
         None
     """
-    schema_file = JSON_SCHEMA_DIR / file.name
-    if (
-        file.name in SCHEMA_FILE_NAMES
-        and file.parent.resolve() != JSON_SCHEMA_DIR.resolve()
-        and schema_file.exists()
-    ):
-        try:
-            schema_ref = os.path.relpath(schema_file, file.parent)
-        except ValueError:
-            # on Windows, a schema on another drive has no relative path
-            schema_ref = schema_file.as_uri()
-        data = {"$schema": schema_ref, **data}
-
     write_atomic(file, json.dumps(data, indent=4))
 
 
@@ -237,7 +343,7 @@ def import_image(image_path: Path, theme_dir: Path) -> Path:
 
 def create_config_dirs() -> None:
     """
-    Ensure config directories and default files exist.
+    Ensure config directories exist.
 
     Returns:
         None
@@ -256,21 +362,6 @@ def create_config_dirs() -> None:
         LOGS_DIR,
     ]:
         dir.mkdir(exist_ok=True, parents=True)
-
-    if not BASE_STYLE_FILE.exists():
-        with resources.as_file(
-            resources.files(assets) / "default_base_style.json"
-        ) as source:
-            shutil.copy(source, BASE_STYLE_FILE)
-
-    if not CONFIG_FILE.exists():
-        config = {"theme": None, "mode": "dark"}
-        save_json(CONFIG_FILE, config)
-
-    # TODO default palette generators
-
-    # if not VENV_DIR.exists():
-    #     create_venv()
 
 
 def download_file(url: str, destination: Path = TEMP_DOWNLOADS_DIR) -> Path:

@@ -13,7 +13,8 @@ from pimpmyrice.config_paths import (
     STYLES_DIR,
     THEMES_DIR,
 )
-from pimpmyrice.files import load_json
+from pimpmyrice.files import load_yaml
+from pimpmyrice.migrations import migrate_json_to_yaml
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ def child_path(root: Path, name: str, suffix: str = "") -> Path:
     Args:
         root (Path): Directory the name belongs to.
         name (str): A single path component.
-        suffix (str): Appended to the name, such as ".json". Defaults to "".
+        suffix (str): Appended to the name, such as ".yaml". Defaults to "".
 
     Returns:
         Path: `root / (name + suffix)`.
@@ -88,25 +89,31 @@ async def process_edit_args(args: dict[str, Any]) -> None:
         theme = args["THEME"]
 
         if not theme:
-            theme = load_json(CONFIG_FILE).get("theme")
+            migrate_json_to_yaml(CONFIG_FILE)
+            theme = (
+                load_yaml(CONFIG_FILE).get("theme") if CONFIG_FILE.exists() else None
+            )
             if not theme:
                 raise Exception("no theme set")
 
-        theme_json_path = child_path(THEMES_DIR, theme) / "theme.json"
-        if not theme_json_path.is_file():
+        theme_path = child_path(THEMES_DIR, theme) / "theme.yaml"
+        migrate_json_to_yaml(theme_path)
+        if not theme_path.is_file():
             log.error(f'theme "{theme}" not found')
             return
 
-        open_editor(theme_json_path)
+        open_editor(theme_path)
 
     elif args["style"]:
         style = args["STYLE"]
 
         if not style:
+            migrate_json_to_yaml(BASE_STYLE_FILE)
             open_editor(BASE_STYLE_FILE)
             return
 
-        style_path = child_path(STYLES_DIR, style, ".json")
+        style_path = child_path(STYLES_DIR, style, ".yaml")
+        migrate_json_to_yaml(style_path)
         if not style_path.is_file():
             log.error(f'style "{style}" not found')
             return
@@ -116,7 +123,8 @@ async def process_edit_args(args: dict[str, Any]) -> None:
     elif args["palette"]:
         palette = args["PALETTE"]
 
-        palette_path = child_path(PALETTES_DIR, palette, ".json")
+        palette_path = child_path(PALETTES_DIR, palette, ".yaml")
+        migrate_json_to_yaml(palette_path)
         if not palette_path.is_file():
             log.error(f'palette "{palette}" not found')
             return
@@ -127,7 +135,8 @@ async def process_edit_args(args: dict[str, Any]) -> None:
         module = args["MODULE"]
 
         module_path = child_path(MODULES_DIR, module)
-        if not any((module_path / f).is_file() for f in ("module.yaml", "module.json")):
+        migrate_json_to_yaml(module_path / "module.yaml")
+        if not (module_path / "module.yaml").is_file():
             log.error(f'module "{module}" not found')
             return
 

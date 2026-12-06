@@ -1,0 +1,183 @@
+import json
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+# Keep every pimpmyrice path in tests/files, as in test_theme.py.
+os.environ["PIMP_TESTING"] = "True"
+os.environ.pop("XDG_CONFIG_HOME", None)
+os.environ.pop("XDG_CACHE_HOME", None)
+os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
+from pimpmyrice.config_paths import STYLES_DIR, THEMES_DIR
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.migrations import migrate_json_to_yaml
+from pimpmyrice.theme import ThemeManager
+
+TRICKY_STRINGS = [
+    "yes",
+    "no",
+    "on",
+    "off",
+    "y",
+    "n",
+    "Yes",
+    "OFF",
+    "~",
+    "null",
+    "true",
+    "False",
+    "1:30",
+    "0o10",
+    "1e3",
+    "08",
+    "010",
+    "0x1f",
+    ".inf",
+    "2001-12-14",
+    "#fff",
+    "*a",
+    "&a",
+    "!tag",
+    "%x",
+    "@x",
+    "- x",
+    ": x",
+    "a: b",
+    "a #b",
+    " leading",
+    "trailing ",
+    "multi\nline",
+    "multi\nline\n",
+    "  indented\n    lines",
+    "",
+    "'single'",
+    '"double"',
+    "{{primary.bg}}",
+    "x" * 300,
+]
+
+
+@pytest.fixture(autouse=True)
+def config_dirs() -> None:
+    create_config_dirs()
+
+
+def test_save_yaml_round_trip(tmp_path: Path) -> None:
+    file = tmp_path / "data.yaml"
+    data = {
+        "values": TRICKY_STRINGS,
+        "keys": {s: s for s in TRICKY_STRINGS},
+        "other": [0, 1, 1.5, 1e20, 1e-7, True, False, None, [], {}],
+    }
+
+    save_yaml(file, data)
+    assert load_yaml(file) == data
+
+    # update in place: comments of kept keys stay, removed keys go and new
+    # keys are appended
+    file.write_text(
+        "# top comment\n"
+        "keep: 1  # kept value\n"
+        "drop: 2\n"
+        "# about nested\n"
+        "nested:\n"
+        "    a: yes\n"
+        "    b: x  # b comment\n"
+    )
+    new_data = {"keep": 1, "nested": {"a": "yes", "b": "y"}, "values": TRICKY_STRINGS}
+    save_yaml(file, new_data)
+
+    text = file.read_text()
+    assert load_yaml(file) == new_data
+    assert text.startswith("# top comment\n")
+    assert "# kept value" in text
+    assert "# about nested" in text
+    assert "# b comment" in text
+    assert "drop" not in text
+    assert list(load_yaml(file)) == ["keep", "nested", "values"]
+
+
+def test_migrate_json_to_yaml_backup_and_both_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = {"a": "yes", "b": {"c": [1, "1:30"]}}
+    json_file = tmp_path / "x.json"
+    json_file.write_text(json.dumps(data))
+    (tmp_path / "x.json.bak").write_text("old backup")
+
+    migrate_json_to_yaml(tmp_path / "x.yaml")
+
+    assert load_yaml(tmp_path / "x.yaml") == data
+    assert not json_file.exists()
+    assert (tmp_path / "x.json.bak").read_text() == "old backup"
+    assert json.loads((tmp_path / "x.json.bak.1").read_text()) == data
+
+    # both present: the YAML wins, the JSON stays, one warning
+    json_file.write_text(json.dumps({"other": 1}))
+    with caplog.at_level(logging.WARNING):
+        migrate_json_to_yaml(tmp_path / "x.yaml")
+        migrate_json_to_yaml(tmp_path / "x.yaml")
+    assert json_file.exists()
+    assert load_yaml(tmp_path / "x.yaml") == data
+    assert sum(str(json_file) in r.message for r in caplog.records) == 1
+
+
+def test_migrate_invalid_json_left_untouched(tmp_path: Path) -> None:
+    json_file = tmp_path / "bad.json"
+    json_file.write_text("{not json")
+
+    with pytest.raises(Exception, match="bad.json"):
+        migrate_json_to_yaml(tmp_path / "bad.yaml")
+
+    assert json_file.read_text() == "{not json"
+    assert not (tmp_path / "bad.yaml").exists()
+
+
+@pytest.mark.asyncio
+async def test_migrate_theme() -> None:
+    tm = ThemeManager()
+    await tm.generate_theme("./tests/example.jpg", name="json theme")
+    theme_dir = THEMES_DIR / "json_theme"
+    data = load_yaml(theme_dir / "theme.yaml")
+
+    (theme_dir / "theme.yaml").unlink()
+    old = {"$schema": "../../.json_schemas/theme.json", **data}
+    old["style"] = {"bar": {"bg": "$primary.bg"}}
+    (theme_dir / "theme.json").write_text(json.dumps(old, indent=4))
+
+    tm = ThemeManager()
+
+    text = (theme_dir / "theme.yaml").read_text()
+    assert text.startswith(
+        "# yaml-language-server: $schema=../../.json_schemas/theme.json\n"
+    )
+    assert load_yaml(theme_dir / "theme.yaml") == {
+        **data,
+        "style": {"bar": {"bg": "{{primary.bg}}"}},
+    }
+    assert not (theme_dir / "theme.json").exists()
+    assert (theme_dir / "theme.json.bak").exists()
+    assert "json_theme" in tm.themes
+
+    await tm.delete_theme("json_theme")
+
+
+def test_migrate_style() -> None:
+    style = {"bar": {"bg": "$primary.bg", "fg": "#ffffff"}, "gaps": 4}
+    json_file = STYLES_DIR / "json_style.json"
+    json_file.write_text(json.dumps(style))
+    (STYLES_DIR / "broken_style.json").write_text("{")
+
+    try:
+        styles = ThemeManager.get_styles()
+
+        expected = {"bar": {"bg": "{{primary.bg}}", "fg": "#ffffff"}, "gaps": 4}
+        assert load_yaml(STYLES_DIR / "json_style.yaml") == expected
+        assert (STYLES_DIR / "json_style.json.bak").exists()
+        assert "json_style" in styles
+        assert (STYLES_DIR / "broken_style.json").read_text() == "{"
+    finally:
+        for name in ("json_style.yaml", "json_style.json.bak", "broken_style.json"):
+            (STYLES_DIR / name).unlink(missing_ok=True)
