@@ -1,6 +1,4 @@
 import os
-import shlex
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -15,36 +13,9 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.exceptions import ReferenceNotFound
 
 
-def quote_for_shell(value: Any) -> str:
-    """
-    Quote a value as one argument for the shell that runs shell actions.
-
-    On Windows, cmd.exe still expands % and ! inside quotes, so values
-    containing them, or a double quote, raise instead of being quoted.
-
-    Args:
-        value (Any): Value to quote, converted with str().
-
-    Returns:
-        str: The quoted value, for sh on POSIX and cmd.exe on Windows.
-    """
-    text = str(value)
-    if sys.platform == "win32":
-        # Inside double quotes cmd.exe ignores & | < > ^, but a quote ends the
-        # quoting and %VAR% and !VAR! still expand, so refuse those.
-        if any(c in text for c in '"%!\r\n'):
-            raise Exception(f"cannot quote {text!r} safely for cmd.exe")
-        # programs read \" as a literal quote, so double trailing backslashes
-        trailing = text[len(text.rstrip("\\")) :]
-        return '"' + text + trailing + '"'
-    return shlex.quote(text)
-
-
 def process_template(template: str, values: dict[str, Any]) -> str:
     """
     Render a Jinja2 template string with strict undefined.
-
-    The "quote" filter shell-quotes a value: {{ wallpaper.path | quote }}.
 
     Args:
         template (str): Template string.
@@ -53,9 +24,7 @@ def process_template(template: str, values: dict[str, Any]) -> str:
     Returns:
         str: Rendered string.
     """
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-    env.filters["quote"] = quote_for_shell
-    templ = env.from_string(template)
+    templ = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(template)
     rendered: str = templ.render(**values)
     return rendered
 
