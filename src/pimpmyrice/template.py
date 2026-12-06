@@ -231,6 +231,16 @@ def _contains_undefined(value: Any) -> bool:
     return False
 
 
+def _contains_unsafe(value: Any) -> bool:
+    if isinstance(value, (types.ModuleType, type)):
+        return True
+    if isinstance(value, dict):
+        return any(_contains_unsafe(v) for v in value.values())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_contains_unsafe(v) for v in value)
+    return False
+
+
 def process_keyword_template(
     value: str | nodes.Template,
     theme_map: dict[str, Any],
@@ -281,6 +291,8 @@ def process_keyword_template(
         result = expression(**data_map)
         if _contains_undefined(result):
             raise ReferenceNotFound("the expression is undefined")
+        if _contains_unsafe(result):
+            raise SecurityError("an expression cannot return a module or a class")
         # the copy checked the path, so the same lookups on the real values
         # are safe and keep their types (a Wallpaper stays a Wallpaper)
         if _is_reference(expr):
