@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,18 @@ os.environ.pop("XDG_CACHE_HOME", None)
 os.environ["XDG_RUNTIME_DIR"] = str(FILES_DIR / ".run")
 
 
+def empty_dir(directory: Path) -> None:
+    """Remove a directory and its content, without following any symlink."""
+    if directory.is_symlink():
+        directory.unlink()
+    elif directory.exists():
+        shutil.rmtree(directory)
+
+
 def pytest_sessionstart() -> None:
+    # A symlink left in tests/files would let a test write a real file.
+    empty_dir(FILES_DIR)
+
     from pimpmyrice import config_paths
 
     for name in ("PIMP_CONFIG_DIR", "PIMP_CACHE_DIR", "PIMP_RUNTIME_DIR"):

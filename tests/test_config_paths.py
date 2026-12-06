@@ -43,3 +43,24 @@ def test_imported_paths_are_in_test_home() -> None:
         pimpmyrice.config_paths.PIMP_RUNTIME_DIR,
     ):
         assert path.resolve().is_relative_to(files)
+
+
+def test_empty_dir_never_follows_links(tmp_path: Path) -> None:
+    from tests.conftest import empty_dir
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "config.yaml").write_text("mine")
+    files = tmp_path / "files"
+    (files / ".config").mkdir(parents=True)
+    (files / ".config" / "pimpmyrice").symlink_to(real)
+
+    empty_dir(files)
+    assert not files.exists()
+    assert (real / "config.yaml").read_text() == "mine"
+
+    # tests/files itself as a link
+    files.symlink_to(real)
+    empty_dir(files)
+    assert not os.path.lexists(files)
+    assert (real / "config.yaml").read_text() == "mine"
