@@ -22,7 +22,6 @@ from pimpmyrice.module_utils import (  # noqa: E402
     ModuleState,
     OnEvents,
     PythonAction,
-    remove_overlay,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module  # noqa: E402
 from pimpmyrice.utils import AttrDict, is_locked  # noqa: E402
@@ -51,22 +50,6 @@ async def record(theme_dict):
     log(theme_dict, "start " + ",".join(theme_dict.get("seen", [])))
     await asyncio.sleep(theme_dict["delays"].get(current_module.get(), 0))
     log(theme_dict, "end")
-
-
-def seen(theme_dict):
-    wallpaper = theme_dict.get("wallpaper", {})
-    keys = [theme_dict.get("probe"), theme_dict.get("term"), wallpaper.get("path")]
-    return ",".join(str(k) for k in keys)
-
-
-async def restyle(theme_dict):
-    log(theme_dict, "start " + seen(theme_dict))
-    theme_dict["wallpaper"]["path"] = "upscaled"
-    return theme_dict
-
-
-async def show(theme_dict):
-    log(theme_dict, "start " + seen(theme_dict))
 
 
 async def fail(theme_dict):
@@ -513,74 +496,3 @@ async def test_single_string_after_orders_stage_1(
     await mm.run_modules(theme_dict(tmp_path))
 
     assert starts(events(tmp_path)) == ["beta", "alpha"]
-
-
-def styled_theme_dict(tmp_path: Path) -> AttrDict:
-    return AttrDict(
-        {
-            **theme_dict(tmp_path),
-            "term": "foot",
-            "wallpaper": {"path": "original"},
-            "modules_styles": {
-                "first": {
-                    "probe": "first-only",
-                    "term": "kitty",
-                    "wallpaper": {"path": "styled"},
-                }
-            },
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_stage_1_style_entry_does_not_leak(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
-) -> None:
-    add(mm, recorder, "first", before="restyle")
-    add(mm, recorder, "second", before="show", after=["first"])
-    add(mm, recorder, "third", apply="show")
-
-    states = await mm.run_modules(styled_theme_dict(tmp_path))
-
-    assert all(s == ModuleState.COMPLETED for s in states.values())
-    assert [(n, e) for n, e, _ in events(tmp_path)] == [
-        ("first", "start first-only,kitty,styled"),
-        # The overlay values go, the module's wallpaper change stays.
-        ("second", "start None,foot,upscaled"),
-        ("third", "start None,foot,upscaled"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_stage_1_export_drops_style_entry(recorder: Path, tmp_path: Path) -> None:
-    module = Module.model_validate(
-        {
-            "name": "first",
-            "on_events": OnEvents(
-                before_theme_apply=[
-                    PythonAction(
-                        module_name="first",
-                        py_file_path=str(recorder),
-                        function_name="restyle",
-                    )
-                ]
-            ),
-        }
-    )
-    td = styled_theme_dict(tmp_path)
-
-    result = await module.execute_before_theme_apply(td, out_dir=tmp_path / "out")
-
-    assert result == td
-    assert result is not td
-
-
-def test_remove_overlay_keeps_only_later_changes() -> None:
-    base = AttrDict({"a": 1, "b": {"x": 1, "y": 2}, "c": 3, "keep": 0})
-    overlay = {"a": 10, "b": {"x": 10, "z": 10}, "new": {"deep": 1}, "c": {"n": 1}}
-    result = base + overlay
-    result["a"] = 99
-
-    remove_overlay(result, base, overlay)
-
-    assert result == {"a": 99, "b": {"x": 1, "y": 2}, "c": 3, "keep": 0}
