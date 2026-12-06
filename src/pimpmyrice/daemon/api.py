@@ -15,25 +15,37 @@ log = logging.getLogger(__name__)
 
 
 class QueueHandler(logging.Handler):
-    """Push request-bound logs into an asyncio queue."""
+    """Push request-bound logs into an asyncio queue.
 
-    def __init__(self, req_id: str, queue: asyncio.Queue[logging.LogRecord]) -> None:
+    None in the queue marks the end of the stream. Only end_stream puts it
+    there, so no log message can end the stream early.
+    """
+
+    def __init__(
+        self, req_id: str, queue: asyncio.Queue[logging.LogRecord | None]
+    ) -> None:
         super().__init__()
         self._queue = queue
         self._request_id = req_id
+        self._loop = asyncio.get_running_loop()
 
     def emit(self, record: logging.LogRecord) -> None:
         if getattr(record, "request_id", None) == self._request_id:
-            asyncio.create_task(self._queue.put(record))
+            # Thread-safe, and keeps records in order ahead of the end marker.
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, record)
+
+    def end_stream(self) -> None:
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
 
 
-async def _with_end_log(fn: Any) -> None:
+async def _with_end_log(fn: Any, log_handler: QueueHandler) -> None:
     try:
         await fn
     except Exception as exc:
         log.debug("exception:", exc_info=exc)
         log.error(str(exc))
-    log.info("QUEUE_DONE")
+    finally:
+        log_handler.end_stream()
 
 
 def build_v1_router(ctx: DaemonContext) -> APIRouter:
@@ -128,7 +140,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
     @router.post("/cli_command")
     async def cli_command(req: Request) -> StreamingResponse:
         req_json = await req.json()
-        queue: asyncio.Queue[logging.LogRecord] = asyncio.Queue()
+        queue: asyncio.Queue[logging.LogRecord | None] = asyncio.Queue()
         req_ctx_id = request_id.get()
 
         log_handler = QueueHandler(req_ctx_id, queue)
@@ -138,7 +150,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
             try:
                 while True:
                     record = await queue.get()
-                    if "QUEUE_DONE" in record.getMessage():
+                    if record is None:
                         break
                     yield serialize_logrecord(record)
             except asyncio.CancelledError:
@@ -146,7 +158,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
             finally:
                 logging.getLogger().removeHandler(log_handler)
 
-        asyncio.create_task(_with_end_log(ctx.run_cli_command(req_json)))
+        asyncio.create_task(_with_end_log(ctx.run_cli_command(req_json), log_handler))
         return StreamingResponse(log_generator(), media_type="application/json")
 
     @router.get("/modules")
