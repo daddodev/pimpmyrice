@@ -282,7 +282,16 @@ class PythonAction(BaseAction):
             def sync_wrapper() -> Any:
                 return fn(*args, **kwargs)
 
-            res = await asyncio.to_thread(sync_wrapper)
+            # A thread cannot be stopped, so on cancellation wait for it to
+            # finish before the caller releases its lock.
+            task = asyncio.ensure_future(asyncio.to_thread(sync_wrapper))
+            try:
+                res = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.wait([task])
+                if not task.cancelled():
+                    task.exception()
+                raise
 
         log.debug(f"{file_path.name}: {self.function_name} returned:\n{res}")
 
@@ -681,27 +690,33 @@ def export_path(target: Path, out_dir: Path) -> Path:
     """
     Map a file action target under `out_dir`.
 
-    Keeps the path relative to `HOME_DIR` when it is under it, otherwise the
-    path without its anchor, so `/etc/foo.conf` becomes `out_dir/etc/foo.conf`.
+    Keeps the path relative to `HOME_DIR` when it is under it. Other paths go
+    under `_root`, with the drive letter on Windows, so `/etc/foo.conf`
+    becomes `out_dir/_root/etc/foo.conf` and `C:\\foo.conf` becomes
+    `out_dir/_root/C/foo.conf`.
 
     Args:
         target (Path): Rendered target path.
         out_dir (Path): Export directory.
 
     Returns:
-        Path: Path under `out_dir`.
+        Path: Resolved path under `out_dir`, the one to write to.
     """
-    if target.is_relative_to(HOME_DIR):
-        relative = target.relative_to(HOME_DIR)
-    elif target.anchor:
-        relative = target.relative_to(target.anchor)
-    else:
-        relative = target
+    target = Path(os.path.abspath(target))
 
-    mapped = out_dir / relative
-    if not mapped.resolve().is_relative_to(out_dir.resolve()):
+    if target.is_relative_to(HOME_DIR):
+        mapped = out_dir / target.relative_to(HOME_DIR)
+    else:
+        mapped = out_dir / "_root"
+        if target.drive:
+            mapped /= target.drive.replace(":", "")
+        mapped /= target.relative_to(target.anchor)
+
+    # Return the resolved path, so the write goes where the check looked.
+    resolved = mapped.resolve()
+    if not resolved.is_relative_to(out_dir.resolve()):
         raise Exception(f'export target "{target}" resolves outside "{out_dir}"')
-    return mapped
+    return resolved
 
 
 async def export_actions(
@@ -821,7 +836,14 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
     )
-    out, err = await proc.communicate()
+    try:
+        out, err = await proc.communicate()
+    except asyncio.CancelledError:
+        # Stop the command before the caller releases its lock.
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        raise
 
     if proc.returncode is None:
         raise Exception("returncode is None")
@@ -868,35 +890,48 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
         raise Exception(f'module "{name}" already present')
 
     tmp_dir = PIMP_RUNTIME_DIR / str(uuid4())
+    moved = False
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "clone",
-            "--",
-            url,
-            str(tmp_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )
-    except FileNotFoundError:
-        raise Exception("git not found") from None
-    out, err = await proc.communicate()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git",
+                "clone",
+                "--",
+                url,
+                str(tmp_dir),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            )
+        except FileNotFoundError:
+            raise Exception("git not found") from None
 
-    if out:
-        log.debug(f'git clone "{url}" stdout:\n{out.decode()}')
-    if err:
-        log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
+        try:
+            out, err = await proc.communicate()
+        except asyncio.CancelledError:
+            # Stop git before removing the checkout it writes to.
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+            raise
 
-    if proc.returncode != 0:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise Exception(
-            f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
-            f'repository "{url}" not found'
-        )
+        if out:
+            log.debug(f'git clone "{url}" stdout:\n{out.decode()}')
+        if err:
+            log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
 
-    shutil.move(tmp_dir, dest_dir)
+        if proc.returncode != 0:
+            raise Exception(
+                f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
+                f'repository "{url}" not found'
+            )
+
+        shutil.move(tmp_dir, dest_dir)
+        moved = True
+    finally:
+        if not moved:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return name
 

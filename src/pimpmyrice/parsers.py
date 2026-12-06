@@ -138,7 +138,7 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
     - os with all OS values (default)
     - Empty on_events sub-fields
     - Empty scripts dict
-    - Empty lists and dicts
+    - Empty lists and dicts, except an explicit `os` list
 
     Args:
         data: Module dump data.
@@ -158,8 +158,11 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
             continue
 
         if key == "os":
-            if isinstance(value, list) and set(value) == set(Os):
-                continue
+            # Keep an explicit `os: []`: dropping it would make the module
+            # compatible with every OS on reload.
+            if not (isinstance(value, list) and set(value) == set(Os)):
+                cleaned[key] = value
+            continue
 
         if key == "on_events" and isinstance(value, dict):
             cleaned_on_events: dict[str, Any] = {}

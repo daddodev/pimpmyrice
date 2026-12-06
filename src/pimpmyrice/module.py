@@ -408,7 +408,13 @@ class ModuleManager:
 
         if source.startswith(("git@", "http://", "https://")):
             url = source
-        elif Path(source).is_absolute() or source.startswith((".", "~")):
+        elif (
+            "/" in source
+            or "\\" in source
+            or source in ("", ".", "..")
+            or source.startswith("~")
+            or Path(source).exists()
+        ):
             raise Exception(
                 f'"{source}" is a local path: copy the folder into "{MODULES_DIR}" '
                 'and run "pimp module init NAME"'
