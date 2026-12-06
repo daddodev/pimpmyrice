@@ -91,8 +91,12 @@ jobs:
 
       - name: Compare versions and exit if not newer
         run: |
-          response=$(curl -s https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json || echo "{}")
-          published=$(echo "$response" | jq -r '.releases // {} | keys[]')
+          status=$(curl -s -o pypi.json -w '%{http_code}' "https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json")
+          case "$status" in
+            200) published=$(jq -r '.releases | keys[]' pypi.json) ;;
+            404) published="" ;;
+            *) echo "PyPI returned HTTP $status"; exit 1 ;;
+          esac
           echo "Published on PyPI: $(echo $published)"
           python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $published
 
@@ -116,7 +120,9 @@ jobs:
 
       - name: Compare versions and exit if not newer
         run: |
-          latest_aur_version=$(curl -s "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}" | jq -r '.results[0].Version // empty')
+          response=$(curl -sf "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}")
+          echo "$response" | jq -e '.resultcount' > /dev/null
+          latest_aur_version=$(echo "$response" | jq -r '.results[0].Version // empty')
           echo "Latest version on AUR: ${latest_aur_version:-none}"
           python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_aur_version
 
@@ -224,12 +230,14 @@ jobs:
         with:
           name: rpms
           path: rpms/*.rpm
+          if-no-files-found: error
 
       - name: Upload .src.rpm package as artifact
         uses: actions/upload-artifact@v4
         with:
           name: srpms
           path: srpms/*.src.rpm
+          if-no-files-found: error
 
   copr_publish:
     name: Upload release to COPR
@@ -271,7 +279,7 @@ jobs:
             expected_error="No package with name $PACKAGE_NAME in copr $PACKAGE_NAME"
             if [[ "$error_message" == "$expected_error" ]]; then
               echo "⚠️ Package not found in COPR yet. Assuming first upload."
-              latest_copr_version="0.0.0"
+              latest_copr_version=""
             else
               echo "❌ COPR API error: $error_message"
               exit 1
@@ -283,7 +291,7 @@ jobs:
             # Handle the case where latest build info is missing
             if [[ -z "$latest_copr_version" ]]; then
               echo "⚠️ No latest build version found. Assuming first upload."
-              latest_copr_version="0.0.0"
+              latest_copr_version=""
             fi
           fi
 
