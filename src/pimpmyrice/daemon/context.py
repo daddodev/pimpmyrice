@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -15,7 +13,8 @@ from pimpmyrice.config_paths import (
     PIMP_CONFIG_DIR,
     THEMES_DIR,
 )
-from pimpmyrice.files import load_json
+from pimpmyrice.files import load_yaml
+from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
 from pimpmyrice.theme import ThemeManager
 
 from pimpmyrice_daemon.events import WebSocketHub
@@ -87,7 +86,8 @@ class DaemonContext:
         if name not in self.tm.themes:
             raise HTTPException(status_code=404, detail=f"Theme '{name}' not found")
 
-        current = self.tm.themes[name]
+        # a failed save leaves the cached theme as it was
+        current = self.tm.themes[name].model_copy(deep=True)
 
         if "name" in payload:
             current.name = payload["name"]
@@ -130,14 +130,14 @@ class DaemonContext:
     async def on_filesystem_event(self, path: Path, event_type: str) -> None:
         try:
             if path == BASE_STYLE_FILE and event_type in {"modified", "created"}:
-                log.info("reloading base_style.json")
+                log.info("reloading the base style")
                 self.tm.base_style = self.tm.get_base_style()
                 if self.tm.config.theme:
                     await self.tm.apply_theme()
                     await self.emit_theme_applied()
                 return
 
-            if path.name == "theme.json" and path.parent.parent == THEMES_DIR:
+            if path.name == "theme.yaml" and path.parent.parent == THEMES_DIR:
                 theme_name = path.parent.name
                 if event_type == "deleted":
                     self.tm.themes.pop(theme_name, None)
@@ -166,7 +166,12 @@ class DaemonContext:
                 if module_dir.exists() and event_type in {"modified", "created"}:
                     self.tm.mm.load_module(module_dir)
                     module = self.tm.mm.modules.get(module_name)
-                    if module and module.enabled and self.tm.config.theme:
+                    if (
+                        module
+                        and module.enabled
+                        and module.compatible
+                        and self.tm.config.theme
+                    ):
                         await self.tm.apply_theme(include_modules=[module.name])
                         await self.emit_theme_applied()
 
@@ -178,14 +183,15 @@ class DaemonContext:
             log.exception("error while handling filesystem event")
 
     def get_gui_config(self) -> dict[str, Any]:
-        config_path = PIMP_CONFIG_DIR / "gui_config.json"
+        config_path = PIMP_CONFIG_DIR / "gui_config.yaml"
         try:
-            return load_json(config_path)
+            migrate_json_to_yaml(config_path)
+            return load_yaml(config_path)
         except FileNotFoundError as exc:
             raise HTTPException(
-                status_code=404, detail="gui_config.json not found"
+                status_code=404, detail="gui_config.yaml not found"
             ) from exc
-        except json.JSONDecodeError as exc:
+        except Exception as exc:
             raise HTTPException(
-                status_code=500, detail=f"Invalid gui_config.json: {exc}"
+                status_code=500, detail=f"Invalid gui_config.yaml: {exc}"
             ) from exc
