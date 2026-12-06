@@ -264,3 +264,34 @@ async def test_credentials_never_shown(
         if "creds" in manager.mm.modules:
             await manager.mm.delete_module("creds")
     assert "hunter2" not in caplog.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell script git")
+@pytest.mark.usefixtures("fake_git")
+@pytest.mark.asyncio
+async def test_cross_device_publish_reserves_the_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cross_device_while_another_writer_creates(_: Any, target: Any) -> None:
+        os.mkdir(target)
+        (Path(target) / "user_file").write_text("mine")
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    monkeypatch.setattr(os, "rename", cross_device_while_another_writer_creates)
+    with pytest.raises(Exception, match="already present"):
+        await module_utils.clone_from_git("https://example.invalid/x/other", tmp_path)
+    assert os.listdir(tmp_path / "other") == ["user_file"]
+
+    # a failed copy removes only the directory pimp reserved
+    def cross_device(*_: Any) -> None:
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    def failing_copy(*_: Any, **__: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "rename", cross_device)
+    monkeypatch.setattr(shutil, "copytree", failing_copy)
+    with pytest.raises(OSError, match="disk full"):
+        await module_utils.clone_from_git("https://example.invalid/x/mine", tmp_path)
+    assert not (tmp_path / "mine").exists()
+    assert os.listdir(tmp_path / "other") == ["user_file"]

@@ -1032,13 +1032,16 @@ def _publish_checkout(checkout: Path, dest_dir: Path, name: str) -> None:
             if os.path.lexists(dest_dir):
                 raise present from e
             raise
-    # the runtime dir is often a tmpfs, on another device than the config
+    # The runtime dir is often a tmpfs, on another device than the config.
+    # mkdir reserves the destination, so a failed copy removes only a
+    # directory pimp created.
     try:
-        shutil.copytree(checkout, dest_dir, symlinks=True)
+        os.mkdir(dest_dir)
     except FileExistsError:
         raise present from None
+    try:
+        shutil.copytree(checkout, dest_dir, symlinks=True, dirs_exist_ok=True)
     except BaseException:
-        # copytree created dest_dir, so a partial copy is ours to remove
         shutil.rmtree(dest_dir, ignore_errors=True)
         raise
 
