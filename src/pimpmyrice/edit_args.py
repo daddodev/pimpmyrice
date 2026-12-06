@@ -1,5 +1,7 @@
 import logging
 import os
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,52 @@ from pimpmyrice.files import load_json
 log = logging.getLogger(__name__)
 
 
+def child_path(root: Path, name: str, suffix: str = "") -> Path:
+    """
+    Join a user-given name to a root directory.
+
+    Args:
+        root (Path): Directory the result must stay in.
+        name (str): A single path component.
+        suffix (str): Appended to the name, such as ".json". Defaults to "".
+
+    Returns:
+        Path: `root / (name + suffix)`.
+
+    Raises:
+        Exception: If the name is not a single path component or the path
+            resolves outside root.
+    """
+    separators = {"/", os.sep} | ({os.altsep} if os.altsep else set())
+    if name in {"", ".", ".."} or any(sep in name for sep in separators):
+        raise Exception(f'invalid name "{name}"')
+
+    path = root / f"{name}{suffix}"
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise Exception(f'"{name}" is outside {root}')
+
+    return path
+
+
+def open_editor(path: Path) -> None:
+    """
+    Open a path in $EDITOR, without a shell.
+
+    Args:
+        path (Path): File or directory to open.
+
+    Returns:
+        None
+    """
+    editor = os.environ.get("EDITOR", "").strip()
+    if not editor:
+        raise Exception("EDITOR is not set")
+
+    result = subprocess.run([*shlex.split(editor), str(path)])
+    if result.returncode != 0:
+        raise Exception(f"editor exited with status {result.returncode}")
+
+
 async def process_edit_args(args: dict[str, Any]) -> None:
     """
     Open configured resources (theme/style/palette/module) in $EDITOR.
@@ -26,10 +74,6 @@ async def process_edit_args(args: dict[str, Any]) -> None:
     Returns:
         None
     """
-
-    def open_editor(dir: Path) -> None:
-        os.system(f'$EDITOR "{dir}"')
-
     if not args["edit"]:
         return
 
@@ -37,10 +81,11 @@ async def process_edit_args(args: dict[str, Any]) -> None:
         theme = args["THEME"]
 
         if not theme:
-            config = load_json(CONFIG_FILE)
-            theme = config["theme"]
+            theme = load_json(CONFIG_FILE).get("theme")
+            if not theme:
+                raise Exception("no theme set")
 
-        theme_json_path = THEMES_DIR / theme / "theme.json"
+        theme_json_path = child_path(THEMES_DIR, theme) / "theme.json"
         if not theme_json_path.is_file():
             log.error(f'theme "{theme}" not found')
             return
@@ -54,7 +99,7 @@ async def process_edit_args(args: dict[str, Any]) -> None:
             open_editor(BASE_STYLE_FILE)
             return
 
-        style_path = STYLES_DIR / f"{style}.json"
+        style_path = child_path(STYLES_DIR, style, ".json")
         if not style_path.is_file():
             log.error(f'style "{style}" not found')
             return
@@ -64,7 +109,7 @@ async def process_edit_args(args: dict[str, Any]) -> None:
     elif args["palette"]:
         palette = args["PALETTE"]
 
-        palette_path = PALETTES_DIR / f"{palette}.json"
+        palette_path = child_path(PALETTES_DIR, palette, ".json")
         if not palette_path.is_file():
             log.error(f'palette "{palette}" not found')
             return
@@ -74,8 +119,8 @@ async def process_edit_args(args: dict[str, Any]) -> None:
     elif args["module"]:
         module = args["MODULE"]
 
-        module_path = MODULES_DIR / module
-        if not (module_path / "module.yaml").is_file():
+        module_path = child_path(MODULES_DIR, module)
+        if not any((module_path / f).is_file() for f in ("module.yaml", "module.json")):
             log.error(f'module "{module}" not found')
             return
 
