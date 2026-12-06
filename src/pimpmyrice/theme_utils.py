@@ -431,6 +431,15 @@ def gen_theme_dict(
         p_string = ", ".join(f'"{p}"' for p in pending)
         raise Exception(f"keyword reference for {p_string} not found")
 
+    # style keywords holding a wallpaper dict (e.g. wallpaper_portrait) become
+    # Wallpaper objects, with paths relative to the theme directory
+    for key, value in list(theme_dict.items()):
+        if key.startswith("wallpaper_") and isinstance(value, dict) and "path" in value:
+            path = Path(value["path"]).expanduser()
+            if not path.is_absolute():
+                path = theme.path / path
+            theme_dict[key] = Wallpaper(**{**dict(value), "path": path})
+
     return theme_dict
 
 
