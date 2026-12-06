@@ -282,7 +282,8 @@ class ThemeManager:
         if theme_name not in self.themes:
             raise Exception(f'theme "{theme_name}" not found')
 
-        theme = self.themes[theme_name]
+        # a copy, so a failed save leaves the loaded theme as it was
+        theme = self.themes[theme_name].model_copy(deep=True)
         old_name = theme.name
         theme.name = new_name
 
@@ -319,15 +320,18 @@ class ThemeManager:
             if not wp.path.is_file():
                 raise FileNotFoundError(f'wallpaper not found at "{wp.path}"')
 
+        # the theme takes the new name only once the checks pass, so a failed
+        # save leaves the passed object unchanged
         # TODO move theme name check
         if not old_name:
-            theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / theme.name
+            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
+            theme_dir = THEMES_DIR / new_name
             theme_dir.mkdir()
+            theme.name = new_name
 
         elif old_name != theme.name:
-            theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / theme.name
+            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
+            theme_dir = THEMES_DIR / new_name
             old_dir = THEMES_DIR / old_name
             if not old_dir.is_dir():
                 raise FileNotFoundError(f'theme directory "{old_dir}" not found')
@@ -335,6 +339,7 @@ class ThemeManager:
                 raise FileExistsError(f'"{theme_dir}" already exists')
 
             old_dir.rename(theme_dir)
+            theme.name = new_name
 
             for wp in wallpapers:
                 if wp.path.is_relative_to(old_dir):
