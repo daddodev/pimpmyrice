@@ -441,7 +441,9 @@ def test_wait_for_in_unknown_hook_is_not_migrated(tmp_path: Path) -> None:
     assert load_yaml(module_dir / "module.yaml") == data
 
 
-@pytest.mark.parametrize("after", [3, {"name": "hyprland"}, ["hyprland", 1]])
+@pytest.mark.parametrize(
+    "after", [3, {"name": "hyprland"}, ["hyprland", 1], {"hyprland": None}]
+)
 def test_wait_for_with_invalid_after_is_not_migrated(
     tmp_path: Path, after: Any
 ) -> None:

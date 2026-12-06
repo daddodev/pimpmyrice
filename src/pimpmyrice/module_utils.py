@@ -516,8 +516,13 @@ class Module(BaseModel):
     @field_validator("after", mode="before", json_schema_input_type=str | list[str])
     @classmethod
     def wrap_single_after(cls, value: Any) -> Any:
-        """Accept `after: name` for `after: [name]`."""
-        return [value] if isinstance(value, str) else value
+        """Accept `after: name` for `after: [name]`, and only a name or a list."""
+        if isinstance(value, str):
+            return [value]
+        # pydantic would also turn a set or a tuple into a list
+        if not isinstance(value, list):
+            raise ValueError("expected a module name or a list of module names")
+        return value
 
     @property
     def compatible(self) -> bool:
