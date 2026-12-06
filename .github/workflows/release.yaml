@@ -93,7 +93,10 @@ jobs:
         run: |
           status=$(curl -s -o pypi.json -w '%{http_code}' "https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json")
           case "$status" in
-            200) published=$(jq -r '.releases | keys[]' pypi.json) ;;
+            200)
+              jq -e '.releases | type == "object"' pypi.json > /dev/null
+              published=$(jq -r '.releases | keys[]' pypi.json)
+              ;;
             404) published="" ;;
             *) echo "PyPI returned HTTP $status"; exit 1 ;;
           esac
@@ -121,8 +124,8 @@ jobs:
       - name: Compare versions and exit if not newer
         run: |
           response=$(curl -sf "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}")
-          echo "$response" | jq -e '.resultcount' > /dev/null
-          latest_aur_version=$(echo "$response" | jq -r '.results[0].Version // empty')
+          test -n "$response"
+          latest_aur_version=$(echo "$response" | jq -r 'if .resultcount > 0 then (.results[0].Version // error("aur result has no version")) elif .resultcount == 0 then empty else error("unexpected aur response") end')
           echo "Latest version on AUR: ${latest_aur_version:-none}"
           python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_aur_version
 
