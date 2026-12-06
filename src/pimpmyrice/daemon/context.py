@@ -9,7 +9,12 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pimpmyrice.args import process_args
-from pimpmyrice.config_paths import BASE_STYLE_FILE, MODULES_DIR, PIMP_CONFIG_DIR, THEMES_DIR
+from pimpmyrice.config_paths import (
+    BASE_STYLE_FILE,
+    MODULES_DIR,
+    PIMP_CONFIG_DIR,
+    THEMES_DIR,
+)
 from pimpmyrice.files import load_json
 from pimpmyrice.theme import ThemeManager
 
@@ -65,7 +70,10 @@ class DaemonContext:
         await self.hub.broadcast({"type": "modules_changed"})
 
     async def set_theme(
-        self, name: str | None = None, random: str | None = None, mode: str | None = None
+        self,
+        name: str | None = None,
+        random: str | None = None,
+        mode: str | None = None,
     ) -> dict[str, Any]:
         if random is None:
             await self.tm.apply_theme(theme_name=name, mode_name=mode)
@@ -100,7 +108,9 @@ class DaemonContext:
         await self.emit_themes_changed()
         await self.emit_config()
 
-    async def generate_theme(self, image_path: str, apply: bool = False) -> dict[str, Any]:
+    async def generate_theme(
+        self, image_path: str, apply: bool = False
+    ) -> dict[str, Any]:
         await self.tm.generate_theme(image_path, apply=apply)
         await self.emit_themes_changed()
         if apply:
@@ -132,6 +142,8 @@ class DaemonContext:
                 if event_type == "deleted":
                     self.tm.themes.pop(theme_name, None)
                 elif event_type in {"modified", "created"}:
+                    if not path.exists():
+                        return
                     self.tm.themes[theme_name] = self.tm.parse_theme(path.parent)
                     if self.tm.config.theme == theme_name:
                         await self.tm.apply_theme()
@@ -170,7 +182,9 @@ class DaemonContext:
         try:
             return load_json(config_path)
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="gui_config.json not found") from exc
+            raise HTTPException(
+                status_code=404, detail="gui_config.json not found"
+            ) from exc
         except json.JSONDecodeError as exc:
             raise HTTPException(
                 status_code=500, detail=f"Invalid gui_config.json: {exc}"
