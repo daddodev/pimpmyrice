@@ -134,6 +134,26 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     return False
 
 
+# fds of the locks this process holds. A forked child closes its copies, so it
+# does not keep a lock alive after the holder dies.
+_held_lock_fds: set[int] = set()
+
+
+def _close_held_locks_in_child() -> None:
+    # Closing only drops the child's reference. Unlocking would release the
+    # parent's lock, because both fds share one open file description.
+    for fd in _held_lock_fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    _held_lock_fds.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_close_held_locks_in_child)
+
+
 # Windows locks a byte far past the PID, because its byte-range locks are
 # mandatory and would otherwise block readers of the PID at offset 0.
 _WIN_LOCK_OFFSET = 1 << 30
@@ -207,6 +227,17 @@ def is_locked(lockfile: Path) -> tuple[bool, int]:
         except OSError as e:
             log.debug(f'could not probe "{lockfile}": {e}')
             return False, 0
+        if not free and sys.platform == "win32":
+            # msvcrt has no shared lock, so an overlapping probe from another
+            # process looks like a holder. Probes are brief; retry past them.
+            for _ in range(5):
+                time.sleep(0.02)
+                try:
+                    free = _try_lock(fd, exclusive=False)
+                except OSError:
+                    break
+                if free:
+                    break
         if free:
             _unlock(fd)
             return False, 0
@@ -230,7 +261,14 @@ class Lock:
 
     def __enter__(self) -> None:
         """Take the lock, retrying for about a second, then write the PID."""
-        fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644)
+        except PermissionError as e:
+            raise PermissionError(
+                f'cannot open lock file "{self.lockfile}": {e.strerror}. '
+                "Another user, for example root, probably owns it. "
+                "Delete it and try again."
+            ) from e
         try:
             # Retry so a concurrent `is_locked` probe does not fail acquisition.
             deadline = time.monotonic() + 1
@@ -248,12 +286,14 @@ class Lock:
             os.close(fd)
             raise
         self._fd = fd
+        _held_lock_fds.add(fd)
 
     def __exit__(self, *_: Any) -> None:
         """Clear the PID and release the lock."""
         fd, self._fd = self._fd, None
         if fd is None:
             return
+        _held_lock_fds.discard(fd)
         try:
             os.ftruncate(fd, 0)
             _unlock(fd)
