@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import Any
 
 import jinja2
+from jinja2 import nodes
+from jinja2.sandbox import SandboxedEnvironment
 
 from pimpmyrice.config_paths import (
     HOME_DIR,
@@ -58,34 +60,49 @@ def render_template_file(
     return rendered
 
 
+# Theme and style values come from shared files, so they are evaluated in a
+# sandbox. Module template files are the user's own code and stay unsandboxed.
+_keyword_env = SandboxedEnvironment(undefined=jinja2.StrictUndefined)
+
+
 def process_keyword_template(value: str, theme_map: dict[str, Any]) -> Any:
     """
-    Evaluate a single Jinja2 expression and return its value.
+    Evaluate a style value that contains Jinja2 syntax.
+
+    A value that is exactly one "{{ expr }}" returns the expression's value
+    with its Python type. Any other value renders to a string.
 
     Args:
-        value (str): Template expression inside "{{ ... }}".
+        value (str): Style value containing Jinja2 syntax.
         theme_map (dict[str, Any]): Variables for evaluation.
 
     Returns:
         Any: Evaluated value.
 
     Raises:
-        ReferenceNotFound: If the result is still an unresolved Jinja2 variable.
+        ReferenceNotFound: If the expression yields an undefined value.
+        jinja2.UndefinedError: If the expression uses an undefined value.
+        jinja2.TemplateSyntaxError: If the value is not valid Jinja2.
     """
-    output: list[Any] = []
-
-    def capture_j2_var(v: Any) -> Any:
-        if isinstance(v, str) and v.startswith("{{") and v.endswith("}}"):
-            raise ReferenceNotFound(f'reference for "{v}" not found')
-        output.append(v)
-
-    template_str = "{%- set parsed = " + value[2:-2] + "-%} {{capture_j2_var(parsed)}}"
-    templ = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
-        template_str
+    body = _keyword_env.parse(value).body
+    is_single_expression = (
+        len(body) == 1
+        and isinstance(body[0], nodes.Output)
+        and len(body[0].nodes) == 1
+        and not isinstance(body[0].nodes[0], nodes.TemplateData)
     )
-    templ.render(capture_j2_var=capture_j2_var, **theme_map)
 
-    return output[0]
+    if not is_single_expression:
+        return _keyword_env.from_string(value).render(**theme_map)
+
+    stripped = value.strip()
+    expression = _keyword_env.compile_expression(
+        stripped[2:-2], undefined_to_none=False
+    )
+    result = expression(**theme_map)
+    if isinstance(result, jinja2.Undefined):
+        raise ReferenceNotFound(f'reference for "{value}" not found')
+    return result
 
 
 def parse_string_vars(

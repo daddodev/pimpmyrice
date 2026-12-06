@@ -8,7 +8,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Tuple
 
-from jinja2 import UndefinedError
+from jinja2 import StrictUndefined, TemplateSyntaxError, Undefined, UndefinedError
 from pydantic import BaseModel, Field, computed_field, field_validator, validator
 from pydantic.json_schema import SkipJsonSchema
 
@@ -45,7 +45,7 @@ def parse_colors_in_style(style: dict[str, Any]) -> dict[str, Any]:
             return False
 
         value = value.strip()
-        if value.startswith("{{") and value.endswith("}}"):
+        if _has_template(value):
             return False
         return (
             value.startswith("#")
@@ -300,7 +300,7 @@ def resolve_refs(
         tuple[DictOrAttrDict, list[str]]: Resolved data and list of unresolved keys.
     """
     if not theme_dict:
-        theme_dict = deepcopy(data)
+        theme_dict = _pending_as_undefined(data)
 
     unresolved = []
 
@@ -309,14 +309,47 @@ def resolve_refs(
             data[key], pending = resolve_refs(value, theme_dict)
             for p in pending:
                 unresolved.append(f"{key}.{p}")
-        elif isinstance(value, str) and value.startswith("{{") and value.endswith("}}"):
+        elif _has_template(value):
             try:
                 processed = process_keyword_template(value, theme_dict)
-                data[key] = processed
             except (ReferenceNotFound, UndefinedError):
                 unresolved.append(f"{key}: {value}")
+                continue
+            except TemplateSyntaxError as e:
+                raise Exception(f'invalid expression in "{key}: {value}": {e.message}')
+            if _is_pending(processed):
+                unresolved.append(f"{key}: {value}")
+            else:
+                data[key] = processed
 
     return data, unresolved
+
+
+def _has_template(value: Any) -> bool:
+    return isinstance(value, str) and ("{{" in value or "{%" in value)
+
+
+def _is_pending(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_is_pending(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_is_pending(v) for v in value)
+    return isinstance(value, Undefined) or _has_template(value)
+
+
+def _pending_as_undefined(data: Any) -> Any:
+    """
+    Copy the dict tree, replacing values that still hold Jinja2 syntax.
+
+    An expression that uses such a value then fails instead of rendering the
+    raw template text, and resolves on a later pass. Lists stay as they are,
+    because their items are never resolved.
+    """
+    if isinstance(data, dict):
+        return type(data)({k: _pending_as_undefined(v) for k, v in data.items()})
+    if _has_template(data):
+        return StrictUndefined(hint=f'reference "{data}" not resolved')
+    return deepcopy(data)
 
 
 def gen_theme_dict(
