@@ -91,12 +91,28 @@ def parse_colors_in_style(style: dict[str, Any]) -> dict[str, Any]:
 Style = dict[str, Any]
 
 
-def serialize_style(value: Any) -> Any:
-    """Turn the Color objects in a style into their file strings."""
+def dump_style(style: Style) -> dict[str, Any]:
+    """
+    Return a JSON-safe copy of a style.
+
+    Colors become the strings the pydantic serializer writes: hexa when the
+    alpha is below 1, else hex.
+
+    Args:
+        style (Style): Style with Color objects.
+
+    Returns:
+        dict[str, Any]: Copy with only JSON types.
+    """
+    dumped: dict[str, Any] = _json_safe(style)
+    return dumped
+
+
+def _json_safe(value: Any) -> Any:
     if isinstance(value, dict):
-        return {k: serialize_style(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [serialize_style(v) for v in value]
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
     if isinstance(value, Color):
         return Color._serialize(value)
     return value
@@ -148,8 +164,7 @@ class Mode(BaseModel):
 
     @field_serializer("style", when_used="json")
     def _style_to_json(self, style: Style) -> Style:
-        serialized: Style = serialize_style(style)
-        return serialized
+        return dump_style(style)
 
 
 class WallpaperMode(str, Enum):
@@ -219,8 +234,7 @@ class Theme(BaseModel):
 
     @field_serializer("style", when_used="json")
     def _style_to_json(self, style: Style) -> Style:
-        serialized: Style = serialize_style(style)
-        return serialized
+        return dump_style(style)
 
     @validator("tags", pre=True)
     def coerce_to_set(cls, value: Any) -> Any:  # pylint: disable=no-self-argument
