@@ -1,10 +1,8 @@
 import codecs
 import json
 import logging
-import socket
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from docopt import DocoptExit, docopt
 
@@ -29,29 +27,6 @@ class ErrorCounter(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if record.levelno >= logging.ERROR:
             self.count += 1
-
-
-def daemon_accepts_connections(address: str = DAEMON_ADDRESS) -> bool:
-    """
-    Check whether something listens at the daemon's address.
-
-    Args:
-        address (str): Daemon base URL.
-
-    Returns:
-        bool: False only if the connection is refused or cannot be made. A
-            listener too busy to accept within the timeout counts as there.
-    """
-    url = urlsplit(address)
-    try:
-        with socket.create_connection(
-            (url.hostname or "127.0.0.1", url.port or 80), timeout=2
-        ):
-            return True
-    except TimeoutError:
-        return True
-    except OSError:
-        return False
 
 
 def send_to_server(args: dict[str, Any], address: str = DAEMON_ADDRESS) -> None:
@@ -84,9 +59,16 @@ def send_to_server(args: dict[str, Any], address: str = DAEMON_ADDRESS) -> None:
     log.debug(f"connecting to {address}")
 
     # commands can run for minutes, so only connecting has a timeout
-    response = requests.post(
-        f"{address}/v1/cli_command", json=args, stream=True, timeout=(5, None)
-    )
+    try:
+        response = requests.post(
+            f"{address}/v1/cli_command", json=args, stream=True, timeout=(5, None)
+        )
+    except requests.ConnectionError:
+        # The daemon holds its lock, so it is alive. Running the command
+        # here as well could apply two themes at once.
+        raise Exception(
+            f"the daemon is running but not reachable at {address}"
+        ) from None
 
     with response:
         if response.status_code != 200:
@@ -138,12 +120,8 @@ async def run_command(args: dict[str, Any]) -> None:
     server_running, server_pid = is_locked(SERVER_PID_FILE)
 
     if server_running:
-        # Fall back only when nothing listens: once the daemon has the
-        # request it may run the command even if the connection drops.
-        if daemon_accepts_connections():
-            send_to_server(args)
-            return
-        log.warning("daemon not reachable, running the command locally")
+        send_to_server(args)
+        return
 
     from pimpmyrice.args import process_args
     from pimpmyrice.theme import ThemeManager

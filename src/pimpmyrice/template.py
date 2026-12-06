@@ -31,7 +31,9 @@ def quote_for_shell(value: Any) -> str:
         # quoting and %VAR% and !VAR! still expand, so refuse those.
         if any(c in text for c in '"%!\r\n'):
             raise Exception(f"cannot quote {text!r} safely for cmd.exe")
-        return f'"{text}"'
+        # programs read \" as a literal quote, so double trailing backslashes
+        trailing = text[len(text.rstrip("\\")) :]
+        return '"' + text + trailing + '"'
     return shlex.quote(text)
 
 
