@@ -27,7 +27,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pimpmyrice.colors import Color, LinkPalette, Palette
 from pimpmyrice.config_paths import CONFIG_FILE, PALETTE_GENERATORS_DIR
 from pimpmyrice.exceptions import ReferenceNotFound
-from pimpmyrice.files import load_yaml, save_yaml
+from pimpmyrice.files import WINDOWS_RESERVED_NAMES, load_yaml, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
 from pimpmyrice.module_utils import get_func_from_py_file
 from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
@@ -637,6 +637,9 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     name = cleaned_filename[:char_limit].replace(" ", "_").lower().strip()
     if name in ("", ".", ".."):
         name = "theme"
+    # Windows reserves these names before the first dot, whatever follows
+    if name.split(".")[0].upper() in WINDOWS_RESERVED_NAMES:
+        name = f"_{name}"[:char_limit]
 
     tries = 1
     n = name
