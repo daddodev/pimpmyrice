@@ -653,6 +653,27 @@ class Module(BaseModel):
 
         return theme_dict
 
+    def module_theme_dict(self, theme_dict: AttrDict) -> AttrDict:
+        """
+        Copy the theme_dict with this module's `modules_styles` entry on top.
+
+        A base style may lack `modules_styles` or hold a non-dict there; the
+        theme_dict is then copied unchanged.
+
+        Args:
+            theme_dict (AttrDict): Theme data shared by all modules.
+
+        Returns:
+            AttrDict: The copy this module renders with.
+        """
+        modules_styles = theme_dict.get("modules_styles")
+        own = (
+            modules_styles.get(self.name) if isinstance(modules_styles, dict) else None
+        )
+        if isinstance(own, dict):
+            return theme_dict + own
+        return deepcopy(theme_dict)
+
     async def execute_theme_apply(
         self,
         theme_dict: AttrDict,
@@ -670,12 +691,7 @@ class Module(BaseModel):
         Returns:
             None
         """
-        # get_module_dict
-        theme_dict = (
-            theme_dict + theme_dict["modules_styles"][self.name]
-            if self.name in theme_dict["modules_styles"]
-            else deepcopy(theme_dict)
-        )
+        theme_dict = self.module_theme_dict(theme_dict)
 
         if out_dir:
             await export_actions(self.on_events.theme_apply, theme_dict, out_dir)
@@ -704,12 +720,7 @@ class Module(BaseModel):
         Returns:
             None
         """
-        # get_module_dict
-        theme_dict = (
-            theme_dict + theme_dict["modules_styles"][self.name]
-            if self.name in theme_dict["modules_styles"]
-            else deepcopy(theme_dict)
-        )
+        theme_dict = self.module_theme_dict(theme_dict)
 
         if out_dir:
             await export_actions(self.on_events.after_theme_apply, theme_dict, out_dir)
