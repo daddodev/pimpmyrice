@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import errno
+import heapq
 import importlib.util
 import inspect
 import logging
@@ -342,45 +343,6 @@ class PythonAction(BaseAction):
         return res
 
 
-class WaitForAction(BaseAction):
-    """Pause until another module reaches a terminal state or timeout expires."""
-
-    action: Literal["wait_for"] = Field(default="wait_for")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
-    module: str
-    timeout: int = 3
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "wait_for")
-    )
-
-    async def run(self, _: AttrDict, modules_state: dict[str, Any]) -> None:
-        """
-        Wait until the referenced module finishes or timeout is reached.
-
-        Args:
-            _ (AttrDict): Unused theme dictionary.
-            modules_state (dict[str, Any]): Shared modules state.
-
-        Returns:
-            None
-        """
-        log.debug(f'waiting for module "{self.module}"...')
-        timer = Timer()
-        while modules_state[self.module] in [ModuleState.PENDING, ModuleState.RUNNING]:
-            if timer.elapsed > self.timeout:
-                log.error(
-                    f'waiting for module "{self.module}" timed out (>{self.timeout} sec)'
-                )
-                break
-            await asyncio.sleep(0.05)
-        else:
-            log.debug(f'done waiting for module "{self.module}"')
-
-    def __str__(self) -> str:
-        return f'wait for "{self.module}" to finish'
-
-
 class IfRunningAction(BaseAction):
     """Conditionally gate execution based on a process running/not running."""
 
@@ -504,7 +466,7 @@ ModuleInitAction = Annotated[
     Union[LinkAction, AppendAction], Field(discriminator="action")
 ]
 ModuleLifecycleAction = Annotated[
-    Union[ShellAction, FileAction, PythonAction, IfRunningAction, WaitForAction],
+    Union[ShellAction, FileAction, PythonAction, IfRunningAction],
     Field(discriminator="action"),
 ]
 ModuleScriptAction = Annotated[
@@ -533,6 +495,7 @@ class Module(BaseModel):
 
     name: SkipJsonSchema[str] = Field(exclude=True)
     os: list[Os] = list(Os)
+    after: list[str] = []
     on_events: OnEvents = Field(default_factory=OnEvents)
     scripts: dict[str, list[ModuleScriptAction]] = {}
     _enabled: bool = PrivateAttr(default=True)
@@ -664,12 +627,9 @@ class Module(BaseModel):
             return theme_dict
 
         for action in self.on_events.before_theme_apply:
-            if isinstance(action, WaitForAction):
-                raise Exception("WaitForAction not supported in before_theme_apply")
-            else:
-                action_res = await action.run(theme_dict)
-                if action_res and isinstance(action_res, AttrDict):
-                    theme_dict = action_res
+            action_res = await action.run(theme_dict)
+            if action_res and isinstance(action_res, AttrDict):
+                theme_dict = action_res
 
         return theme_dict
 
@@ -697,7 +657,6 @@ class Module(BaseModel):
     async def execute_theme_apply(
         self,
         theme_dict: AttrDict,
-        modules_state: dict[str, Any],
         out_dir: Path | None = None,
     ) -> None:
         """
@@ -705,7 +664,6 @@ class Module(BaseModel):
 
         Args:
             theme_dict (AttrDict): Theme data for rendering/actions.
-            modules_state (dict[str, Any]): Shared state for coordination.
             out_dir (Path | None): If set, dump outputs instead of applying.
 
         Returns:
@@ -718,15 +676,11 @@ class Module(BaseModel):
             return
 
         for action in self.on_events.theme_apply:
-            if isinstance(action, WaitForAction):
-                await action.run(theme_dict, modules_state)
-            else:
-                await action.run(theme_dict)
+            await action.run(theme_dict)
 
     async def execute_after_theme_apply(
         self,
         theme_dict: AttrDict,
-        modules_state: dict[str, Any],
         out_dir: Path | None = None,
     ) -> None:
         """
@@ -734,7 +688,6 @@ class Module(BaseModel):
 
         Args:
             theme_dict (AttrDict): Theme data for rendering/actions.
-            modules_state (dict[str, Any]): Shared state for coordination.
             out_dir (Path | None): If set, export file actions only.
 
         Returns:
@@ -747,10 +700,7 @@ class Module(BaseModel):
             return
 
         for action in self.on_events.after_theme_apply:
-            if isinstance(action, WaitForAction):
-                await action.run(theme_dict, modules_state)
-            else:
-                await action.run(theme_dict)
+            await action.run(theme_dict)
 
 
 def export_path(target: Path, out_dir: Path) -> Path:
@@ -805,6 +755,57 @@ async def export_actions(
             await action.run(theme_dict, out_dir=out_dir)
         else:
             log.warning(f'export: skipping "{action.action}" action')
+
+
+def run_order(after: dict[str, list[str]]) -> list[str]:
+    """
+    Order modules so each comes after the modules in its `after` list.
+
+    Names in an `after` list that are not keys of `after` are ignored. Ties
+    are broken by name, so the order does not depend on load order.
+
+    Args:
+        after (dict[str, list[str]]): Each module's `after` list.
+
+    Returns:
+        list[str]: Module names in run order.
+
+    Raises:
+        Exception: If the `after` lists form a cycle.
+    """
+    deps = {name: set(names) & after.keys() for name, names in after.items()}
+
+    dependents: dict[str, list[str]] = {name: [] for name in after}
+    for name, names in deps.items():
+        for dep in names:
+            dependents[dep].append(name)
+
+    waiting = {name: len(names) for name, names in deps.items()}
+    ready = [name for name, count in waiting.items() if count == 0]
+    heapq.heapify(ready)
+    order: list[str] = []
+    while ready:
+        name = heapq.heappop(ready)
+        order.append(name)
+        for dependent in dependents[name]:
+            waiting[dependent] -= 1
+            if waiting[dependent] == 0:
+                heapq.heappush(ready, dependent)
+
+    if len(order) < len(after):
+        # Every module left over waits on another left-over module, so
+        # following those links from any of them must loop.
+        left = {name for name in after if name not in order}
+        path = [min(left)]
+        while path[-1] not in path[:-1]:
+            path.append(min(deps[path[-1]] & left))
+        cycle = path[path.index(path[-1]) :]
+        raise Exception(
+            f'modules "{", ".join(sorted(set(cycle)))}" form a cycle in "after": '
+            + " -> ".join(cycle)
+        )
+
+    return order
 
 
 def validate_module_name(name: str) -> None:
