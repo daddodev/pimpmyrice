@@ -487,7 +487,7 @@ class Color:
         return core_schema.with_info_plain_validator_function(
             cls._validate,
             serialization=core_schema.plain_serializer_function_ser_schema(
-                cls._serialize
+                cls._serialize, when_used="json-unless-none"
             ),
         )
 
