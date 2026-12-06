@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -412,7 +413,9 @@ class ModuleManager:
         # A single path component is always a remote short name, even when a
         # folder of that name exists in the current directory.
         short_name = False
-        if source.startswith(("git@", "http://", "https://")):
+        if source.startswith(("http://", "https://")) or re.match(
+            r"^git@[^/:]+:", source
+        ):
             url = source
         elif (
             "/" in source

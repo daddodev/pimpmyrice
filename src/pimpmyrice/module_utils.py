@@ -234,6 +234,10 @@ class FileAction(BaseAction):
 
         if out_dir:
             target = export_path(target, out_dir)
+            # The export directory starts empty, so an existing file means two
+            # targets map to the same place, such as ~/_root/x and /x.
+            if target.exists():
+                raise Exception(f'another file action already exported "{target}"')
 
         if not target.parent.exists():
             target.parent.mkdir(parents=True, exist_ok=True)

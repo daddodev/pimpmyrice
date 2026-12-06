@@ -137,6 +137,7 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
 # fds of the locks this process holds. A forked child closes its copies, so it
 # does not keep a lock alive after the holder dies.
 _held_lock_fds: set[int] = set()
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def _close_held_locks_in_child() -> None:
@@ -218,7 +219,7 @@ def is_locked(lockfile: Path) -> tuple[bool, int]:
         tuple[bool, int]: (locked, pid). pid is 0 if unlocked or unreadable.
     """
     try:
-        fd = os.open(lockfile, os.O_RDONLY)
+        fd = os.open(lockfile, os.O_RDONLY | _O_NOFOLLOW)
     except OSError:
         return False, 0
     try:
@@ -258,11 +259,13 @@ class Lock:
     def __init__(self, lockfile: Path) -> None:
         self.lockfile = lockfile
         self._fd: int | None = None
+        self._pid = 0
 
     def __enter__(self) -> None:
-        """Take the lock, retrying for about a second, then write the PID."""
+        """Take the lock, retrying briefly, then write the PID."""
         try:
-            fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644)
+            # no symlinks: locking truncates the file
+            fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o644)
         except PermissionError as e:
             # usually left behind by `sudo pimp`
             culprit = self.lockfile if self.lockfile.exists() else self.lockfile.parent
@@ -271,14 +274,15 @@ class Lock:
                 f'Another user, for example root, probably owns "{culprit}".'
             ) from e
         try:
-            # Retry so a concurrent `is_locked` probe does not fail acquisition.
-            deadline = time.monotonic() + 1
+            # Retry briefly so a concurrent `is_locked` probe, which holds the
+            # lock for microseconds, does not fail acquisition.
+            deadline = time.monotonic() + 0.2
             while not _try_lock(fd, exclusive=True):
                 if time.monotonic() >= deadline:
                     raise Exception(
                         f'"{self.lockfile.name}" is held by process {_read_pid(fd)}'
                     )
-                time.sleep(0.05)
+                time.sleep(0.02)
             os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
             os.write(fd, str(os.getpid()).encode("ascii"))
@@ -287,12 +291,15 @@ class Lock:
             os.close(fd)
             raise
         self._fd = fd
+        self._pid = os.getpid()
         _held_lock_fds.add(fd)
 
     def __exit__(self, *_: Any) -> None:
         """Clear the PID and release the lock."""
         fd, self._fd = self._fd, None
-        if fd is None:
+        # A forked child closed its copy at fork; the number may now belong
+        # to another file, and unlocking would release the parent's lock.
+        if fd is None or os.getpid() != self._pid:
             return
         _held_lock_fds.discard(fd)
         try:
