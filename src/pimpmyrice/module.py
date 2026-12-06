@@ -90,10 +90,13 @@ class ModuleManager:
             None
         """
         module = parse_module(module_dir, lambda name: self.set_disabled(name, True))
-        self.modules[module.name] = module
         # A long-running daemon loads modules long after its config: the
-        # file on disk says which are disabled now.
-        self.sync_disabled(read_config().disabled_modules)
+        # file on disk says which are disabled now. It is read before the
+        # registry changes, so a config that fails to load changes nothing.
+        disabled_modules = read_config().disabled_modules
+        module.enabled = module.name not in disabled_modules
+        self.modules[module.name] = module
+        self.sync_disabled(disabled_modules)
         log.debug(f'module "{module.name}" loaded')
 
     def sync_disabled(self, disabled_modules: list[str]) -> None:

@@ -698,3 +698,27 @@ async def test_create_module_over_existing_dir(make_module: MakeModule) -> None:
 
     assert load_yaml(CONFIG_FILE)["disabled_modules"] == before
     assert os.listdir(module_dir) == []
+
+
+def test_load_module_with_broken_config_keeps_registry(
+    make_module: MakeModule,
+) -> None:
+    module_dir = make_module("kept_disabled", "{}\n")
+    tm = ThemeManager()
+    tm.mm.set_disabled("kept_disabled", True)
+    loaded = tm.mm.modules["kept_disabled"]
+    config_text = CONFIG_FILE.read_text()
+    CONFIG_FILE.write_text("disabled_modules: [unclosed\n")
+
+    try:
+        with pytest.raises(Exception):
+            tm.mm.load_module(module_dir)
+        assert tm.mm.modules["kept_disabled"] is loaded
+        assert not loaded.enabled
+    finally:
+        CONFIG_FILE.write_text(config_text)
+
+    # no config file at all means no disabled modules
+    CONFIG_FILE.unlink()
+    tm.mm.load_module(module_dir)
+    assert tm.mm.modules["kept_disabled"].enabled
