@@ -8,6 +8,7 @@ from typing import Any, AsyncGenerator
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from pimpmyrice.logger import request_id, serialize_logrecord
+from pimpmyrice.theme_utils import dump_style
 
 from pimpmyrice_daemon.context import DaemonContext
 
@@ -134,7 +135,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
 
     @router.get("/base_style")
     async def get_base_style() -> dict[str, Any]:
-        return ctx.tm.base_style
+        return dump_style(ctx.tm.base_style)
 
     @router.put("/base_style")
     async def set_base_style(keywords: dict[str, Any]) -> dict[str, str]:
@@ -216,7 +217,9 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
         payload = await request.json()
         args = payload.get("args", [])
         kwargs = payload.get("kwargs", {})
-        await ctx.tm.mm.run_module_script(ctx.tm, module_name, command_name, *args, **kwargs)
+        await ctx.tm.mm.run_module_script(
+            ctx.tm, module_name, command_name, *args, **kwargs
+        )
         return {
             "status": "success",
             "message": f"Command {command_name} executed on module {module_name} successfully",
