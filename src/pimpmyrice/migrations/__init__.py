@@ -17,6 +17,7 @@ Config files (pre-0.5.0 -> 0.5.0+):
 """
 
 from pimpmyrice.migrations.json_migrations import (
+    legacy_enabled,
     migrate_json_files,
     migrate_json_to_yaml,
     migrate_module_enabled,
@@ -34,4 +35,5 @@ __all__ = [
     "migrate_json_to_yaml",
     "migrate_json_files",
     "migrate_module_enabled",
+    "legacy_enabled",
 ]

@@ -664,3 +664,22 @@ def test_broken_module_json_is_ignored(
     assert (tmp_path / "module.yaml").read_text() == "os: [linux]\n"
     assert (tmp_path / "module.json").read_text() == module_json
     assert str(tmp_path / "module.json") in caplog.text
+
+
+@pytest.mark.parametrize("manifest", ["module.yaml", "module.json"])
+def test_invalid_enabled_writes_nothing(
+    make_module: MakeModule, manifest: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # old module keys would be migrated and saved before `enabled`
+    text = '{"enabled": "maybe", "run": []}\n'
+    module_dir = make_module("invalid_enabled", text)
+    if manifest == "module.json":
+        (module_dir / "module.yaml").rename(module_dir / "module.json")
+
+    with caplog.at_level(logging.ERROR):
+        modules = ThemeManager().mm.modules
+
+    assert "invalid_enabled" not in modules
+    assert str(module_dir / manifest) in caplog.text
+    assert os.listdir(module_dir) == [manifest]
+    assert (module_dir / manifest).read_text() == text

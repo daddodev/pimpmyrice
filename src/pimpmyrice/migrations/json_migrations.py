@@ -120,7 +120,11 @@ def _backup(file: Path) -> Path | None:
     raise AssertionError("unreachable")
 
 
-def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
+def migrate_json_to_yaml(
+    yaml_file: Path,
+    json_wins: bool = True,
+    check: Callable[[dict[str, Any]], object] | None = None,
+) -> None:
     """
     Convert the JSON file next to a YAML path to YAML.
 
@@ -139,6 +143,8 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
         yaml_file (Path): YAML path the caller reads.
         json_wins (bool): Whether the JSON wins over an existing YAML.
             Defaults to True; module.json loses to module.yaml.
+        check (Callable[[dict[str, Any]], object] | None): Raises when the
+            JSON's data cannot be migrated, before anything is written.
 
     Returns:
         None
@@ -214,6 +220,9 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
             )
             return
 
+    if check:
+        check(data)
+
     try:
         dump = dump_yaml(
             yaml_file,
@@ -275,6 +284,31 @@ def migrate_json_files(directory: Path) -> None:
             log.error(str(e))
 
 
+def legacy_enabled(module_file: Path, data: dict[str, Any]) -> bool | None:
+    """
+    Read the `enabled` key a module manifest had before 0.5.0.
+
+    Args:
+        module_file (Path): The manifest, named in the error.
+        data (dict[str, Any]): Its data.
+
+    Returns:
+        bool | None: The value, or None when there is no `enabled` key.
+
+    Raises:
+        Exception: If the value is not a boolean as pydantic read it.
+    """
+    if "enabled" not in data:
+        return None
+    try:
+        # pydantic read `enabled` before 0.5.0, so 0, "off" or "no" disabled
+        return TypeAdapter(bool).validate_python(data["enabled"])
+    except ValidationError as e:
+        raise Exception(
+            f'invalid "enabled" in "{module_file}": {e.errors()[0]["msg"]}'
+        ) from e
+
+
 def migrate_module_enabled(
     module_yaml: Path,
     data: dict[str, Any],
@@ -295,17 +329,12 @@ def migrate_module_enabled(
     Returns:
         None
     """
-    if "enabled" not in data:
+    enabled = legacy_enabled(module_yaml, data)
+    if enabled is None:
         return
 
     module_name = module_yaml.parent.name
-    try:
-        # pydantic read `enabled` before 0.5.0, so 0, "off" or "no" disabled
-        enabled = TypeAdapter(bool).validate_python(data.pop("enabled"))
-    except ValidationError as e:
-        raise Exception(
-            f'invalid "enabled" in "{module_yaml}": {e.errors()[0]["msg"]}'
-        ) from e
+    del data["enabled"]
     if not enabled:
         disable_module(module_name)
 

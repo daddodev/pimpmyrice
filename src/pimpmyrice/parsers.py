@@ -6,6 +6,7 @@ from typing import Any, Callable, Union
 from pimpmyrice.config_paths import CLIENT_OS
 from pimpmyrice.files import load_yaml, save_yaml
 from pimpmyrice.migrations import (
+    legacy_enabled,
     migrate_json_to_yaml,
     migrate_module_dict,
     migrate_module_enabled,
@@ -117,19 +118,24 @@ def parse_module(
     """
     module_name = module_path.name
     module_yaml = module_path / "module.yaml"
+    module_json = module_path / "module.json"
 
     # Migrations write the manifest, so a cloned symlink to a file elsewhere
     # would let a module rewrite that file. The folder itself may be a link,
     # for example into a dotfiles repository.
     folder = module_path.resolve()
-    for manifest in (module_yaml, module_path / "module.json"):
+    for manifest in (module_yaml, module_json):
         if os.path.lexists(manifest) and not manifest.resolve().is_relative_to(folder):
             raise Exception(f'"{manifest}" points outside its module folder')
 
-    migrate_json_to_yaml(module_yaml, json_wins=False)
+    # an invalid `enabled` stops the load before any migration writes a file
+    migrate_json_to_yaml(
+        module_yaml, json_wins=False, check=lambda d: legacy_enabled(module_json, d)
+    )
     if not module_yaml.exists():
         raise Exception("module.yaml not found")
     data = load_yaml(module_yaml)
+    legacy_enabled(module_yaml, data)
 
     migrated = migrate_module_dict(data)
     if migrated is not None:
