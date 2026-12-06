@@ -71,6 +71,11 @@ def render_template_file(
 # Module template files are the user's own code and stay unsandboxed.
 _OPAQUE = (types.ModuleType, type)
 
+# Longest string or sequence that * and + may build, so a shared file cannot
+# exhaust memory with "{{ 'a' * 10**9 }}"; Jinja already caps range().
+MAX_SEQUENCE_LENGTH = 1_000_000
+MAX_EXPONENT = 10_000
+
 
 class _KeywordSandbox(ImmutableSandboxedEnvironment):
     """
@@ -106,6 +111,31 @@ class _KeywordSandbox(ImmutableSandboxedEnvironment):
         if isinstance(obj, _OPAQUE) or isinstance(value, _OPAQUE):
             self.unsafe_undefined(obj, str(argument))
         return value
+
+    intercepted_binops = frozenset({"*", "+", "**"})
+
+    def call_binop(
+        self, context: jinja2.runtime.Context, operator: str, left: Any, right: Any
+    ) -> Any:
+        if operator == "**":
+            if isinstance(right, int) and abs(right) > MAX_EXPONENT:
+                raise SecurityError(f"exponent {right} is too large")
+        elif operator == "*":
+            for seq, count in ((left, right), (right, left)):
+                if (
+                    isinstance(seq, (str, list, tuple))
+                    and isinstance(count, int)
+                    and len(seq) * count > MAX_SEQUENCE_LENGTH
+                ):
+                    raise SecurityError("the result would be too long")
+        elif operator == "+":
+            if (
+                isinstance(left, (str, list, tuple))
+                and isinstance(right, (str, list, tuple))
+                and len(left) + len(right) > MAX_SEQUENCE_LENGTH
+            ):
+                raise SecurityError("the result would be too long")
+        return super().call_binop(context, operator, left, right)
 
     def unsafe_undefined(self, obj: Any, attribute: str) -> NoReturn:
         # raise at once, so the error names the access instead of a vague
@@ -212,13 +242,48 @@ def keyword_data(value: Any) -> Any:
     return value
 
 
-def _is_reference(node: nodes.Node) -> bool:
-    """Tell whether an expression is a name followed by constant lookups."""
+_NOT_FOUND = object()
+
+
+def _original_value(node: nodes.Node, theme_map: dict[str, Any]) -> Any:
+    """
+    Follow a plain reference through the real theme_dict.
+
+    Only dict keys and pydantic model fields are followed, never other
+    attributes, so the walk cannot reach methods the copy did not have.
+
+    Args:
+        node (nodes.Node): Expression node.
+        theme_map (dict[str, Any]): The real theme_dict.
+
+    Returns:
+        Any: The referenced object, or `_NOT_FOUND`.
+    """
+    steps: list[Any] = []
     while isinstance(node, (nodes.Getattr, nodes.Getitem)):
-        if isinstance(node, nodes.Getitem) and not isinstance(node.arg, nodes.Const):
-            return False
+        if isinstance(node, nodes.Getattr):
+            steps.append(node.attr)
+        elif isinstance(node.arg, nodes.Const):
+            steps.append(node.arg.value)
+        else:
+            return _NOT_FOUND
         node = node.node
-    return isinstance(node, nodes.Name)
+    if not isinstance(node, nodes.Name) or node.name not in theme_map:
+        return _NOT_FOUND
+
+    current = theme_map[node.name]
+    for step in reversed(steps):
+        if isinstance(current, dict) and step in current:
+            current = current[step]
+        elif (
+            isinstance(current, BaseModel)
+            and isinstance(step, str)
+            and step in type(current).model_fields
+        ):
+            current = getattr(current, step)
+        else:
+            return _NOT_FOUND
+    return current
 
 
 def _contains_undefined(value: Any) -> bool:
@@ -232,7 +297,8 @@ def _contains_undefined(value: Any) -> bool:
 
 
 def _contains_unsafe(value: Any) -> bool:
-    if isinstance(value, (types.ModuleType, type)):
+    # a stored function or method would let a later key call it
+    if isinstance(value, _OPAQUE) or callable(value):
         return True
     if isinstance(value, dict):
         return any(_contains_unsafe(v) for v in value.values())
@@ -254,8 +320,8 @@ def process_keyword_template(
     Any other value renders to a string.
 
     Expressions run against `data_map`, the plain-data copy of `theme_map`.
-    A plain reference such as "{{ wallpaper }}" or "{{ term.color0 }}", with
-    no calls, filters or operators, returns the object from `theme_map`.
+    A plain reference to a model, path or enum, such as "{{ wallpaper }}",
+    returns the original object from `theme_map`.
 
     Args:
         value (str | nodes.Template): Style value, or its parsed tree.
@@ -292,11 +358,14 @@ def process_keyword_template(
         if _contains_undefined(result):
             raise ReferenceNotFound("the expression is undefined")
         if _contains_unsafe(result):
-            raise SecurityError("an expression cannot return a module or a class")
-        # the copy checked the path, so the same lookups on the real values
-        # are safe and keep their types (a Wallpaper stays a Wallpaper)
-        if _is_reference(expr):
-            result = expression(**theme_map)
+            raise SecurityError(
+                "an expression cannot return a module, a class or a function"
+            )
+        # A plain reference to a value the copy converted gets the original
+        # back, so "{{ wallpaper }}" stays a Wallpaper and paths stay Paths.
+        original = _original_value(expr, theme_map)
+        if isinstance(original, (BaseModel, PurePath, Enum)):
+            return original
         return result
 
     return _keyword_env.from_string(ast).render(**data_map)
