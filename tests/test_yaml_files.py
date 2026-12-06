@@ -375,3 +375,50 @@ def test_migrated_yaml_keeps_json_permissions(
     migrate_json_to_yaml(tmp_path / "config.yaml")
 
     assert stat.S_IMODE((tmp_path / "config.yaml").stat().st_mode) == yaml_mode
+
+
+def test_reappearing_json_loses_to_migrated_yaml(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    json_file = tmp_path / "base_style.json"
+    json_file.write_text('{"a": 1}')
+    migrate_json_to_yaml(tmp_path / "base_style.yaml")
+    (tmp_path / "base_style.yaml").write_text("# edited\na: 2\n")
+
+    # recreated, as a dotfiles manager or an old daemon would
+    json_file.write_text('{"a": 1}')
+    with caplog.at_level(logging.WARNING):
+        migrate_json_to_yaml(tmp_path / "base_style.yaml")
+        migrate_json_to_yaml(tmp_path / "base_style.yaml")
+
+    assert (tmp_path / "base_style.yaml").read_text() == "# edited\na: 2\n"
+    assert json_file.read_text() == '{"a": 1}'
+    assert sum(str(json_file) in r.message for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("name", ["theme", "module"])
+def test_interrupted_migration_finishes(tmp_path: Path, name: str) -> None:
+    # the YAML was written, but the process stopped before the JSON backup
+    (tmp_path / f"{name}.json").write_text('{"$schema": "s.json", "a": [1, "y"]}')
+    yaml_text = "# yaml-language-server: $schema=s.json\n\n# kept\na:\n-   1\n-   y\n"
+    (tmp_path / f"{name}.yaml").write_text(yaml_text)
+
+    migrate_json_to_yaml(tmp_path / f"{name}.yaml", json_wins=name != "module")
+
+    assert (tmp_path / f"{name}.yaml").read_text() == yaml_text
+    assert not (tmp_path / f"{name}.json").exists()
+    assert (tmp_path / f"{name}.json.bak").exists()
+
+
+def test_module_json_loses_to_module_yaml(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "module.json").write_text('{"os": ["linux"]}')
+    (tmp_path / "module.yaml").write_text("os: [mac]\n")
+
+    with caplog.at_level(logging.WARNING):
+        migrate_json_to_yaml(tmp_path / "module.yaml", json_wins=False)
+
+    assert (tmp_path / "module.yaml").read_text() == "os: [mac]\n"
+    assert (tmp_path / "module.json").exists()
+    assert "module.json" in caplog.text

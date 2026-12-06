@@ -63,6 +63,22 @@ def _write_new(file: Path, content: str) -> None:
         os.fsync(f.fileno())
 
 
+def _warn_once(file: Path, message: str) -> None:
+    if file not in _warned:
+        _warned.add(file)
+        log.warning(message)
+
+
+def _has_backup(file: Path) -> bool:
+    """Whether `<name>.bak` or `<name>.bak.N` exists next to a file."""
+    prefix = f"{file.name}.bak"
+    return any(
+        p.name == prefix
+        or (p.name.startswith(f"{prefix}.") and p.name[len(prefix) + 1 :].isdigit())
+        for p in file.parent.iterdir()
+    )
+
+
 def _backup(file: Path) -> Path | None:
     """Rename a file to a free `<name>.bak[.N]`; None if it is already gone."""
     for n in itertools.count():
@@ -83,9 +99,15 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     Convert the JSON file next to a YAML path to YAML.
 
     A `$schema` key becomes a yaml-language-server comment on the first line.
-    When both files exist, the one pimp read before 0.5.0 wins: the JSON,
-    except for modules. A losing YAML is renamed to `<name>.yaml.bak`, a
-    losing JSON is left as is.
+
+    When both files exist:
+    - a YAML holding the JSON's data finishes an interrupted migration: the
+      JSON becomes a backup;
+    - a JSON that has a backup already reappeared after its migration, for
+      example recreated by a dotfiles manager: the YAML wins;
+    - otherwise the file pimp read before 0.5.0 wins: the JSON, except for
+      modules. A losing YAML is renamed to `<name>.yaml.bak`, a losing JSON
+      is left as is.
 
     Args:
         yaml_file (Path): YAML path the caller reads.
@@ -99,10 +121,13 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
         Exception: If the JSON file cannot be converted. It is left as is.
     """
     json_file = yaml_file.with_suffix(".json")
-    if yaml_file.exists() and not json_wins:
-        if json_file.exists() and json_file not in _warned:
-            _warned.add(json_file)
-            log.warning(f'ignoring "{json_file}", "{yaml_file.name}" is used instead')
+    yaml_exists = yaml_file.exists()
+    if yaml_exists and os.path.lexists(json_file) and _has_backup(json_file):
+        _warn_once(
+            json_file,
+            f'ignoring "{json_file}", which reappeared after its migration '
+            f'to "{yaml_file.name}"',
+        )
         return
 
     # Read the JSON before touching the YAML: when another pimp process has
@@ -129,6 +154,22 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
         )
 
     schema_ref = data.pop("$schema", None)
+
+    if yaml_exists:
+        try:
+            current = load_yaml(yaml_file)
+        except Exception:
+            current = None
+        if current is not None and same_data(current, data):
+            _backup(json_file)
+            log.info(f'finished migrating "{json_file}" to YAML')
+            return
+        if not json_wins:
+            _warn_once(
+                json_file, f'ignoring "{json_file}", "{yaml_file.name}" is used instead'
+            )
+            return
+
     try:
         dump = dump_yaml(
             yaml_file,
