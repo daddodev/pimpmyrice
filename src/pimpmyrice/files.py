@@ -63,9 +63,17 @@ def resolve_link(file: Path) -> Path:
     try:
         return Path(os.path.realpath(file, strict=True))
     except FileNotFoundError:
-        return Path(os.path.realpath(file))
+        target = Path(os.path.realpath(file))
     except OSError as e:
         raise Exception(f'cannot follow symlink "{file}": {e}') from None
+    # Non-strict resolution can lead back to a link, for example through a
+    # missing directory as in "missing/../file"; writing there would replace
+    # the link with a regular file.
+    if target.is_symlink() or target == file.absolute():
+        raise Exception(
+            f'cannot save through symlink "{file}": its target leads back to a link'
+        )
+    return target
 
 
 def write_atomic(file: Path, content: str) -> None:
