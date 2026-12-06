@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -957,6 +958,43 @@ def load_module_conf(module_name: str) -> dict[str, Any]:
     return data
 
 
+_OFFICIAL_URL = re.compile(
+    r"(?:https://github\.com/|git@github\.com:)pimpmyrice-modules/[^/]+?(?:\.git)?/?",
+    re.IGNORECASE,
+)
+
+
+def is_official_url(url: str) -> bool:
+    """
+    Whether a git URL points into the pimpmyrice-modules GitHub organization.
+
+    Args:
+        url (str): Git URL, https or git@ form.
+
+    Returns:
+        bool: True for an official module repository.
+    """
+    return _OFFICIAL_URL.fullmatch(url) is not None
+
+
+def module_name_from_url(url: str) -> str:
+    """
+    Return the module name a git URL clones to: its last path component.
+
+    Args:
+        url (str): Git URL.
+
+    Returns:
+        str: Module name.
+
+    Raises:
+        Exception: If the name is not a valid module name.
+    """
+    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
+    validate_module_name(name)
+    return name
+
+
 async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     """
     Clone a module from a Git repository.
@@ -968,8 +1006,7 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     Returns:
         str: New module name.
     """
-    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
-    validate_module_name(name)
+    name = module_name_from_url(url)
 
     dest_dir = out_dir / name
     if dest_dir.exists():

@@ -1,0 +1,155 @@
+import os
+import shutil
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+# Keep every pimpmyrice path in tests/files, as in test_theme.py.
+os.environ["PIMP_TESTING"] = "True"
+from pimpmyrice import module_utils, theme_utils
+from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, REPOS_BASE_ADDR
+from pimpmyrice.files import load_yaml
+from pimpmyrice.module_utils import GitCloneError, Module
+from pimpmyrice.theme import ThemeManager
+
+
+def disabled_on_disk() -> list[str]:
+    return list(load_yaml(CONFIG_FILE).get("disabled_modules") or [])
+
+
+class Calls:
+    def __init__(self) -> None:
+        self.clones: list[tuple[str, list[str]]] = []
+        self.inits: list[str] = []
+        self.applies: list[list[str]] = []
+
+
+@pytest.fixture
+def tm(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[ThemeManager, Calls]]:
+    calls = Calls()
+
+    async def fake_clone(url: str, out_dir: Path) -> str:
+        name = module_utils.module_name_from_url(url)
+        # what the config file says while the module directory appears
+        calls.clones.append((url, disabled_on_disk()))
+        (out_dir / name).mkdir()
+        (out_dir / name / "module.yaml").write_text(
+            "on_events:\n    theme_apply:\n    -   action: shell\n"
+            "        command: echo applied\n"
+        )
+        return name
+
+    async def fake_init(self: Module) -> None:
+        calls.inits.append(self.name)
+
+    tm = ThemeManager()
+
+    async def fake_run_modules(
+        _: Any, include_modules: list[str] | None = None, **__: Any
+    ) -> dict[str, Any]:
+        calls.applies.append(include_modules or [])
+        return {}
+
+    monkeypatch.setattr(module_utils, "clone_from_git", fake_clone)
+    monkeypatch.setattr(Module, "execute_init", fake_init)
+    monkeypatch.setattr(tm.mm, "run_modules", fake_run_modules)
+    monkeypatch.setattr(theme_utils, "gen_theme_dict", lambda *_, **__: {})
+    tm.config.theme = "any"
+
+    before = set(os.listdir(MODULES_DIR))
+    yield tm, calls
+
+    for name in set(os.listdir(MODULES_DIR)) - before:
+        if name in tm.mm.modules:
+            tm.mm.set_disabled(name, False)
+        shutil.rmtree(MODULES_DIR / name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("official_short", "official_short"),
+        ("https://GitHub.com/PimpMyRice-Modules/official_https.git", "official_https"),
+        ("git@github.com:pimpmyrice-modules/official_ssh", "official_ssh"),
+    ],
+)
+async def test_official_install_unchanged(
+    tm: tuple[ThemeManager, Calls], source: str, name: str
+) -> None:
+    manager, calls = tm
+
+    await manager.install_module(source)
+
+    url = source if "/" in source else f"{REPOS_BASE_ADDR}/{source}"
+    assert calls.clones[0][0] == url
+    assert name not in disabled_on_disk()
+    assert manager.mm.modules[name].enabled
+    assert calls.inits == [name]
+    assert calls.applies == [[name]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("https://github.com/someone/outside_https", "outside_https"),
+        ("git@gitlab.com:someone/outside_ssh.git", "outside_ssh"),
+        ("https://evil.example/pimpmyrice-modules/outside_host", "outside_host"),
+        ("https://github.com/pimpmyrice-modules/x/outside_deep", "outside_deep"),
+    ],
+)
+async def test_outside_install_is_disabled(
+    tm: tuple[ThemeManager, Calls],
+    source: str,
+    name: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager, calls = tm
+
+    await manager.install_module(source)
+
+    # disabled on disk before the clone created the module directory
+    assert name in calls.clones[0][1]
+    assert name in disabled_on_disk()
+    assert not manager.mm.modules[name].enabled
+    assert calls.inits == []
+    assert calls.applies == []
+    assert f'module "{name}" comes from {source}' in caplog.text
+    assert f"pimp module init {name}" in caplog.text
+
+    # init works on the disabled module
+    await manager.mm.init_module(name)
+    assert calls.inits == [name]
+
+
+@pytest.mark.asyncio
+async def test_outside_clone_is_disabled(tm: tuple[ThemeManager, Calls]) -> None:
+    manager, calls = tm
+
+    await manager.mm.clone_module("https://github.com/someone/outside_clone")
+
+    assert "outside_clone" in calls.clones[0][1]
+    assert not manager.mm.modules["outside_clone"].enabled
+    assert calls.inits == []
+
+
+@pytest.mark.asyncio
+async def test_failed_outside_clone_keeps_config(
+    tm: tuple[ThemeManager, Calls], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, _ = tm
+
+    async def failing_clone(*_: Any) -> str:
+        raise GitCloneError("repository not found")
+
+    monkeypatch.setattr(module_utils, "clone_from_git", failing_clone)
+    before = disabled_on_disk()
+
+    with pytest.raises(GitCloneError):
+        await manager.install_module("https://github.com/someone/outside_failed")
+
+    assert disabled_on_disk() == before
+    assert manager.config.disabled_modules == before
+    assert not (MODULES_DIR / "outside_failed").exists()

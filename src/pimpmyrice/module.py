@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_LOCAL_HINT = f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
+
 
 class ModuleManager:
     """
@@ -433,22 +435,62 @@ class ModuleManager:
         """
         Install a module from a git URL or a repo short name.
 
+        A module from outside the official organization is only cloned,
+        disabled: see `clone_module`.
+
         Args:
             source (str): Git URL or repo short name.
 
         Returns:
             str: Installed module name.
         """
+        url, official = self._resolve_source(source)
         name = await self.clone_module(source)
+        if not official:
+            return name
 
         await self.modules[name].execute_init()
 
         log.info(f'module "{name}" installed')
         return name
 
+    def _resolve_source(self, source: str) -> tuple[str, bool]:
+        """
+        Turn a module source into a git URL.
+
+        Args:
+            source (str): Git URL or repo short name.
+
+        Returns:
+            tuple[str, bool]: The URL, and whether it is an official module.
+
+        Raises:
+            Exception: If the source is a local path.
+        """
+        # A single path component is always a remote short name, even when a
+        # folder of that name exists in the current directory.
+        if source.startswith(("http://", "https://")) or re.match(
+            r"^git@[^/:]+:", source
+        ):
+            return source, mutils.is_official_url(source)
+        if (
+            "/" in source
+            or "\\" in source
+            or source in ("", ".", "..")
+            or source.startswith("~")
+            or Path(source).is_absolute()
+            or Path(source).drive
+        ):
+            raise Exception(f'"{source}" is a local path: {_LOCAL_HINT}')
+        return f"{REPOS_BASE_ADDR}/{source}", True
+
     async def clone_module(self, source: str, out_dir: str | Path = MODULES_DIR) -> str:
         """
         Clone a module from git.
+
+        A module from outside the official organization can run any command,
+        so it is cloned into MODULES_DIR disabled, and stays so until the user
+        reviews it.
 
         Args:
             source (str): Git URL or repo short name.
@@ -459,43 +501,44 @@ class ModuleManager:
             str: Cloned module name.
         """
         out_dir = Path(out_dir) if out_dir else MODULES_DIR
-        local_hint = (
-            f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
-        )
+        url, official = self._resolve_source(source)
+        short_name = url != source
+        into_modules = out_dir.resolve() == MODULES_DIR.resolve()
 
-        # A single path component is always a remote short name, even when a
-        # folder of that name exists in the current directory.
-        short_name = False
-        if source.startswith(("http://", "https://")) or re.match(
-            r"^git@[^/:]+:", source
-        ):
-            url = source
-        elif (
-            "/" in source
-            or "\\" in source
-            or source in ("", ".", "..")
-            or source.startswith("~")
-            or Path(source).is_absolute()
-            or Path(source).drive
-        ):
-            raise Exception(f'"{source}" is a local path: {local_hint}')
-        else:
-            url = f"{REPOS_BASE_ADDR}/{source}"
-            short_name = True
+        # disabled before the module directory appears, so nothing runs it
+        added = False
+        if into_modules and not official:
+            name = mutils.module_name_from_url(url)
+            if (MODULES_DIR / name).exists():
+                raise Exception(f'module "{name}" already present')
+            added = self.set_disabled(name, True)
 
         try:
             name = await mutils.clone_from_git(url, out_dir)
         except mutils.GitCloneError as e:
+            if added:
+                self.set_disabled(name, False)
             if short_name:
                 raise Exception(
-                    f"{e}. To install a local folder instead, {local_hint}"
+                    f"{e}. To install a local folder instead, {_LOCAL_HINT}"
                 ) from e
+            raise
+        except BaseException:
+            if added:
+                self.set_disabled(name, False)
             raise
 
         log.info(f'module "{name}" cloned')
 
-        if out_dir.resolve() == MODULES_DIR.resolve():
+        if into_modules:
             self.load_module(MODULES_DIR / name)
+            if not official:
+                log.warning(
+                    f'module "{name}" comes from {source} and can run commands on '
+                    f"this machine; it is disabled; review {MODULES_DIR / name}, "
+                    f'then run "pimp module init {name}" and '
+                    f'"pimp module enable {name}"'
+                )
 
         return name
 
