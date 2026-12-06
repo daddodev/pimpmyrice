@@ -3,7 +3,7 @@ import logging
 import random
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import rich.pretty
 
@@ -57,11 +57,12 @@ class ThemeManager:
         self.config = self.get_config()
         self.mm = ModuleManager()
 
-        for task, generate in (
+        generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
             ("module schema", schemas.generate_module_json_schema),
             ("shell completions", lambda: generate_shell_suggestions(self)),
-        ):
+        ]
+        for task, generate in generators:
             try:
                 generate()
             except Exception as e:
