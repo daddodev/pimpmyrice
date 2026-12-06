@@ -1,3 +1,4 @@
+import errno
 import json
 import logging
 import os
@@ -249,3 +250,33 @@ def test_migrate_null_json(tmp_path: Path) -> None:
 
     assert load_yaml(tmp_path / "config.yaml") == {}
     assert (tmp_path / "config.json.bak").read_text() == "null"
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_backup_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_links: bool
+) -> None:
+    from pimpmyrice.migrations import json_migrations
+
+    if not hard_links:
+
+        def no_link(*_: object, **__: object) -> None:
+            raise OSError(errno.EPERM, "hard links not supported")
+
+        monkeypatch.setattr(json_migrations.os, "link", no_link)
+
+    (tmp_path / "x.json").write_text("new")
+    (tmp_path / "x.json.bak").write_text("first")
+
+    assert json_migrations._backup(tmp_path / "x.json") == tmp_path / "x.json.bak.1"
+    assert (tmp_path / "x.json.bak").read_text() == "first"
+    assert (tmp_path / "x.json.bak.1").read_text() == "new"
+    assert not (tmp_path / "x.json").exists()
+
+    # a backup created after the free-name check is not replaced either
+    (tmp_path / "y.json").write_text("y")
+    (tmp_path / "y.json.bak").write_text("raced")
+    with pytest.raises(FileExistsError):
+        json_migrations._rename_no_replace(tmp_path / "y.json", tmp_path / "y.json.bak")
+    assert (tmp_path / "y.json.bak").read_text() == "raced"
+    assert (tmp_path / "y.json").read_text() == "y"

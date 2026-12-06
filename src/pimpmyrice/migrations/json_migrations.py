@@ -6,6 +6,7 @@ JSON data is written as YAML and the JSON file is renamed to
 `<name>.json.bak`.
 """
 
+import errno
 import itertools
 import json
 import logging
@@ -18,16 +19,45 @@ from pimpmyrice.files import save_yaml
 log = logging.getLogger(__name__)
 
 _warned: set[Path] = set()
+_NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _rename_no_replace(source: Path, target: Path) -> None:
+    """
+    Rename a file, failing with FileExistsError when the target exists.
+
+    os.rename replaces an existing target on POSIX, so the file is hard
+    linked to the new name, which fails when the name is taken, and the old
+    name is unlinked. A symlink is linked itself, not its target.
+    """
+    if os.name == "nt":
+        # Windows refuses to rename onto an existing file
+        os.rename(source, target)
+        return
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except OSError as e:
+        if e.errno not in _NO_HARD_LINKS:
+            raise
+        # the file system has no hard links: check, then rename
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, "file exists", str(target)) from e
+        os.rename(source, target)
+        return
+    try:
+        os.unlink(source)
+    except FileNotFoundError:
+        # another process moved the source away: drop the extra name
+        os.unlink(target)
+        raise
 
 
 def _backup(file: Path) -> Path | None:
     """Rename a file to a free `<name>.bak[.N]`; None if it is already gone."""
     for n in itertools.count():
         backup = file.with_name(f"{file.name}.bak{f'.{n}' if n else ''}")
-        if os.path.lexists(backup):
-            continue
         try:
-            os.rename(file, backup)
+            _rename_no_replace(file, backup)
         except FileExistsError:
             continue
         except FileNotFoundError:
