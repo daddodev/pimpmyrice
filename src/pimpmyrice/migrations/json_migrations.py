@@ -266,5 +266,13 @@ def migrate_module_enabled(
         disabled_modules.append(module_name)
         save_config()
 
-    save_yaml(module_yaml, data)
+    try:
+        save_yaml(module_yaml, data)
+    except Exception as e:
+        # the module still loads, without the key, from a read-only checkout
+        log.warning(
+            f'could not remove "enabled" from "{module_yaml}", remove it by '
+            f"hand, the config file holds it now: {e}"
+        )
+        return
     log.info(f'moved "enabled" of module "{module_name}" to the config file')

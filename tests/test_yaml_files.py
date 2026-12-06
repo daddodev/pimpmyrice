@@ -472,3 +472,22 @@ def test_legacy_enabled_values(
     assert "enabled_bad" not in modules
     assert str(bad / "module.yaml") in caplog.text
     assert (bad / "module.yaml").read_text() == "enabled: maybe\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX permissions, not root"
+)
+def test_read_only_module_still_loads(
+    make_module: MakeModule, caplog: pytest.LogCaptureFixture
+) -> None:
+    module_dir = make_module("read_only", "enabled: false\n")
+    os.chmod(module_dir / "module.yaml", 0o444)
+    os.chmod(module_dir, 0o555)
+
+    with caplog.at_level(logging.WARNING):
+        modules = ThemeManager().mm.modules
+
+    assert not modules["read_only"].enabled
+    assert "read_only" in load_yaml(CONFIG_FILE)["disabled_modules"]
+    assert (module_dir / "module.yaml").read_text() == "enabled: false\n"
+    assert str(module_dir / "module.yaml") in caplog.text
