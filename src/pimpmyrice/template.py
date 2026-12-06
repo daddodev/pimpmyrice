@@ -1,10 +1,11 @@
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import jinja2
 from jinja2 import nodes
-from jinja2.sandbox import SandboxedEnvironment
+from jinja2.environment import TemplateExpression
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from pimpmyrice.config_paths import (
     HOME_DIR,
@@ -62,18 +63,99 @@ def render_template_file(
 
 # Theme and style values come from shared files, so they are evaluated in a
 # sandbox. Module template files are the user's own code and stay unsandboxed.
-_keyword_env = SandboxedEnvironment(undefined=jinja2.StrictUndefined)
+class _KeywordSandbox(ImmutableSandboxedEnvironment):
+    """
+    Immutable sandbox that also keeps expressions away from the filesystem.
+
+    Wallpaper paths are concrete `Path` objects, whose methods read, write
+    and delete files. Only the attributes a `PurePath` also has are allowed.
+    """
+
+    def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
+        if isinstance(obj, Path) and not hasattr(PurePath, attr):
+            return False
+        # a style key named like a dict method ("update", "pop") is data
+        if (
+            isinstance(obj, dict)
+            and not attr.startswith("_")
+            and attr in obj
+            and obj[attr] is value
+        ):
+            return True
+        return super().is_safe_attribute(obj, attr, value)
 
 
-def process_keyword_template(value: str, theme_map: dict[str, Any]) -> Any:
+_keyword_env = _KeywordSandbox(undefined=jinja2.StrictUndefined)
+
+KeywordPath = tuple[Any, ...]
+
+
+def parse_keyword_template(value: str) -> nodes.Template:
+    """
+    Parse a style value that contains Jinja2 syntax.
+
+    Args:
+        value (str): Style value.
+
+    Returns:
+        nodes.Template: The template's syntax tree.
+
+    Raises:
+        jinja2.TemplateSyntaxError: If the value is not valid Jinja2.
+    """
+    return _keyword_env.parse(value)
+
+
+def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
+    """
+    List the variable paths a parsed style value reads.
+
+    `primary.bg.hex` gives ("primary", "bg", "hex") and `term["color0"]` gives
+    ("term", "color0"). A subscript that is not a constant ends the path.
+
+    Args:
+        ast (nodes.Template): Parsed style value.
+
+    Returns:
+        set[KeywordPath]: Referenced paths.
+    """
+    refs: set[KeywordPath] = set()
+
+    def path_of(node: nodes.Node) -> KeywordPath | None:
+        if isinstance(node, nodes.Name):
+            return (node.name,) if node.ctx == "load" else None
+        if isinstance(node, nodes.Getattr):
+            base = path_of(node.node)
+            return None if base is None else (*base, node.attr)
+        if isinstance(node, nodes.Getitem) and isinstance(node.arg, nodes.Const):
+            base = path_of(node.node)
+            return None if base is None else (*base, node.arg.value)
+        return None
+
+    def walk(node: nodes.Node) -> None:
+        path = path_of(node)
+        if path is not None:
+            refs.add(path)
+            return
+        for child in node.iter_child_nodes():
+            walk(child)
+
+    walk(ast)
+    return refs
+
+
+def process_keyword_template(
+    value: str | nodes.Template, theme_map: dict[str, Any]
+) -> Any:
     """
     Evaluate a style value that contains Jinja2 syntax.
 
-    A value that is exactly one "{{ expr }}" returns the expression's value
-    with its Python type. Any other value renders to a string.
+    A value whose only output is one "{{ expr }}" returns the expression's
+    value with its Python type. Comments around it do not count as output.
+    Any other value renders to a string.
 
     Args:
-        value (str): Style value containing Jinja2 syntax.
+        value (str | nodes.Template): Style value, or its parsed tree.
         theme_map (dict[str, Any]): Variables for evaluation.
 
     Returns:
@@ -84,25 +166,23 @@ def process_keyword_template(value: str, theme_map: dict[str, Any]) -> Any:
         jinja2.UndefinedError: If the expression uses an undefined value.
         jinja2.TemplateSyntaxError: If the value is not valid Jinja2.
     """
-    body = _keyword_env.parse(value).body
-    is_single_expression = (
+    ast = parse_keyword_template(value) if isinstance(value, str) else value
+    body = ast.body
+    if (
         len(body) == 1
         and isinstance(body[0], nodes.Output)
         and len(body[0].nodes) == 1
         and not isinstance(body[0].nodes[0], nodes.TemplateData)
-    )
+    ):
+        # what compile_expression does, from the parsed node
+        assign = nodes.Assign(nodes.Name("result", "store"), body[0].nodes[0], lineno=1)
+        template = _keyword_env.from_string(nodes.Template([assign], lineno=1))
+        result = TemplateExpression(template, undefined_to_none=False)(**theme_map)
+        if isinstance(result, jinja2.Undefined):
+            raise ReferenceNotFound("the expression is undefined")
+        return result
 
-    if not is_single_expression:
-        return _keyword_env.from_string(value).render(**theme_map)
-
-    stripped = value.strip()
-    expression = _keyword_env.compile_expression(
-        stripped[2:-2], undefined_to_none=False
-    )
-    result = expression(**theme_map)
-    if isinstance(result, jinja2.Undefined):
-        raise ReferenceNotFound(f'reference for "{value}" not found')
-    return result
+    return _keyword_env.from_string(ast).render(**theme_map)
 
 
 def parse_string_vars(

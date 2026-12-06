@@ -8,9 +8,10 @@ import unicodedata
 from copy import deepcopy
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Tuple
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable
 
-from jinja2 import StrictUndefined, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
+from jinja2 import nodes as jinja_nodes
 from pydantic import (
     BaseModel,
     Field,
@@ -27,7 +28,12 @@ from pimpmyrice.exceptions import ReferenceNotFound
 from pimpmyrice.module_utils import get_func_from_py_file
 from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
 from pimpmyrice.palette_generators.light import gen_palette as light_generator
-from pimpmyrice.template import process_keyword_template
+from pimpmyrice.template import (
+    KeywordPath,
+    keyword_references,
+    parse_keyword_template,
+    process_keyword_template,
+)
 from pimpmyrice.utils import AttrDict, DictOrAttrDict, get_thumbnail
 
 if TYPE_CHECKING:
@@ -325,70 +331,103 @@ async def gen_from_img(
     return theme
 
 
-def resolve_refs(
-    data: DictOrAttrDict, theme_dict: DictOrAttrDict | None = None
-) -> Tuple[DictOrAttrDict, list[str]]:
+def resolve_refs(data: DictOrAttrDict) -> list[str]:
     """
-    Resolve template references recursively in a dict-like structure.
+    Evaluate, in place, every string in the dict tree that holds Jinja2 syntax.
+
+    A value is evaluated once every path its expression reads is resolved,
+    including every value inside a referenced dict. Its result is final, even
+    if it contains Jinja2 syntax. List items stay as they are.
 
     Args:
-        data (DictOrAttrDict): Data with potential "{{...}}" references.
-        theme_dict (DictOrAttrDict | None): Context for resolving references.
+        data (DictOrAttrDict): Data with "{{...}}" references.
 
     Returns:
-        tuple[DictOrAttrDict, list[str]]: Resolved data and list of unresolved keys.
+        list[str]: "key.path: value" for each value left unresolved, because
+        it is part of a cycle or uses an undefined name.
     """
-    if not theme_dict:
-        theme_dict = _pending_as_undefined(data)
+    pending: dict[KeywordPath, tuple[str, jinja_nodes.Template, set[KeywordPath]]]
+    pending = {}
 
-    unresolved = []
+    def collect(d: dict[str, Any], prefix: KeywordPath) -> None:
+        for key, value in d.items():
+            path = (*prefix, key)
+            if isinstance(value, dict):
+                collect(value, path)
+            elif _has_template(value):
+                try:
+                    ast = parse_keyword_template(value)
+                except TemplateSyntaxError as e:
+                    raise Exception(
+                        f'invalid expression in "{_dotted(path)}: {value}": {e.message}'
+                    )
+                pending[path] = (value, ast, keyword_references(ast))
 
-    for key, value in data.items():
-        if isinstance(value, dict):
-            data[key], pending = resolve_refs(value, theme_dict)
-            for p in pending:
-                unresolved.append(f"{key}.{p}")
-        elif _has_template(value):
+    collect(data, ())
+
+    failed: set[KeywordPath] = set()
+    while True:
+        # a reference waits on a pending value at, inside or above its path
+        pending_prefixes = {p[:i] for p in pending for i in range(1, len(p) + 1)}
+
+        def waits(ref: KeywordPath) -> bool:
+            return ref in pending_prefixes or any(
+                ref[:i] in pending for i in range(1, len(ref))
+            )
+
+        ready = [
+            path
+            for path, (_, _, refs) in pending.items()
+            if path not in failed and not any(waits(r) for r in refs)
+        ]
+        if not ready:
+            break
+
+        context = _pending_as_undefined(data, pending)
+        for path in ready:
+            _, ast, _ = pending[path]
             try:
-                processed = process_keyword_template(value, theme_dict)
+                result = process_keyword_template(ast, context)
             except (ReferenceNotFound, UndefinedError):
-                unresolved.append(f"{key}: {value}")
+                failed.add(path)
                 continue
-            except TemplateSyntaxError as e:
-                raise Exception(f'invalid expression in "{key}: {value}": {e.message}')
-            if _is_pending(processed):
-                unresolved.append(f"{key}: {value}")
-            else:
-                data[key] = processed
 
-    return data, unresolved
+            parent = data
+            for key in path[:-1]:
+                parent = parent[key]
+            parent[path[-1]] = deepcopy(result)
+            del pending[path]
+
+    return [f"{_dotted(path)}: {value}" for path, (value, _, _) in pending.items()]
+
+
+def _dotted(path: KeywordPath) -> str:
+    return ".".join(str(k) for k in path)
 
 
 def _has_template(value: Any) -> bool:
     return isinstance(value, str) and ("{{" in value or "{%" in value)
 
 
-def _is_pending(value: Any) -> bool:
-    if isinstance(value, dict):
-        return any(_is_pending(v) for v in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_is_pending(v) for v in value)
-    return isinstance(value, Undefined) or _has_template(value)
-
-
-def _pending_as_undefined(data: Any) -> Any:
+def _pending_as_undefined(
+    data: DictOrAttrDict, pending: dict[KeywordPath, Any], prefix: KeywordPath = ()
+) -> DictOrAttrDict:
     """
-    Copy the dict tree, replacing values that still hold Jinja2 syntax.
+    Copy the dict tree, replacing pending values with StrictUndefined.
 
-    An expression that uses such a value then fails instead of rendering the
-    raw template text, and resolves on a later pass. Lists stay as they are,
-    because their items are never resolved.
+    An expression that reads a pending value its references did not reveal
+    then fails instead of using the raw template text.
     """
-    if isinstance(data, dict):
-        return type(data)({k: _pending_as_undefined(v) for k, v in data.items()})
-    if _has_template(data):
-        return StrictUndefined(hint=f'reference "{data}" not resolved')
-    return deepcopy(data)
+    copy: dict[str, Any] = {}
+    for key, value in data.items():
+        path = (*prefix, key)
+        if path in pending:
+            copy[key] = StrictUndefined(hint=f'"{_dotted(path)}" is not resolved')
+        elif isinstance(value, dict):
+            copy[key] = _pending_as_undefined(value, pending, path)
+        else:
+            copy[key] = value
+    return type(data)(copy)
 
 
 def gen_theme_dict(
@@ -466,13 +505,7 @@ def gen_theme_dict(
     for s in styles:
         theme_dict += s
 
-    theme_dict, pending = resolve_refs(theme_dict)
-    while len(pending) > 0:
-        c = len(pending)
-        theme_dict, pending = resolve_refs(theme_dict)
-        if len(pending) == c:
-            break
-
+    pending = resolve_refs(theme_dict)
     if pending:
         p_string = ", ".join(f'"{p}"' for p in pending)
         raise Exception(f"keyword reference for {p_string} not found")
