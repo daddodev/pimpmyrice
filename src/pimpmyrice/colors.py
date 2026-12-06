@@ -255,10 +255,11 @@ class Color:
         RGBA string with 0–255 color components and alpha in [0, 1].
 
         Returns:
-            str: "rgba(r, g, b, a)", alpha rounded to 2 decimals.
+            str: "rgba(r, g, b, a)", alpha rounded to 3 decimals, which
+            keeps every 8-bit alpha distinct, without trailing zeros.
         """
         rgb = ", ".join(str(round(v * 255)) for v in self._rgba[:3])
-        return f"rgba({rgb}, {round(self._rgba[3], 2)})"
+        return f"rgba({rgb}, {round(self._rgba[3], 3):g})"
 
     def rgb_tuple(self, alpha: bool = False) -> tuple[float, ...]:
         """

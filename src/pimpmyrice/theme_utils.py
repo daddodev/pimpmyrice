@@ -275,7 +275,8 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         if not mode["style"]:
             mode.pop("style")
 
-        if mode["wallpaper"] == dump["wallpaper"]:
+        # a mode without a wallpaper inherits the theme's
+        if mode["wallpaper"] is None or mode["wallpaper"] == dump["wallpaper"]:
             mode.pop("wallpaper")
         else:
             mode["wallpaper"]["path"] = file_path(mode["wallpaper"]["path"])
@@ -595,8 +596,9 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     Ensure a wallpaper image resides in the theme directory.
 
     An image already inside `theme_dir`, subdirectories included, stays where
-    it is. A file with the same name and content is reused, and a different
-    file with the same name is copied under a free name.
+    it is. A file with the same name, or the same name with a `_N` suffix,
+    and the same content is reused. Otherwise the image is copied under a
+    free name.
 
     Args:
         wallpaper (Path): Path to the wallpaper image.
@@ -612,11 +614,10 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
         raise FileNotFoundError(f'file not found at "{wallpaper}"')
 
     dest = theme_dir / wallpaper.name
-    if dest.exists() and filecmp.cmp(wallpaper, dest, shallow=False):
-        return dest
-
     n = 1
     while dest.exists():
+        if dest.is_file() and filecmp.cmp(wallpaper, dest, shallow=False):
+            return dest
         n += 1
         dest = theme_dir / f"{wallpaper.stem}_{n}{wallpaper.suffix}"
 

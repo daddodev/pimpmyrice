@@ -5,7 +5,7 @@ import logging
 import subprocess
 import time
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from pydantic import BaseModel, create_model
 
@@ -48,6 +48,10 @@ FONTS_CACHE_FILE = PIMP_CACHE_DIR / "fonts.json"
 FONTS_CACHE_MAX_AGE = 24 * 60 * 60
 
 
+def _is_str_list(value: Any) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def get_fonts() -> tuple[list[str], list[str]]:
     """
     Return installed font families and monospaced families.
@@ -60,7 +64,10 @@ def get_fonts() -> tuple[list[str], list[str]]:
     try:
         if time.time() - FONTS_CACHE_FILE.stat().st_mtime < FONTS_CACHE_MAX_AGE:
             cached = json.loads(FONTS_CACHE_FILE.read_text(encoding="utf-8"))
-            return list(cached["all"]), list(cached["mono"])
+            all_cached = cached["all"]
+            mono_cached = cached["mono"]
+            if _is_str_list(all_cached) and _is_str_list(mono_cached):
+                return all_cached, mono_cached
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
