@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any, Callable
 
 from pimpmyrice.files import save_yaml
 
@@ -98,3 +99,36 @@ def migrate_json_files(directory: Path) -> None:
         except Exception as e:
             log.debug("exception:", exc_info=e)
             log.error(str(e))
+
+
+def migrate_module_enabled(
+    module_yaml: Path,
+    data: dict[str, Any],
+    disabled_modules: list[str],
+    save_config: Callable[[], None],
+) -> None:
+    """
+    Move a module's `enabled` key from module.yaml to `disabled_modules`.
+
+    The config is saved before the key leaves module.yaml, so an interrupted
+    migration runs again on the next load.
+
+    Args:
+        module_yaml (Path): The module's module.yaml.
+        data (dict[str, Any]): Its data as on disk; `enabled` is removed.
+        disabled_modules (list[str]): The config's list, updated in place.
+        save_config (Callable[[], None]): Saves the config file.
+
+    Returns:
+        None
+    """
+    if "enabled" not in data:
+        return
+
+    module_name = module_yaml.parent.name
+    if data.pop("enabled") is False and module_name not in disabled_modules:
+        disabled_modules.append(module_name)
+        save_config()
+
+    save_yaml(module_yaml, data)
+    log.info(f'moved "enabled" of module "{module_name}" to the config file')

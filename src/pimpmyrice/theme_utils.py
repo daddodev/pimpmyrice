@@ -153,10 +153,11 @@ def get_palette_generators() -> dict[str, PaletteGeneratorType]:
 
 
 class ThemeConfig(BaseModel):
-    """User configuration for theme selection and mode."""
+    """User configuration: theme selection, mode and disabled modules."""
 
     theme: str | None = None
     mode: str = "dark"
+    disabled_modules: list[str] = []
 
 
 class Mode(BaseModel):

@@ -1,13 +1,14 @@
 import logging
 import os
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Callable, Union
 
 from pimpmyrice.config_paths import CLIENT_OS
 from pimpmyrice.files import load_yaml, save_yaml
 from pimpmyrice.migrations import (
     migrate_json_to_yaml,
     migrate_module_dict,
+    migrate_module_enabled,
     migrate_theme_dict,
 )
 from pimpmyrice.module_utils import Module
@@ -95,14 +96,21 @@ def _inject_module_name_into_actions(data: dict[str, Any], module_name: str) -> 
             add_name(actions)
 
 
-def parse_module(module_path: Path) -> Module:
+def parse_module(
+    module_path: Path,
+    disabled_modules: list[str],
+    save_config: Callable[[], None],
+) -> Module:
     """
     Parse a module directory from its module.yaml into a Module.
 
-    Automatically migrates old syntax (pre-0.5.0) to new format if needed.
+    Automatically migrates old syntax (pre-0.5.0) to new format if needed,
+    including an `enabled` key, which moves to `disabled_modules`.
 
     Args:
         module_path: Module directory path.
+        disabled_modules: The config's disabled modules, updated in place.
+        save_config: Saves the config file.
 
     Returns:
         Parsed Module model.
@@ -121,9 +129,12 @@ def parse_module(module_path: Path) -> Module:
         save_yaml(module_yaml, migrated)
         data = migrated
 
+    migrate_module_enabled(module_yaml, data, disabled_modules, save_config)
+
     _inject_module_name_into_actions(data, module_name)
 
     module = Module(**data, name=module_name)
+    module.enabled = module_name not in disabled_modules
 
     if not module.compatible:
         log.warning(f'module "{module.name}" skipped: not compatible with {CLIENT_OS}')
@@ -137,7 +148,7 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
 
     Callers dump with `exclude_defaults=True`, which drops action defaults.
     This also removes:
-    - enabled: true (default)
+    - enabled, which lives in the config file
     - os with all OS values (default)
     - Empty on_events sub-fields
     - Empty scripts dict
@@ -157,7 +168,7 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
         if key == "name":
             continue
 
-        if key == "enabled" and value is True:
+        if key == "enabled":
             continue
 
         if key == "os":

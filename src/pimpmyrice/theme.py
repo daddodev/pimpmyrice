@@ -58,7 +58,7 @@ class ThemeManager:
         self.palette_generators = self.get_palette_generators()
         self.themes = self.get_themes()
         self.config = self.get_config()
-        self.mm = ModuleManager()
+        self.mm = ModuleManager(self.config, self.save_config)
 
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),

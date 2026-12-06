@@ -9,6 +9,7 @@ Module Migration (pre-0.5.0 -> 0.5.0+):
 - pre_run → on_events.before_theme_apply
 - run → on_events.theme_apply
 - commands → scripts (actions wrapped in lists)
+- enabled → disabled_modules in the config file
 
 Config files (pre-0.5.0 -> 0.5.0+):
 - theme.json, styles, palettes, config.json, base_style.json and module.json
@@ -18,6 +19,7 @@ Config files (pre-0.5.0 -> 0.5.0+):
 from pimpmyrice.migrations.json_migrations import (
     migrate_json_files,
     migrate_json_to_yaml,
+    migrate_module_enabled,
 )
 from pimpmyrice.migrations.module_migrations import migrate_module_dict
 from pimpmyrice.migrations.theme_migrations import (
@@ -31,4 +33,5 @@ __all__ = [
     "migrate_module_dict",
     "migrate_json_to_yaml",
     "migrate_json_files",
+    "migrate_module_enabled",
 ]

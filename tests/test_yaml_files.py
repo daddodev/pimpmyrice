@@ -10,7 +10,7 @@ os.environ["PIMP_TESTING"] = "True"
 os.environ.pop("XDG_CONFIG_HOME", None)
 os.environ.pop("XDG_CACHE_HOME", None)
 os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
-from pimpmyrice.config_paths import STYLES_DIR, THEMES_DIR
+from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, STYLES_DIR, THEMES_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
 from pimpmyrice.theme import ThemeManager
@@ -181,3 +181,52 @@ def test_migrate_style() -> None:
     finally:
         for name in ("json_style.yaml", "json_style.json.bak", "broken_style.json"):
             (STYLES_DIR / name).unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_migrate_config_and_module_enabled() -> None:
+    ThemeManager()
+    CONFIG_FILE.unlink()
+    CONFIG_FILE.with_suffix(".json").write_text(
+        json.dumps({"theme": None, "mode": "light"})
+    )
+    module_dir = MODULES_DIR / "json_module"
+    module_dir.mkdir()
+    module_yaml = module_dir / "module.yaml"
+    module_yaml.write_text(
+        "# keep this\n"
+        "enabled: false  # off for now\n"
+        "# about os\n"
+        "os:\n"
+        "-   linux\n"
+        "-   windows\n"
+        "-   mac\n"
+    )
+
+    try:
+        tm = ThemeManager()
+
+        assert load_yaml(CONFIG_FILE) == {
+            "theme": None,
+            "mode": "light",
+            "disabled_modules": ["json_module"],
+        }
+        assert CONFIG_FILE.with_suffix(".json.bak").exists()
+        text = module_yaml.read_text()
+        assert "enabled" not in text
+        assert "# keep this" in text and "# about os" in text
+        assert tm.mm.modules["json_module"].enabled is False
+        assert tm.mm.modules["json_module"].model_dump()["enabled"] is False
+
+        await tm.mm.set_enabled("json_module", True)
+        assert load_yaml(CONFIG_FILE)["disabled_modules"] == []
+        assert module_yaml.read_text() == text
+        assert ThemeManager().mm.modules["json_module"].enabled is True
+
+        await tm.mm.set_enabled("json_module", False)
+        assert load_yaml(CONFIG_FILE)["disabled_modules"] == ["json_module"]
+
+        await tm.mm.delete_module("json_module")
+        assert load_yaml(CONFIG_FILE)["disabled_modules"] == []
+    finally:
+        CONFIG_FILE.with_suffix(".json.bak").unlink(missing_ok=True)

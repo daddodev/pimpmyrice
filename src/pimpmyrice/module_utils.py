@@ -24,7 +24,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
+    computed_field,
     model_serializer,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -528,10 +530,22 @@ class Module(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: SkipJsonSchema[str] = Field(exclude=True)
-    enabled: bool = True
     os: list[Os] = list(Os)
     on_events: OnEvents = Field(default_factory=OnEvents)
     scripts: dict[str, list[ModuleScriptAction]] = {}
+    _enabled: bool = PrivateAttr(default=True)
+
+    # Set from the config's disabled_modules, so module.yaml cannot hold it,
+    # but dumps include it for the daemon.
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def enabled(self) -> bool:
+        """Whether the module is enabled: not in the config's disabled_modules."""
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = value
 
     @property
     def compatible(self) -> bool:

@@ -5,7 +5,7 @@ import logging
 import re
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from pimpmyrice import module_utils as mutils
 from pimpmyrice.config_paths import (
@@ -26,6 +26,7 @@ from pimpmyrice.module_utils import (
     module_context_wrapper,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module
+from pimpmyrice.theme_utils import ThemeConfig
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
 if TYPE_CHECKING:
@@ -42,7 +43,15 @@ class ModuleManager:
     helpers for install, clone, init, rewrite, and deletion.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, config: ThemeConfig, save_config: Callable[[], None]) -> None:
+        """
+        Args:
+            config (ThemeConfig): The loaded config, whose `disabled_modules`
+                this manager reads and edits.
+            save_config (Callable[[], None]): Saves the config file.
+        """
+        self.config = config
+        self.save_config = save_config
         self.modules: dict[str, Module] = {}
         self.load_modules()
 
@@ -58,7 +67,7 @@ class ModuleManager:
         for module_dir in MODULES_DIR.iterdir():
             if not module_dir.is_dir() or not (
                 (module_dir / "module.yaml").exists()
-                or (module_dir / "module.json").exists()
+                or (module_dir / "module.json").exists()  # migrated on load
             ):
                 continue
             try:
@@ -79,7 +88,9 @@ class ModuleManager:
         Returns:
             None
         """
-        module = parse_module(module_dir)
+        module = parse_module(
+            module_dir, self.config.disabled_modules, self.save_config
+        )
 
         self.modules[module.name] = module
         log.debug(f'module "{module.name}" loaded')
@@ -331,7 +342,6 @@ class ModuleManager:
 
         module = Module(
             name=module_name,
-            enabled=False,
             on_events=OnEvents(
                 theme_apply=[
                     IfRunningAction(
@@ -363,6 +373,10 @@ class ModuleManager:
         dump = module.model_dump(mode="json", exclude_defaults=True)
         dump = clean_module_dump(dump)
         save_yaml(module_path / "module.yaml", dump)
+
+        if module_name not in self.config.disabled_modules:
+            self.config.disabled_modules.append(module_name)
+            self.save_config()
 
         with open(module_path / "apply.py", "w", encoding="utf-8") as f:
             f.write(
@@ -442,8 +456,7 @@ class ModuleManager:
         log.info(f'module "{name}" cloned')
 
         if out_dir.resolve() == MODULES_DIR.resolve():
-            module = parse_module(MODULES_DIR / name)
-            self.modules[name] = module
+            self.load_module(MODULES_DIR / name)
 
         return name
 
@@ -481,11 +494,16 @@ class ModuleManager:
         await mutils.delete_module(module)
         self.modules.pop(module_name)
 
+        # a module installed later under this name starts enabled
+        if module_name in self.config.disabled_modules:
+            self.config.disabled_modules.remove(module_name)
+            self.save_config()
+
         log.info(f'module "{module_name}" deleted')
 
     async def set_enabled(self, module_name: str, enabled: bool) -> None:
         """
-        Set a module's enabled status and persist the change.
+        Set a module's enabled status in the config file.
 
         Args:
             module_name (str): Module to modify.
@@ -503,10 +521,12 @@ class ModuleManager:
             log.info(f'module "{module_name}" is already {status}')
             return
 
+        if enabled:
+            self.config.disabled_modules.remove(module_name)
+        else:
+            self.config.disabled_modules.append(module_name)
+        self.save_config()
         module.enabled = enabled
-        dump = module.model_dump(mode="json", exclude_defaults=True)
-        dump = clean_module_dump(dump)
-        save_yaml(MODULES_DIR / module.name / "module.yaml", dump)
         status = "enabled" if enabled else "disabled"
         log.info(f'module "{module_name}" {status}')
 
