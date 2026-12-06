@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 import shutil
@@ -227,7 +228,7 @@ class ThemeManager:
             None
         """
         if image.startswith(("http://", "https://")):
-            file = download_file(image)
+            file = await asyncio.to_thread(download_file, image)
             log.info(f'downloaded "{file.name}"')
         else:
             file = Path(image)
