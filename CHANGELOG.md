@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.5.0] - Unreleased
+
+### Added
+
+- `module enable` and `module disable` CLI commands
+- `pimp theme set THEME [MODE]` takes the mode as a positional argument
+- `append` module action, which appends text to an existing file
+- `python` module actions can call non-async functions
+- Wallpapers take a `focus` point to keep in view when cropping, with `x` and `y` in `%` of the image or `px` of the original file (default `50%`)
+- Style keywords named `wallpaper_*` that hold a wallpaper object (for example `wallpaper_portrait`) reach modules as wallpapers, with paths relative to the theme directory
+- `TEMP_DOWNLOADS_DIR` and `THUMBNAILS_DIR` config paths
+
+### Changed
+
+- Modules list their actions under `on_events` (`module_install`, `before_theme_apply`, `theme_apply`, `after_theme_apply`, `theme_applied`, `themes_changed`) and their commands under `scripts`. `module.yaml` files that use `init`, `pre_run`, `run` or `commands` are rewritten on load
+- `theme.json` files that use `$var` references are rewritten to `{{var}}` on load
+- `on_events` rejects unknown keys, so a misspelled event fails to load instead of being ignored
+- Config, cache and runtime files follow the OS conventions: on Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`; on Windows the config moves to `%APPDATA%\pimpmyrice`; on macOS to `~/Library/Application Support/pimpmyrice`
+- Colors in styles are parsed and validated as `Color`
+- Theme names can be up to 30 characters, up from 20
+- A module that fails or is skipped in one stage does not run its later stages
+- Event publishing moved from core to the daemon; `pimpmyrice.events` is removed
+- Development and release builds use `uv`; the release workflow takes its notes from this file and builds a macOS executable and `.dmg`
+
+### Fixed
+
+- `pimp theme rewrite` and `pimp module rewrite` did nothing
+- The config keeps the current theme when that theme is renamed, and drops it when that theme is deleted
+- Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
+- Migration of `commands` that hold a list of actions
+- Merging a style dict over a keyword that holds a non-dict value no longer crashes
+
 ## [0.4.3] - 2025-08-15
 
 ### Added
@@ -245,6 +277,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI interface
 - Initial documentation and README
 
+[0.5.0]: https://github.com/daddodev/pimpmyrice/compare/0.4.3...0.5.0
 [0.4.3]: https://github.com/daddodev/pimpmyrice/compare/0.4.2...0.4.3
 [0.4.2]: https://github.com/daddodev/pimpmyrice/compare/0.4.1...0.4.2
 [0.4.1]: https://github.com/daddodev/pimpmyrice/compare/0.4.0...0.4.1
