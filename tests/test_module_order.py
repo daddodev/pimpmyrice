@@ -385,11 +385,36 @@ def test_late_wait_for_fails_to_load(tmp_path: Path) -> None:
         parse_module(module_dir)
 
 
-def test_wait_for_outside_apply_stages_is_not_migrated(tmp_path: Path) -> None:
-    data = {"on_events": {"theme_applied": [{"action": "wait_for", "module": "pywal"}]}}
+def test_wait_for_in_unrun_hooks_is_dropped(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    shell = {"action": "shell", "command": "true"}
+    module_dir = write_module(
+        tmp_path,
+        "pywalfox",
+        {
+            "on_events": {
+                "theme_applied": [{"action": "wait_for", "module": "pywal"}, shell],
+                "themes_changed": [{"action": "wait_for", "module": "pywal"}],
+            }
+        },
+    )
+
+    with caplog.at_level(logging.INFO):
+        module = parse_module(module_dir)
+
+    assert module.after == []
+    assert load_yaml(module_dir / "module.yaml") == {
+        "on_events": {"theme_applied": [shell]}
+    }
+    assert 'removing "wait_for" from "themes_changed"' in caplog.text
+
+
+def test_wait_for_in_unknown_hook_is_not_migrated(tmp_path: Path) -> None:
+    data = {"on_events": {"bogus": [{"action": "wait_for", "module": "pywal"}]}}
     module_dir = write_module(tmp_path, "pywalfox", data)
 
-    with pytest.raises(ValidationError, match="theme_applied"):
+    with pytest.raises(ValidationError, match="bogus"):
         parse_module(module_dir)
 
     assert load_yaml(module_dir / "module.yaml") == data

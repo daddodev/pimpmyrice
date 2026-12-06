@@ -60,11 +60,15 @@ def migrate_module_dict(data: dict[str, Any]) -> dict[str, Any] | None:
 
 
 _STAGES = ("before_theme_apply", "theme_apply", "after_theme_apply")
+# Hooks that take lifecycle actions but that core never runs.
+_UNRUN_HOOKS = ("theme_applied", "themes_changed")
 
 
 def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
     """
     Move `wait_for` actions at the start of an apply stage into `after`.
+
+    `wait_for` actions in hooks that core never runs are dropped.
 
     Args:
         data: Module data in on_events format.
@@ -89,8 +93,15 @@ def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
     new_on_events: dict[str, Any] = {}
     found = False
     for event, actions in on_events.items():
-        # wait_for never ran outside the apply stages, so validation reports
-        # it there.
+        if event in _UNRUN_HOOKS and isinstance(actions, list):
+            kept = [action for action in actions if not _is_wait_for(action)]
+            if len(kept) < len(actions):
+                log.info(f'removing "wait_for" from "{event}", which never runs')
+                found = True
+            if kept or len(kept) == len(actions):
+                new_on_events[event] = kept
+            continue
+        # Unknown hooks stay as they are, for validation to reject.
         if event not in _STAGES or not isinstance(actions, list):
             new_on_events[event] = actions
             continue
@@ -116,7 +127,10 @@ def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
 
     if not found:
         return None
-    return {**data, "after": after, "on_events": new_on_events}
+    migrated = {**data, "on_events": new_on_events}
+    if after or "after" in data:
+        migrated["after"] = after
+    return migrated
 
 
 def _is_wait_for(action: Any) -> bool:
