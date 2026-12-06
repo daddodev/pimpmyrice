@@ -5,7 +5,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 import pytest
 
@@ -70,7 +70,7 @@ def config_dirs() -> None:
 
 def test_save_yaml_round_trip(tmp_path: Path) -> None:
     file = tmp_path / "data.yaml"
-    data = {
+    data: dict[str, Any] = {
         "values": TRICKY_STRINGS,
         "keys": {s: s for s in TRICKY_STRINGS},
         "other": [0, 1, 1.5, 1e20, 1e-7, True, False, None, [], {}],
@@ -266,7 +266,7 @@ def test_backup_never_overwrites(
         def no_link(*_: object, **__: object) -> None:
             raise OSError(errno.EPERM, "hard links not supported")
 
-        monkeypatch.setattr(json_migrations.os, "link", no_link)
+        monkeypatch.setattr(os, "link", no_link)
 
     (tmp_path / "x.json").write_text("new")
     (tmp_path / "x.json.bak").write_text("first")
@@ -292,7 +292,7 @@ def test_save_yaml_falls_back_to_a_fresh_dump(
 
     # ruamel's YAML 1.1 reads a bare y as true, PyYAML as "y"
     file.write_text("# comment\ny: 1\nn: [y]\n")
-    data = {"y": 2, "n": ["y"], 1: "one", True: "true"}
+    data: dict[Any, Any] = {"y": 2, "n": ["y"], 1: "one", "1": "string"}
     with caplog.at_level(logging.WARNING):
         save_yaml(file, data)
     assert same_data(load_yaml(file), data)
