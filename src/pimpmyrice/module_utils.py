@@ -622,23 +622,47 @@ class Module(BaseModel):
         Run before_theme_apply actions and allow them to transform the theme dict.
         Actions run sequentially.
 
+        The actions see this module's `modules_styles` entry on top of the
+        theme dict. The result keeps the actions' changes but not the entry,
+        so later modules do not see it.
+
         Args:
-            theme_dict (AttrDict): Input theme dictionary.
+            theme_dict (AttrDict): Input theme dictionary. Not modified.
             out_dir (Path | None): If set, export file actions only.
 
         Returns:
             AttrDict: Possibly modified theme dictionary.
         """
+        own = self.own_style(theme_dict)
+        result = self.module_theme_dict(theme_dict)
+
         if out_dir:
-            await export_actions(self.on_events.before_theme_apply, theme_dict, out_dir)
-            return theme_dict
+            await export_actions(self.on_events.before_theme_apply, result, out_dir)
+        else:
+            for action in self.on_events.before_theme_apply:
+                action_res = await action.run(result)
+                if action_res and isinstance(action_res, AttrDict):
+                    result = action_res
 
-        for action in self.on_events.before_theme_apply:
-            action_res = await action.run(theme_dict)
-            if action_res and isinstance(action_res, AttrDict):
-                theme_dict = action_res
+        if own:
+            remove_overlay(result, theme_dict, own)
+        return result
 
-        return theme_dict
+    def own_style(self, theme_dict: AttrDict) -> dict[str, Any] | None:
+        """
+        Return this module's `modules_styles` entry, if it is a dict.
+
+        Args:
+            theme_dict (AttrDict): Theme data shared by all modules.
+
+        Returns:
+            dict[str, Any] | None: The entry, or None.
+        """
+        modules_styles = theme_dict.get("modules_styles")
+        own = (
+            modules_styles.get(self.name) if isinstance(modules_styles, dict) else None
+        )
+        return own if isinstance(own, dict) else None
 
     def module_theme_dict(self, theme_dict: AttrDict) -> AttrDict:
         """
@@ -653,11 +677,8 @@ class Module(BaseModel):
         Returns:
             AttrDict: The copy this module renders with.
         """
-        modules_styles = theme_dict.get("modules_styles")
-        own = (
-            modules_styles.get(self.name) if isinstance(modules_styles, dict) else None
-        )
-        if isinstance(own, dict):
+        own = self.own_style(theme_dict)
+        if own is not None:
             return theme_dict + own
         return deepcopy(theme_dict)
 
@@ -708,6 +729,46 @@ class Module(BaseModel):
 
         for action in self.on_events.after_theme_apply:
             await action.run(theme_dict)
+
+
+def remove_overlay(
+    result: dict[str, Any], base: dict[str, Any], overlay: dict[str, Any]
+) -> None:
+    """
+    Undo an overlay merged with `AttrDict.__add__`, keeping later changes.
+
+    For every leaf path the overlay set, a value still equal to the overlay's
+    goes back to its value in `base`, or is removed when `base` lacks it. A
+    value that differs was changed after the merge and stays.
+
+    Args:
+        result (dict[str, Any]): Overlaid and possibly changed dict, modified
+            in place.
+        base (dict[str, Any]): The dict before the overlay.
+        overlay (dict[str, Any]): The overlay that was merged in.
+
+    Returns:
+        None
+    """
+    for key, value in overlay.items():
+        if key not in result:
+            continue
+        if isinstance(value, dict) and value and isinstance(result[key], dict):
+            base_value = base.get(key)
+            remove_overlay(
+                result[key],
+                base_value if isinstance(base_value, dict) else {},
+                value,
+            )
+            if result[key] or isinstance(base_value, dict):
+                continue
+        elif result[key] != value:
+            continue
+        # Unchanged, or an emptied dict the overlay put where `base` had none.
+        if key in base:
+            result[key] = deepcopy(base[key])
+        else:
+            del result[key]
 
 
 def export_path(target: Path, out_dir: Path) -> Path:

@@ -4,7 +4,6 @@ import asyncio
 import logging
 import os
 import re
-from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -244,7 +243,7 @@ class ModuleManager:
                     name,
                     modules_state,
                     modules[name].execute_before_theme_apply(
-                        deepcopy(theme_dict), out_dir=out_dir
+                        theme_dict, out_dir=out_dir
                     ),
                 )
                 if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
