@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -47,7 +48,19 @@ class ConfigDirWatchdog(FileSystemEventHandler):
         if event.is_directory:
             return
 
-        event_id = f"{event.src_path}:{event.event_type}"
+        # An atomic save writes a temporary file and renames it over the
+        # target, which arrives as a move. Treat it as a change to the target.
+        if event.event_type == "moved":
+            path = Path(os.fsdecode(event.dest_path))
+            event_type = "modified"
+        else:
+            path = Path(os.fsdecode(event.src_path))
+            event_type = event.event_type
+
+        if path.name.startswith(".") and path.name.endswith(".tmp"):
+            return
+
+        event_id = f"{path}:{event_type}"
         now = time.time()
 
         with self._lock:
@@ -60,9 +73,7 @@ class ConfigDirWatchdog(FileSystemEventHandler):
         if loop is None:
             return
 
-        path = Path(event.src_path)
-
         loop.call_soon_threadsafe(
             asyncio.create_task,
-            self._context.on_filesystem_event(path=path, event_type=event.event_type),
+            self._context.on_filesystem_event(path=path, event_type=event_type),
         )
