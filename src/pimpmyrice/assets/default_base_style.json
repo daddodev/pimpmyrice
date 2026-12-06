@@ -41,11 +41,15 @@
     "font": {
         "normal": {
             "family": "DejaVu Sans",
-            "size": 12
+            "size": 12,
+            "style": "normal",
+            "weight": 400
         },
         "mono": {
             "family": "JetBrainsMono Nerd Font",
-            "size": 10
+            "size": 10,
+            "style": "normal",
+            "weight": 400
         }
     },
     "gaps": {
