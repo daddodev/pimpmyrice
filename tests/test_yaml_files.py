@@ -542,3 +542,40 @@ def test_load_module_reads_disabled_from_disk(make_module: MakeModule) -> None:
 
     assert not daemon.mm.modules["late_module"].enabled
     assert "late_module" in daemon.config.disabled_modules
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks")
+@pytest.mark.parametrize("manifest", ["module.yaml", "module.json"])
+def test_manifest_outside_module_folder(
+    make_module: MakeModule,
+    tmp_path: Path,
+    manifest: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text('{"enabled": false, "run": []}\n')
+    module_dir = make_module("linked_manifest", "{}\n")
+    (module_dir / "module.yaml").unlink()
+    (module_dir / manifest).symlink_to(elsewhere)
+
+    with caplog.at_level(logging.ERROR):
+        tm = ThemeManager()
+
+    assert "linked_manifest" not in tm.mm.modules
+    assert str(module_dir / manifest) in caplog.text
+    assert elsewhere.read_text() == '{"enabled": false, "run": []}\n'
+    assert sorted(os.listdir(module_dir)) == [manifest]
+    assert "linked_manifest" not in load_yaml(CONFIG_FILE)["disabled_modules"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks")
+def test_linked_module_folder_loads(tmp_path: Path) -> None:
+    real = tmp_path / "dotfiles" / "linked_folder"
+    real.mkdir(parents=True)
+    (real / "module.yaml").write_text("{}\n")
+    (MODULES_DIR / "linked_folder").symlink_to(real)
+
+    try:
+        assert "linked_folder" in ThemeManager().mm.modules
+    finally:
+        (MODULES_DIR / "linked_folder").unlink()

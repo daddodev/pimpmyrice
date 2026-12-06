@@ -118,6 +118,14 @@ def parse_module(
     module_name = module_path.name
     module_yaml = module_path / "module.yaml"
 
+    # Migrations write the manifest, so a cloned symlink to a file elsewhere
+    # would let a module rewrite that file. The folder itself may be a link,
+    # for example into a dotfiles repository.
+    folder = module_path.resolve()
+    for manifest in (module_yaml, module_path / "module.json"):
+        if os.path.lexists(manifest) and not manifest.resolve().is_relative_to(folder):
+            raise Exception(f'"{manifest}" points outside its module folder')
+
     migrate_json_to_yaml(module_yaml, json_wins=False)
     if not module_yaml.exists():
         raise Exception("module.yaml not found")
