@@ -27,7 +27,8 @@ dependencies = [
     "numpy",
     "pillow",
     "pydantic",
-    "typing_extensions"
+    "typing_extensions",
+    "ruamel.yaml>=0.17.21",
 ]
 
 [project.urls]

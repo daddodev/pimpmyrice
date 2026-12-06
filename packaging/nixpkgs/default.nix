@@ -26,6 +26,7 @@ python3.pkgs.buildPythonApplication rec {
     rich
     docopt
     pyyaml
+    ruamel-yaml
     jinja2
     requests
     psutil

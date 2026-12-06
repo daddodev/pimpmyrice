@@ -18,6 +18,7 @@ depends=(
     "python-rich"
     "python-jinja"
     "python-pyyaml"
+    "python-ruamel-yaml"
     "python-numpy"
     "python-pillow"
     "python-pydantic"

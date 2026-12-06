@@ -18,6 +18,7 @@ Depends: ${python3:Depends}, ${misc:Depends},
          python3-psutil, python3-requests,
          python3-rich, python3-typing-extensions,
          python3-pydantic, python3-yaml,
+         python3-ruamel.yaml,
          python3-pil, python3-numpy,
          git
 Description: The overkill theme manager
