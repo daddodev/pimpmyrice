@@ -2,8 +2,10 @@ import errno
 import json
 import logging
 import os
+import shutil
 import stat
 from pathlib import Path
+from typing import Callable, Iterator
 
 import pytest
 
@@ -422,3 +424,51 @@ def test_module_json_loses_to_module_yaml(
     assert (tmp_path / "module.yaml").read_text() == "os: [mac]\n"
     assert (tmp_path / "module.json").exists()
     assert "module.json" in caplog.text
+
+
+MakeModule = Callable[[str, str], Path]
+
+
+@pytest.fixture
+def make_module() -> Iterator[MakeModule]:
+    names: list[str] = []
+
+    def make(name: str, text: str) -> Path:
+        module_dir = MODULES_DIR / name
+        module_dir.mkdir()
+        (module_dir / "module.yaml").write_text(text)
+        names.append(name)
+        return module_dir
+
+    yield make
+
+    for name in names:
+        module_dir = MODULES_DIR / name
+        if module_dir.exists():
+            os.chmod(module_dir, 0o755)
+            shutil.rmtree(module_dir)
+    if CONFIG_FILE.exists():
+        config = load_yaml(CONFIG_FILE)
+        config["disabled_modules"] = [
+            n for n in config.get("disabled_modules") or [] if n not in names
+        ]
+        save_yaml(CONFIG_FILE, config)
+
+
+def test_legacy_enabled_values(
+    make_module: MakeModule, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name, value in [("zero", "0"), ("off", "off"), ("no", "'no'"), ("one", "1")]:
+        make_module(f"enabled_{name}", f"enabled: {value}\n")
+    bad = make_module("enabled_bad", "enabled: maybe\n")
+
+    with caplog.at_level(logging.ERROR):
+        modules = ThemeManager().mm.modules
+
+    assert not modules["enabled_zero"].enabled
+    assert not modules["enabled_off"].enabled
+    assert not modules["enabled_no"].enabled
+    assert modules["enabled_one"].enabled
+    assert "enabled_bad" not in modules
+    assert str(bad / "module.yaml") in caplog.text
+    assert (bad / "module.yaml").read_text() == "enabled: maybe\n"

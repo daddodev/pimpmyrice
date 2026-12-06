@@ -16,6 +16,8 @@ import stat
 from pathlib import Path
 from typing import Any, Callable
 
+from pydantic import TypeAdapter, ValidationError
+
 from pimpmyrice.files import dump_yaml, load_yaml, same_data, save_yaml
 
 log = logging.getLogger(__name__)
@@ -253,7 +255,14 @@ def migrate_module_enabled(
         return
 
     module_name = module_yaml.parent.name
-    if data.pop("enabled") is False and module_name not in disabled_modules:
+    try:
+        # pydantic read `enabled` before 0.5.0, so 0, "off" or "no" disabled
+        enabled = TypeAdapter(bool).validate_python(data.pop("enabled"))
+    except ValidationError as e:
+        raise Exception(
+            f'invalid "enabled" in "{module_yaml}": {e.errors()[0]["msg"]}'
+        ) from e
+    if not enabled and module_name not in disabled_modules:
         disabled_modules.append(module_name)
         save_config()
 
