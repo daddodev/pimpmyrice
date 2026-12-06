@@ -88,14 +88,21 @@ def _warn_once(file: Path, message: str) -> None:
         log.warning(message)
 
 
-def _has_backup(file: Path) -> bool:
-    """Whether `<name>.bak` or `<name>.bak.N` exists next to a file."""
+def _backups(file: Path) -> list[Path]:
+    """The `<name>.bak` and `<name>.bak.N` files next to a file."""
     prefix = f"{file.name}.bak"
-    return any(
-        p.name == prefix
-        or (p.name.startswith(f"{prefix}.") and p.name[len(prefix) + 1 :].isdigit())
+    return [
+        p
         for p in file.parent.iterdir()
-    )
+        if p.name == prefix
+        or (p.name.startswith(f"{prefix}.") and p.name[len(prefix) + 1 :].isdigit())
+    ]
+
+
+def _same_link(a: Path, b: Path) -> bool:
+    """Whether two names are hard links to one file, or to one symlink."""
+    a_stat, b_stat = os.lstat(a), os.lstat(b)
+    return (a_stat.st_dev, a_stat.st_ino) == (b_stat.st_dev, b_stat.st_ino)
 
 
 def _backup(file: Path) -> Path | None:
@@ -141,7 +148,13 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     """
     json_file = yaml_file.with_suffix(".json")
     yaml_exists = yaml_file.exists()
-    if yaml_exists and os.path.lexists(json_file) and _has_backup(json_file):
+    backups = _backups(json_file) if yaml_exists and os.path.lexists(json_file) else []
+    if any(_same_link(backup, json_file) for backup in backups):
+        # a migration stopped between linking the backup and unlinking it
+        json_file.unlink(missing_ok=True)
+        log.info(f'finished migrating "{json_file}" to YAML')
+        return
+    if backups:
         _warn_once(
             json_file,
             f'ignoring "{json_file}", which reappeared after its migration '

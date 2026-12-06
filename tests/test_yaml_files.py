@@ -629,3 +629,23 @@ def test_concurrent_migration_keeps_published_yaml(
         "theme.json.bak",
         "theme.yaml",
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="hard links")
+def test_interrupted_backup_link_finishes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "config.yaml").write_text("# mine\ntheme: x\n")
+    (tmp_path / "config.json").write_text('{"theme": "old"}')
+    # stopped after linking the backup, before unlinking the JSON
+    os.link(tmp_path / "config.json", tmp_path / "config.json.bak")
+
+    with caplog.at_level(logging.WARNING):
+        migrate_json_to_yaml(tmp_path / "config.yaml")
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "config.json.bak",
+        "config.yaml",
+    ]
+    assert (tmp_path / "config.yaml").read_text() == "# mine\ntheme: x\n"
+    assert not caplog.records
