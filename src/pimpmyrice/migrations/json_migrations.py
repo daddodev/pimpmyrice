@@ -175,16 +175,27 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     except FileNotFoundError:
         return
     except Exception as e:
-        raise Exception(f'failed to migrate "{json_file}" to YAML: {e}') from e
-
-    # the JSON reader before 0.5.0 took null as an empty file
-    if data is None:
-        data = {}
-    if not isinstance(data, dict):
-        raise Exception(
-            f'failed to migrate "{json_file}" to YAML: '
-            f"expected type dict, found {type(data).__name__}"
+        problem: Exception | None = e
+    else:
+        # the JSON reader before 0.5.0 took null as an empty file
+        if data is None:
+            data = {}
+        problem = (
+            None
+            if isinstance(data, dict)
+            else Exception(f"expected type dict, found {type(data).__name__}")
         )
+
+    if problem is not None:
+        if yaml_exists and not json_wins:
+            # the YAML is read either way, so a broken JSON stops nothing
+            _warn_once(
+                json_file, f'ignoring "{json_file}", "{yaml_file.name}" is used instead'
+            )
+            return
+        raise Exception(
+            f'failed to migrate "{json_file}" to YAML: {problem}'
+        ) from problem
 
     schema_ref = data.pop("$schema", None)
 

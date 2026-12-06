@@ -649,3 +649,18 @@ def test_interrupted_backup_link_finishes(
     ]
     assert (tmp_path / "config.yaml").read_text() == "# mine\ntheme: x\n"
     assert not caplog.records
+
+
+@pytest.mark.parametrize("module_json", ["{broken", "[1, 2]"])
+def test_broken_module_json_is_ignored(
+    tmp_path: Path, module_json: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "module.yaml").write_text("os: [linux]\n")
+    (tmp_path / "module.json").write_text(module_json)
+
+    with caplog.at_level(logging.WARNING):
+        migrate_json_to_yaml(tmp_path / "module.yaml", json_wins=False)
+
+    assert (tmp_path / "module.yaml").read_text() == "os: [linux]\n"
+    assert (tmp_path / "module.json").read_text() == module_json
+    assert str(tmp_path / "module.json") in caplog.text
