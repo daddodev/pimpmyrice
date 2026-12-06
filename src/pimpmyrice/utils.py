@@ -165,8 +165,7 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     if thumb_path.is_file():
         return thumb_path
 
-    if not thumb_path.parent.exists():
-        thumb_path.parent.mkdir()
+    thumb_path.parent.mkdir(parents=True, exist_ok=True)
 
     log.debug(f"generating thumbnail for {image_path}")
 
