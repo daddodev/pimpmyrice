@@ -30,21 +30,23 @@ def kmeans(
     Returns:
         list[tuple[tuple[int, int, int], int]]: (center RGB, count) pairs.
     """
+    # uint8 subtraction wraps around, so compute distances in float
+    points = pixels.astype(np.float64)
     np.random.seed(42)
-    indices = np.random.choice(len(pixels), num_clusters, replace=False)
-    cluster_centers = pixels[indices]
+    indices = np.random.choice(len(points), num_clusters, replace=False)
+    cluster_centers = points[indices]
 
     for iteration in range(max_iter):
-        distances = np.linalg.norm(pixels[:, np.newaxis] - cluster_centers, axis=2)
+        distances = np.linalg.norm(points[:, np.newaxis] - cluster_centers, axis=2)
         labels = np.argmin(distances, axis=1)
 
         new_cluster_centers: Any = []
         cluster_sizes = []
 
         for k in range(num_clusters):
-            cluster_pixels = pixels[labels == k]
+            cluster_pixels = points[labels == k]
             if len(cluster_pixels) == 0:
-                new_center = pixels[np.random.choice(len(pixels))]
+                new_center = points[np.random.choice(len(points))]
             else:
                 new_center = cluster_pixels.mean(axis=0)
             new_cluster_centers.append(new_center)
