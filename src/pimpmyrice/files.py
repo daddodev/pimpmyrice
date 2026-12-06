@@ -43,6 +43,31 @@ WINDOWS_RESERVED_NAMES = {
 }
 
 
+def resolve_link(file: Path) -> Path:
+    """
+    Follow a symlink to the file it points to.
+
+    A dangling link resolves to the path it would create.
+
+    Args:
+        file (Path): Path that may be a symlink.
+
+    Returns:
+        Path: The final target, or `file` itself when it is not a link.
+
+    Raises:
+        Exception: If the link is part of a loop.
+    """
+    if not file.is_symlink():
+        return file
+    try:
+        return Path(os.path.realpath(file, strict=True))
+    except FileNotFoundError:
+        return Path(os.path.realpath(file))
+    except OSError as e:
+        raise Exception(f'cannot follow symlink "{file}": {e}') from None
+
+
 def write_atomic(file: Path, content: str) -> None:
     """
     Write text to a file through a temporary file and a rename.
@@ -58,7 +83,7 @@ def write_atomic(file: Path, content: str) -> None:
     Returns:
         None
     """
-    target = Path(os.path.realpath(file))
+    target = resolve_link(file)
     exists = target.exists()
     tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
     # A new file gets 0o666 minus the umask, as open(file, "w") would. When
@@ -70,11 +95,16 @@ def write_atomic(file: Path, content: str) -> None:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        if exists:
+        # On Windows the mode is only the read-only flag, which would make
+        # the temporary file impossible to clean up if the replace fails.
+        if exists and os.name != "nt":
             shutil.copymode(target, tmp)
         os.replace(tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            log.warning(f'could not remove temporary file "{tmp}"')
         raise
 
 

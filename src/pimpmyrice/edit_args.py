@@ -37,7 +37,11 @@ def child_path(root: Path, name: str, suffix: str = "") -> Path:
         Exception: If the name is not a single path component.
     """
     separators = {"/", os.sep} | ({os.altsep} if os.altsep else set())
-    if name in {"", ".", ".."} or any(sep in name for sep in separators):
+    if (
+        name in {"", ".", ".."}
+        or any(sep in name for sep in separators)
+        or Path(name).anchor  # a Windows drive, as in "D:name"
+    ):
         raise Exception(f'invalid name "{name}"')
 
     return root / f"{name}{suffix}"
@@ -58,12 +62,11 @@ def open_editor(path: Path) -> None:
         raise Exception("EDITOR is not set")
 
     if os.name == "nt":
-        # POSIX splitting would eat the backslashes of C:\Tools\editor.exe
-        command = [part.strip('"') for part in shlex.split(editor, posix=False)]
+        # Windows programs parse their own command line, so pass EDITOR as
+        # written. CreateProcess runs it without a shell.
+        result = subprocess.run(f"{editor} {subprocess.list2cmdline([str(path)])}")
     else:
-        command = shlex.split(editor)
-
-    result = subprocess.run([*command, str(path)])
+        result = subprocess.run([*shlex.split(editor), str(path)])
     if result.returncode != 0:
         raise Exception(f"editor exited with status {result.returncode}")
 

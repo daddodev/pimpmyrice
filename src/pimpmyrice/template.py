@@ -1,6 +1,5 @@
 import os
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,9 +25,14 @@ def quote_for_shell(value: Any) -> str:
     Returns:
         str: The quoted value, for sh on POSIX and cmd.exe on Windows.
     """
+    text = str(value)
     if sys.platform == "win32":
-        return subprocess.list2cmdline([str(value)])
-    return shlex.quote(str(value))
+        # Inside double quotes cmd.exe ignores & | < > ^, but a quote ends the
+        # quoting and %VAR% and !VAR! still expand, so refuse those.
+        if any(c in text for c in '"%!\r\n'):
+            raise Exception(f"cannot quote {text!r} safely for cmd.exe")
+        return f'"{text}"'
+    return shlex.quote(text)
 
 
 def process_template(template: str, values: dict[str, Any]) -> str:

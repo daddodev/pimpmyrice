@@ -466,8 +466,9 @@ def zsh_completion_value(value: str, brackets: bool = False) -> str:
     Quote a candidate for _describe, or for _values with `brackets`.
 
     Both parse their arguments as specs: ":" separates the name from a
-    message or action, and in _values "[" starts a description. Those
-    characters get a backslash before the value is quoted for the shell.
+    message or action. _values also reads "[" as a description, and a
+    leading "*" or "(...)" as repeat and exclusion markers. Those characters
+    get a backslash before the value is quoted for the shell.
 
     Args:
         value (str): Candidate value.
@@ -478,7 +479,8 @@ def zsh_completion_value(value: str, brackets: bool = False) -> str:
     """
     escaped = value.replace("\\", "\\\\").replace(":", "\\:")
     if brackets:
-        escaped = escaped.replace("[", "\\[").replace("]", "\\]")
+        for char in "[]()*":
+            escaped = escaped.replace(char, f"\\{char}")
     return zsh_quote(escaped)
 
 

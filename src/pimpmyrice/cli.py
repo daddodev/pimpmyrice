@@ -39,7 +39,8 @@ def daemon_accepts_connections(address: str = DAEMON_ADDRESS) -> bool:
         address (str): Daemon base URL.
 
     Returns:
-        bool: True if a TCP connection succeeds.
+        bool: False only if the connection is refused or cannot be made. A
+            listener too busy to accept within the timeout counts as there.
     """
     url = urlsplit(address)
     try:
@@ -47,6 +48,8 @@ def daemon_accepts_connections(address: str = DAEMON_ADDRESS) -> bool:
             (url.hostname or "127.0.0.1", url.port or 80), timeout=2
         ):
             return True
+    except TimeoutError:
+        return True
     except OSError:
         return False
 
