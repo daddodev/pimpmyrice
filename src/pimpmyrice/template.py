@@ -1,11 +1,15 @@
 import os
+import types
+from enum import Enum
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, NoReturn
 
 import jinja2
-from jinja2 import nodes
+from jinja2 import meta, nodes
 from jinja2.environment import TemplateExpression
+from jinja2.exceptions import SecurityError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
+from pydantic import BaseModel
 
 from pimpmyrice.config_paths import (
     HOME_DIR,
@@ -14,6 +18,7 @@ from pimpmyrice.config_paths import (
     PIMP_CONFIG_DIR,
 )
 from pimpmyrice.exceptions import ReferenceNotFound
+from pimpmyrice.utils import AttrDict
 
 
 def process_template(template: str, values: dict[str, Any]) -> str:
@@ -62,13 +67,19 @@ def render_template_file(
 
 
 # Theme and style values come from shared files, so they are evaluated in a
-# sandbox. Module template files are the user's own code and stay unsandboxed.
+# sandbox, against a plain-data copy of the theme_dict (see `keyword_data`).
+# Module template files are the user's own code and stay unsandboxed.
+_OPAQUE = (types.ModuleType, type)
+
+
 class _KeywordSandbox(ImmutableSandboxedEnvironment):
     """
-    Immutable sandbox that also keeps expressions away from the filesystem.
+    Immutable sandbox that also keeps expressions away from code and files.
 
-    Wallpaper paths are concrete `Path` objects, whose methods read, write
-    and delete files. Only the attributes a `PurePath` also has are allowed.
+    Attribute and item access fails when the object or the value is a module
+    or a class, which would reach functions outside the sandbox. On a concrete
+    `Path`, whose methods read, write and delete files, only the attributes a
+    `PurePath` also has are allowed.
     """
 
     def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
@@ -83,6 +94,26 @@ class _KeywordSandbox(ImmutableSandboxedEnvironment):
         ):
             return True
         return super().is_safe_attribute(obj, attr, value)
+
+    def getattr(self, obj: Any, attribute: str) -> Any:
+        value = super().getattr(obj, attribute)
+        if isinstance(obj, _OPAQUE) or isinstance(value, _OPAQUE):
+            self.unsafe_undefined(obj, attribute)
+        return value
+
+    def getitem(self, obj: Any, argument: Any) -> Any:
+        value = super().getitem(obj, argument)
+        if isinstance(obj, _OPAQUE) or isinstance(value, _OPAQUE):
+            self.unsafe_undefined(obj, str(argument))
+        return value
+
+    def unsafe_undefined(self, obj: Any, attribute: str) -> NoReturn:
+        # raise at once, so the error names the access instead of a vague
+        # undefined value
+        raise SecurityError(
+            f"access to attribute {attribute!r} of"
+            f" {type(obj).__name__!r} object is unsafe"
+        )
 
 
 _keyword_env = _KeywordSandbox(undefined=jinja2.StrictUndefined)
@@ -112,6 +143,7 @@ def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
 
     `primary.bg.hex` gives ("primary", "bg", "hex") and `term["color0"]` gives
     ("term", "color0"). A subscript that is not a constant ends the path.
+    Names the value binds itself, with {% for %} or {% set %}, are left out.
 
     Args:
         ast (nodes.Template): Parsed style value.
@@ -141,11 +173,68 @@ def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
             walk(child)
 
     walk(ast)
-    return refs
+    # names bound by {% for %} or {% set %} are not theme_dict keys
+    undeclared = meta.find_undeclared_variables(ast)
+    return {ref for ref in refs if ref[0] in undeclared}
+
+
+def keyword_data(value: Any) -> Any:
+    """
+    Copy a theme_dict tree into plain data for sandboxed evaluation.
+
+    Pydantic models become `AttrDict`s of their fields, without computed
+    fields, and concrete paths become `PurePath`s. Dicts, lists and tuples
+    are copied. Other values, `Color` included, stay as they are.
+
+    Args:
+        value (Any): Value or tree to copy.
+
+    Returns:
+        Any: Plain-data copy.
+    """
+    if isinstance(value, BaseModel):
+        return AttrDict(
+            {
+                name: keyword_data(getattr(value, name))
+                for name in type(value).model_fields
+            }
+        )
+    if isinstance(value, Enum):
+        return keyword_data(value.value)
+    if isinstance(value, PurePath):
+        return PurePath(value)
+    if isinstance(value, dict):
+        return AttrDict({k: keyword_data(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return [keyword_data(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(keyword_data(v) for v in value)
+    return value
+
+
+def _is_reference(node: nodes.Node) -> bool:
+    """Tell whether an expression is a name followed by constant lookups."""
+    while isinstance(node, (nodes.Getattr, nodes.Getitem)):
+        if isinstance(node, nodes.Getitem) and not isinstance(node.arg, nodes.Const):
+            return False
+        node = node.node
+    return isinstance(node, nodes.Name)
+
+
+def _contains_undefined(value: Any) -> bool:
+    if isinstance(value, jinja2.Undefined):
+        return True
+    if isinstance(value, dict):
+        return any(_contains_undefined(v) for v in value.values())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_contains_undefined(v) for v in value)
+    return False
 
 
 def process_keyword_template(
-    value: str | nodes.Template, theme_map: dict[str, Any]
+    value: str | nodes.Template,
+    theme_map: dict[str, Any],
+    data_map: dict[str, Any] | None = None,
 ) -> Any:
     """
     Evaluate a style value that contains Jinja2 syntax.
@@ -154,18 +243,28 @@ def process_keyword_template(
     value with its Python type. Comments around it do not count as output.
     Any other value renders to a string.
 
+    Expressions run against `data_map`, the plain-data copy of `theme_map`.
+    A plain reference such as "{{ wallpaper }}" or "{{ term.color0 }}", with
+    no calls, filters or operators, returns the object from `theme_map`.
+
     Args:
         value (str | nodes.Template): Style value, or its parsed tree.
         theme_map (dict[str, Any]): Variables for evaluation.
+        data_map (dict[str, Any] | None): `keyword_data(theme_map)`, to reuse
+            across calls. Computed when None.
 
     Returns:
         Any: Evaluated value.
 
     Raises:
-        ReferenceNotFound: If the expression yields an undefined value.
+        ReferenceNotFound: If the result is or contains an undefined value.
         jinja2.UndefinedError: If the expression uses an undefined value.
         jinja2.TemplateSyntaxError: If the value is not valid Jinja2.
+        jinja2.exceptions.SecurityError: If the expression reaches unsafe
+            attributes.
     """
+    if data_map is None:
+        data_map = keyword_data(theme_map)
     ast = parse_keyword_template(value) if isinstance(value, str) else value
     body = ast.body
     if (
@@ -174,15 +273,21 @@ def process_keyword_template(
         and len(body[0].nodes) == 1
         and not isinstance(body[0].nodes[0], nodes.TemplateData)
     ):
+        expr = body[0].nodes[0]
         # what compile_expression does, from the parsed node
-        assign = nodes.Assign(nodes.Name("result", "store"), body[0].nodes[0], lineno=1)
+        assign = nodes.Assign(nodes.Name("result", "store"), expr, lineno=1)
         template = _keyword_env.from_string(nodes.Template([assign], lineno=1))
-        result = TemplateExpression(template, undefined_to_none=False)(**theme_map)
-        if isinstance(result, jinja2.Undefined):
+        expression = TemplateExpression(template, undefined_to_none=False)
+        result = expression(**data_map)
+        if _contains_undefined(result):
             raise ReferenceNotFound("the expression is undefined")
+        # the copy checked the path, so the same lookups on the real values
+        # are safe and keep their types (a Wallpaper stays a Wallpaper)
+        if _is_reference(expr):
+            result = expression(**theme_map)
         return result
 
-    return _keyword_env.from_string(ast).render(**theme_map)
+    return _keyword_env.from_string(ast).render(**data_map)
 
 
 def parse_string_vars(

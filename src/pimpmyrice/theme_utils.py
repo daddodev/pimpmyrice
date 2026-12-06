@@ -30,6 +30,7 @@ from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
 from pimpmyrice.palette_generators.light import gen_palette as light_generator
 from pimpmyrice.template import (
     KeywordPath,
+    keyword_data,
     keyword_references,
     parse_keyword_template,
     process_keyword_template,
@@ -398,13 +399,16 @@ def resolve_refs(data: DictOrAttrDict) -> list[str]:
             break
 
         context = _pending_as_undefined(data, pending)
+        context_data = keyword_data(context)
         for path in ready:
             _, ast, _ = pending[path]
             try:
-                result = process_keyword_template(ast, context)
+                result = process_keyword_template(ast, context, context_data)
             except (ReferenceNotFound, UndefinedError):
                 failed.add(path)
                 continue
+            except Exception as e:
+                raise Exception(f'error in style key "{_dotted(path)}": {e}') from e
 
             parent = data
             for key in path[:-1]:
