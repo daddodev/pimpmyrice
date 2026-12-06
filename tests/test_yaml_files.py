@@ -748,3 +748,18 @@ def test_backup_raced_by_another_process(
     assert backup == tmp_path / "config.json.bak"
     assert backup.read_text() == "{}"
     assert not (tmp_path / "config.json").exists()
+
+
+def test_invalid_enabled_in_matching_manifests_moves_nothing(
+    make_module: MakeModule, caplog: pytest.LogCaptureFixture
+) -> None:
+    # an interrupted migration: both manifests hold the same data
+    module_dir = make_module("matching_invalid", '{"enabled": "maybe"}\n')
+    (module_dir / "module.json").write_text('{"enabled": "maybe"}\n')
+
+    with caplog.at_level(logging.ERROR):
+        modules = ThemeManager().mm.modules
+
+    assert "matching_invalid" not in modules
+    assert str(module_dir / "module.json") in caplog.text
+    assert sorted(os.listdir(module_dir)) == ["module.json", "module.yaml"]

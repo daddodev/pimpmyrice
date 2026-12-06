@@ -144,7 +144,7 @@ def migrate_json_to_yaml(
         json_wins (bool): Whether the JSON wins over an existing YAML.
             Defaults to True; module.json loses to module.yaml.
         check (Callable[[dict[str, Any]], object] | None): Raises when the
-            JSON's data cannot be migrated, before anything is written.
+            JSON's data cannot be migrated, before any file changes.
 
     Returns:
         None
@@ -211,6 +211,8 @@ def migrate_json_to_yaml(
         except Exception:
             current = None
         if current is not None and same_data(current, data):
+            if check:
+                check(data)
             _backup(json_file)
             log.info(f'finished migrating "{json_file}" to YAML')
             return
