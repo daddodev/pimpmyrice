@@ -19,12 +19,12 @@ The daemon's `/v1/cli_command` route calls `process_args`, so a forwarded comman
 
 ## Local or forwarded
 
-`cli()` runs `edit` itself: `process_edit_args` migrates the file from JSON if needed and opens it in `$EDITOR`, split with `shlex` and run without a shell, without building a `ThemeManager`, whether or not a daemon runs. A name must be a single path component (`child_path`).
+`cli()` runs `edit` itself, whether or not a daemon runs, without building a `ThemeManager`. `process_edit_args` migrates the file from JSON if needed and opens it with `open_editor`, without a shell. On Linux and macOS it splits `$EDITOR` with `shlex`; on Windows it passes `$EDITOR` as written, followed by the quoted path. `pimp module edit` migrates the module's manifest, then opens the module directory, not `module.yaml`. A name must be a single path component (`child_path`).
 
 For every other command, `cli()` asks `is_locked(server.pid)` whether a process holds the daemon's lock (`config.md`, locks).
 
 - With a daemon, `send_to_server` makes `IMAGE` (except URLs), `OUT_DIR` and `--out` absolute and posts the args dict to `http://127.0.0.1:5000/v1/cli_command`. It decodes the stream of JSON log records incrementally and replays them. If the daemon holds its lock but refuses the connection, `pimp` reports an error and does not run the command locally. The daemon runs the command with the core code it imported at startup, in its own working directory, so any other relative path resolves there.
-- Without one, `cli()` builds a `ThemeManager`, which writes schemas and completions on every start (`config.md`), and calls `process_args`.
+- Without one, `cli()` builds a `ThemeManager`, which tries to write the schemas and completions on every start (`config.md`), and calls `process_args`.
 
 `pimp` exits with status 1 when any record at ERROR or above was logged, replayed ones included, or the command raised.
 
@@ -34,4 +34,4 @@ For every other command, `cli()` asks `is_locked(server.pid)` whether a process 
 
 ## Completions
 
-`generate_shell_suggestions` writes a zsh completion file to `<home>/.cache/oh-my-zsh/completions/_pimp` on every `ThemeManager` start. It parses `doc.py` with docopt internals and adds the current theme, module and tag names as candidates, escaped so a name cannot run code when completed.
+`generate_shell_suggestions` writes a zsh completion file to `<home>/.cache/oh-my-zsh/completions/_pimp` on every `ThemeManager` start. A failed write logs at DEBUG only. It parses `doc.py` with docopt internals and adds the current theme, module and tag names as candidates, escaped so a name cannot run code when completed.

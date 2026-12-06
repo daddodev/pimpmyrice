@@ -38,16 +38,17 @@ Every local command except `edit` builds a `ThemeManager`, and its constructor w
 
 - missing directories, `base_style.yaml` (copied from `assets/default_base_style.yaml`) and `config.yaml`
 - each file that needs a migration, JSON to YAML included
-- `.json_schemas/theme.json`, `.json_schemas/module.json` and the zsh completion file `<home>/.cache/oh-my-zsh/completions/_pimp`. Each of the three runs in its own `try`: a failure logs an error and the others still run.
+
+It then tries to write `.json_schemas/theme.json`, `.json_schemas/module.json` and the zsh completion file `<home>/.cache/oh-my-zsh/completions/_pimp`, each in its own `try`. An exception logs an error and the others still run. `generate_shell_suggestions` catches its own write failure and logs it at DEBUG, so a missing completion file can go unreported. None of the three is guaranteed to exist after start.
 
 ## Reading and writing files
 
 Read and write config files with `files.py`.
 
 - `load_yaml` reads with PyYAML's safe loader (the C one when available), as YAML 1.1. It rejects a file whose top level is not a mapping and reads an empty file as `{}`.
-- `save_yaml` keeps the comments of the file it replaces: it loads the file with ruamel.yaml round-trip, updates the changed keys and checks that PyYAML reads the result back as the data. When ruamel and PyYAML read the old file differently, or the update does not read back, it writes a fresh dump without comments and logs a warning. It prepends a `yaml-language-server` schema comment to `theme.yaml` and `module.yaml` when `.json_schemas/<stem>.json` exists.
-- `write_atomic` writes through a temporary file and a rename, so an interrupted save leaves the old file. A symlink keeps pointing at its target, which gets the new content, so dotfiles links survive. The new file keeps the old one's mode.
-- `load_json` strips `$schema`. Core keeps JSON only for the schemas, the font cache and the files it migrates; the daemon reads `gui_config.json` with `load_json`.
+- `save_yaml` keeps the comments of the file it replaces: it loads the file with ruamel.yaml round-trip, updates the changed keys and checks that PyYAML reads the result back as the data. When ruamel and PyYAML read the old file differently, or the updated text fails that read-back check, it logs a warning and writes a fresh dump, which drops every comment. A fresh dump that fails the check raises. It prepends a `yaml-language-server` schema comment to `theme.yaml` and `module.yaml` when `.json_schemas/<stem>.json` exists.
+- `write_atomic` writes through a temporary file and a rename, so an interrupted save leaves the old file. A symlink keeps pointing at its target, which gets the new content, so dotfiles links survive. On POSIX the new file keeps the old one's mode; on Windows the mode is not copied.
+- `load_json` strips `$schema`. Core keeps JSON only for the schemas, the font cache and the files it migrates. The daemon's `main` still reads `gui_config.json` with `load_json`; its branch `core-audit-followups` reads `gui_config.yaml` and migrates `gui_config.json`.
 
 ## config.yaml
 
@@ -68,7 +69,10 @@ File formats move one way, where the file is read. The models describe only the 
 Before 0.5.0 every config file was JSON. Each loader calls `migrate_json_to_yaml(<yaml path>)` before it reads, and `migrate_json_files(dir)` does the same for each `*.json` in `styles/` and `palettes/`. `edit` calls it too, so the editor opens the YAML.
 
 - It writes the YAML to a private temporary file, checks that it loads back as the JSON's data, gives it the JSON's mode plus owner write, renames it into place, then renames the JSON to `<name>.json.bak` (`.bak.1`, `.bak.2` when taken). `$schema` becomes the schema comment. Until the rename, a failure leaves every file as it was and raises.
-- When both files exist: a YAML that already holds the JSON's data finishes an interrupted migration; a JSON with a `.json.bak` next to it reappeared after its migration, for example from a dotfiles manager, and is ignored with one warning per process; otherwise the JSON wins, except that `module.yaml` wins over `module.json`. A losing YAML moves to `<name>.yaml.bak`.
+- When both files exist, the checks run in this order:
+  1. A JSON with a backup next to it, `<name>.json.bak` or any `<name>.json.bak.N`, was already migrated. If the backup is a hard link to the JSON, an earlier migration stopped mid-rename and the JSON name is removed. Otherwise the JSON reappeared, for example from a dotfiles manager, and is ignored with one warning per process.
+  2. A YAML that holds the JSON's data finishes an interrupted migration: the JSON moves to a backup.
+  3. Otherwise the JSON wins and a losing YAML moves to `<name>.yaml.bak`. For modules `module.yaml` wins: a `module.json` with other data, or one that does not parse, is warned about and left in place.
 
 ### Dict migrations
 
@@ -79,12 +83,12 @@ Each `migrate_*_dict` returns the converted dict, or `None` when the data is alr
 | `migrate_theme_dict` | `parsers.parse_theme` | `$var` and `$a.b` references to `{{var}}` and `{{a.b}}`, leaving existing Jinja alone |
 | `migrate_style_dict` | `ThemeManager.get_styles` | the same references, in global styles |
 | `migrate_module_dict` | `parsers.parse_module` | `init`, `pre_run` and `run` to `on_events.module_install`, `before_theme_apply` and `theme_apply`; `commands` to `scripts`, wrapping a single action in a list; a `python` action's `function` to `py_file_path` and `function_name`; `wait_for` actions to `after` (`modules.md`) |
-| `migrate_module_enabled` | `parsers.parse_module` | `enabled: false` to an entry in `disabled_modules`. It saves the config before it removes the key from `module.yaml`. A read-only `module.yaml` keeps the key, logs a warning and loads. |
+| `migrate_module_enabled` | `parsers.parse_module` | the legacy `enabled` key, read as pydantic reads a bool. A false value adds the module to `disabled_modules` and saves the config before the key leaves `module.yaml`; a true value is only removed. A read-only `module.yaml` keeps the key, logs a warning and loads. |
 
 To change a format, add the conversion here and call it from the loader. The check runs on every load of every file, so detect the old shape exactly. `config.yaml`, `base_style.yaml` and palettes have no dict migration yet.
 
 ## Locks
 
-`Lock(path)` takes an exclusive OS advisory lock on the file (`flock`, `msvcrt` on Windows), writes the current PID into it and holds it for a `with` block. It retries for 0.2 s, then raises with the holder's PID. The OS releases the lock when the holder dies, however it dies. `Lock` never follows a symlink and never deletes the file. A forked child closes its copy, so it does not keep the lock alive.
+`Lock(path)` takes an exclusive OS advisory lock on the file (`flock`, `msvcrt` on Windows), writes the current PID into it and holds it for a `with` block. It retries for 0.2 s, then raises with the holder's PID. The OS releases the lock when the holder dies, however it dies. `Lock` opens the file with `O_NOFOLLOW`, so it refuses a symlink where that flag exists; on Windows there is no such flag and the check does nothing. It never deletes the file. A forked child closes its copy, so it does not keep the lock alive.
 
 `is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`. `server.pid` belongs to the daemon. The daemon imports both, so their signatures are a contract.

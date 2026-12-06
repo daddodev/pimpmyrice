@@ -34,14 +34,14 @@ scripts:
 
 1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
 2. migrates `module.json`, old keys and `wait_for` (`config.md`), and writes the file back
-3. moves an `enabled` key to `disabled_modules` in `config.yaml`
+3. removes a legacy `enabled` key; a false value first adds the module to `disabled_modules` in `config.yaml`
 4. adds `module_name` to every action dict, so actions can find their module's files. Dumps and schemas exclude it.
 5. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
 6. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
 
 `load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time.
 
-`rewrite_modules` and `create_module` write `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level, then `clean_module_dump`, which drops `name`, `enabled`, an `os` list naming every OS, empty events, empty `scripts` and other empty lists and dicts. Check both with every field you add to `Module`.
+`rewrite_modules` and `create_module` write `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. `clean_module_dump` then works on the top level and on `on_events`: it drops `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts. It keeps an explicit `os: []`, which would otherwise mean every OS on reload, and it leaves an empty action list inside `scripts`. Check both with every field you add to `Module`.
 
 ## Stages and `after`
 
@@ -73,7 +73,7 @@ scripts:
 - Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning an `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
 - Stages 2 and 3 give each module a copy with `modules_styles.<module name>` layered over it, when the base style has that dict.
 - A module's actions run in order. An exception marks the module `FAILED`, and a failed `if_running` check raises `IfCheckFailed`, which marks it `SKIPPED`. Either one stops that module's remaining actions and later stages, and the other modules carry on.
-- On cancellation it kills running shell commands with their process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before it releases the lock.
+- On cancellation it kills each awaited shell command with its process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before it releases the lock. A `detached: true` command is not tracked and keeps running.
 - Logs one summary line and returns `dict[str, ModuleState]`.
 
 `module_context_wrapper` sets the `current_module` context variable around each module, which prefixes its log lines with `[name]`.
@@ -99,9 +99,9 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, `module_n
 
 - `module install` and `module clone` take git sources only. `_resolve_source` reads an `http://`, `https://` or `git@host:path` source as a URL and a single path component as `https://github.com/pimpmyrice-modules/<name>`. Anything that looks like a local path raises, with a hint to copy the folder into `modules/` and run `pimp module init NAME`.
 - `clone_from_git` runs `git clone -- URL <runtime>/<uuid>` without a shell and with `GIT_TERMINAL_PROMPT=0`, then moves the checkout to `modules/<name>`. It refuses a destination that exists and removes the checkout on failure. Logs redact credentials in URLs.
-- A source outside `github.com/pimpmyrice-modules` can run any command, so `clone_module` adds it to `disabled_modules` before the directory appears, skips `execute_init` and the apply, and logs a warning to review it, then run `module init` and `module enable`.
+- A source outside `github.com/pimpmyrice-modules` can run any command. When it is cloned into `modules/`, `clone_module` adds it to `disabled_modules` before the directory appears, `install_module` skips `execute_init` and the apply, and a warning tells the user to review it, then run `module init` and `module enable`.
 - `ModuleManager.install_module` clones, then runs `execute_init` for an official module. `ThemeManager.install_module`, which the CLI calls, then applies the current theme to that module alone when it is enabled, compatible and has apply actions.
-- `clone_module(source, out_dir)` with an `out_dir` other than `modules/` only clones; the module is not loaded.
+- `clone_module(source, out_dir)`, which `module clone --out` calls, only clones when `out_dir` is not `modules/`: no `disabled_modules` entry, no load, no warning, whatever the source.
 - `execute_init` runs `module_install`, then prepares each `file` action in `theme_apply`. It copies an existing target to `<target>.bkp`, keeping a `.bkp` that already exists, and symlinks `<target>.j2`, next to the target, to the module's template.
 - `create_module` checks the name and that the directory is free, saves the module as disabled, scaffolds one action of each lifecycle type and an `apply.py`, then runs `execute_init`.
 - `delete_module` removes the module directory and its `disabled_modules` entry. The links and `.bkp` files from init stay.
@@ -115,4 +115,4 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, `module_n
 
 With `out_dir` set, as `pimp theme export` does, every stage runs only `file` actions and logs a warning for each other action. Stage 1 `python` actions do not run, so they cannot change the theme_dict. A target under the home directory keeps its path relative to it under `out_dir`; any other goes under `out_dir/_root/`, with the drive letter on Windows. A target that resolves outside `out_dir` raises, and so does a second write to the same output file.
 
-`export_theme` writes into `<out_dir>/<theme>_<mode>/`, which must not exist, then copies the wallpaper and writes a README there.
+`export_theme` writes into `<out_dir>/<theme>_<mode>/`, which must not exist and must be a single path component, so a mode name with a separator raises. After the modules run it copies the wallpaper and writes `README.md` there; either one raises if a file action already wrote that file.

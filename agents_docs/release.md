@@ -15,7 +15,7 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`).
 - Builds a `.deb`, an `.rpm`, PyInstaller executables for Linux, Windows and macOS (`packaging/pyinstaller.spec`), an Inno Setup installer and a `.dmg`, and attaches them all to a GitHub release.
 
-The PyPI, AUR and COPR jobs each fail when the version is not newer than every version the target already has. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
+The PyPI, AUR and COPR jobs each fail when the version is not newer than what they read from the target. The PyPI job reads every published release. The AUR job reads the one package version. The COPR job reads only `.builds.latest.source_package.version`, so it can miss a newer version elsewhere in the build history. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
 
 `github_release` waits for the `.rpm` build, and the RPM and SRPM uploads fail when no package was built.
 

@@ -45,7 +45,7 @@ When you change a contract:
 
 ## Checks
 
-`nix develop`, from the repository root, runs `uv sync --dev` and activates `.venv`. Outside it, run `uv sync --dev` once. CI (`.github/workflows/push.yaml`) runs:
+`nix develop`, from the repository root, runs `uv sync --dev` and activates `.venv`. Its shell hook exits unless `.git` is a directory, so in a linked git worktree, where `.git` is a file, run `uv sync --dev` once and prefix commands with `uv run`. These are the local equivalents of the CI jobs in `.github/workflows/push.yaml`, which add `--diff` to the ruff format and isort checks and `--junitxml` to pytest:
 
 ```sh
 uv run ruff check src/pimpmyrice tests
@@ -57,7 +57,7 @@ uv run pytest
 
 - mypy runs in strict mode.
 - Run pytest from the repository root. `tests/conftest.py` sets `PIMP_TESTING` and points every config, cache and runtime path into `tests/files` before any `pimpmyrice` import, and stops the session if a path lands outside it. Leave that setup in `conftest.py`; a test file that imports `pimpmyrice` relies on it.
-- `test_install_module` in `tests/test_theme.py` clones `alacritty` from GitHub, so pytest needs network. That file also deletes `tests/files` at the end of the session; after running other test files alone, delete it yourself.
+- `test_install_module` in `tests/test_theme.py` clones `alacritty` from GitHub, so pytest needs network. `conftest.py` deletes `tests/files` when a session starts, without following symlinks, and `test_theme.py` deletes it when the session ends; after running other test files alone, delete it yourself.
 
 ## Running pimp by hand
 
@@ -68,6 +68,6 @@ PIMP_TESTING=1 uv run pimp info
 rm -rf tests/files    # when done
 ```
 
-- `PIMP_TESTING` puts the home directory at `./tests/files` and every config, cache and runtime directory under it, on every OS. It ignores `XDG_*`, `APPDATA` and `LOCALAPPDATA`. A leading `~` in module paths expands to the test home.
-- The runtime directory moves too, so `pimp` does not see the user's daemon and runs the command itself.
-- The test home isolates files, not processes. Module `shell` and `python` actions still reach the real desktop: compositor reloads, wallpaper setters, `pkill`. Read a module's actions before installing it there, and limit an apply with `--modules=NAME`.
+- `PIMP_TESTING` puts the home directory at `./tests/files` and pimp's own config, cache and runtime directories under it, on every OS. It ignores `XDG_*`, `APPDATA` and `LOCALAPPDATA`. The runtime directory moves too, so `pimp` does not see the user's daemon and runs the command itself.
+- In module paths, only a leading bare `~` or `~/` expands to the test home. `~user`, absolute targets in `file` actions, shell commands and `python` actions still read and write real paths and reach the real desktop: compositor reloads, wallpaper setters, `pkill`.
+- Never apply a real module in the test home. Test module behaviour with a module written for the test, whose actions stay inside `tests/files`. `test_install_module` is the one exception: it clones `alacritty` and runs only its init, which links a template under `{{config_dir}}`.
