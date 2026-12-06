@@ -482,7 +482,9 @@ class ModuleManager:
             or Path(source).is_absolute()
             or Path(source).drive
         ):
-            raise Exception(f'"{source}" is a local path: {_LOCAL_HINT}')
+            raise Exception(
+                f'"{mutils.redact_url(source)}" is a local path: {_LOCAL_HINT}'
+            )
         return f"{REPOS_BASE_ADDR}/{source}", True
 
     async def clone_module(self, source: str, out_dir: str | Path = MODULES_DIR) -> str:
@@ -535,7 +537,8 @@ class ModuleManager:
             self.load_module(MODULES_DIR / name)
             if not official:
                 log.warning(
-                    f'module "{name}" comes from {source} and can run commands on '
+                    f'module "{name}" comes from {mutils.redact_url(source)} and can '
+                    "run commands on "
                     f"this machine; it is disabled; review {MODULES_DIR / name}, "
                     f'then run "pimp module init {name}" and '
                     f'"pimp module enable {name}"'

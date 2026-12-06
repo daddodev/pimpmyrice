@@ -1,4 +1,5 @@
 import errno
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -224,3 +225,42 @@ async def test_raced_outside_clone_rolls_back(monkeypatch: pytest.MonkeyPatch) -
         assert os.listdir(MODULES_DIR / "raced_outside") == ["user_file"]
     finally:
         shutil.rmtree(MODULES_DIR / "raced_outside", ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell script git")
+@pytest.mark.asyncio
+async def test_credentials_never_shown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        '#!/bin/sh\necho "fatal: cannot read $3" >&2\necho "from $3"\nexit 128\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    manager = ThemeManager()
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(Exception) as failed:
+        await manager.mm.clone_module("https://me:hunter2@example.invalid/x/creds")
+    assert "hunter2" not in str(failed.value)
+    assert "***@example.invalid" in str(failed.value)
+
+    with pytest.raises(Exception) as no_path:
+        await manager.mm.clone_module("https://me:hunter2@example.invalid")
+    assert "hunter2" not in str(no_path.value)
+
+    # a successful outside clone names its source in the warning
+    (bin_dir / "git").write_text(
+        '#!/bin/sh\nmkdir -p "$4" && echo "{}" > "$4/module.yaml"\n'
+    )
+    try:
+        with caplog.at_level(logging.DEBUG):
+            await manager.mm.clone_module("https://me:hunter2@example.invalid/x/creds")
+        assert "https://***@example.invalid/x/creds" in caplog.text
+    finally:
+        if "creds" in manager.mm.modules:
+            await manager.mm.delete_module("creds")
+    assert "hunter2" not in caplog.text

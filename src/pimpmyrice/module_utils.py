@@ -965,6 +965,22 @@ _OFFICIAL_URL = re.compile(
 )
 
 
+_URL_USERINFO = re.compile(r"(?<=://)[^/?#\s]*@")
+
+
+def redact_url(text: str) -> str:
+    """
+    Hide the credentials of every URL in a text, as in https://***@host.
+
+    Args:
+        text (str): A URL, or a message that may contain URLs.
+
+    Returns:
+        str: The text without `user:password@` parts.
+    """
+    return _URL_USERINFO.sub("***@", text)
+
+
 def is_official_url(url: str) -> bool:
     """
     Whether a git URL points into the pimpmyrice-modules GitHub organization.
@@ -991,6 +1007,8 @@ def module_name_from_url(url: str) -> str:
     Raises:
         Exception: If the name is not a valid module name.
     """
+    # without a path, the credentials would end up in the name and its error
+    url = redact_url(url)
     name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
     validate_module_name(name)
     return name
@@ -1067,15 +1085,17 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
             await _kill_process_tree(proc)
             raise
 
+        shown_url = redact_url(url)
         if out:
-            log.debug(f'git clone "{url}" stdout:\n{out.decode()}')
+            log.debug(f'git clone "{shown_url}" stdout:\n{redact_url(out.decode())}')
         if err:
-            log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
+            log.debug(f'git clone "{shown_url}" stderr:\n{redact_url(err.decode())}')
 
         if proc.returncode != 0:
             raise GitCloneError(
-                f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
-                f'repository "{url}" not found'
+                f"git clone failed with code {proc.returncode}:\r\n"
+                f"{redact_url(err.decode())}\r\n"
+                f'repository "{shown_url}" not found'
             )
 
         _publish_checkout(tmp_dir, dest_dir, name)
