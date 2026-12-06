@@ -87,27 +87,14 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - name: Fetch information from PyPI
-        run: |
-          response=$(curl -s https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json || echo "{}")
-          latest_previous_version=$(echo $response | jq --raw-output "select(.releases != null) | .releases | keys_unsorted | last")
-          if [ -z "$latest_previous_version" ]; then
-            echo "Package not found on PyPI."
-            latest_previous_version="0.0.0"
-          fi
-          echo "Latest version on PyPI: $latest_previous_version"
-          echo "latest_previous_version=$latest_previous_version" >> $GITHUB_ENV
+      - uses: actions/checkout@v4
 
       - name: Compare versions and exit if not newer
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_previous_version
-          if [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on PyPI."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on PyPI."
-          fi
+          response=$(curl -s https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json || echo "{}")
+          published=$(echo "$response" | jq -r '.releases // {} | keys[]')
+          echo "Published on PyPI: $(echo $published)"
+          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $published
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -127,23 +114,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch latest version from AUR
-        run: |
-          latest_aur_version=$(curl -s https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }} | jq -r '.results[0].Version')
-
-          echo "Latest version on AUR: $latest_aur_version"
-          echo "latest_aur_version=$latest_aur_version" >> $GITHUB_ENV
-
       - name: Compare versions and exit if not newer
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_aur_version
-          if [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on AUR."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on AUR."
-          fi
+          latest_aur_version=$(curl -s "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}" | jq -r '.results[0].Version // empty')
+          echo "Latest version on AUR: ${latest_aur_version:-none}"
+          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_aur_version
 
       - name: Generate PKGBUILD
         run: |
@@ -317,16 +292,7 @@ jobs:
 
       - name: Compare versions and exit if not newer
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_copr_version
-          if [ -z "$LATEST_VERSION" ]; then
-            echo "No previous version found on COPR, proceeding."
-          elif [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on COPR."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on COPR."
-          fi
+          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_copr_version
 
       - name: Publish to COPR
         env:
@@ -488,6 +454,7 @@ jobs:
         details,
         python_build,
         deb_build,
+        rpm_build,
         build_linux_binary,
         build_windows_binary,
         build_windows_installer,
