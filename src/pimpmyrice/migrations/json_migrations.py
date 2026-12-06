@@ -74,6 +74,9 @@ def migrate_json_to_yaml(yaml_file: Path, json_wins: bool = True) -> None:
     except Exception as e:
         raise Exception(f'failed to migrate "{json_file}" to YAML: {e}') from e
 
+    # the JSON reader before 0.5.0 took null as an empty file
+    if data is None:
+        data = {}
     if not isinstance(data, dict):
         raise Exception(
             f'failed to migrate "{json_file}" to YAML: '

@@ -240,3 +240,12 @@ async def test_migrate_config_and_module_enabled() -> None:
         assert load_yaml(CONFIG_FILE)["disabled_modules"] == []
     finally:
         CONFIG_FILE.with_suffix(".json.bak").unlink(missing_ok=True)
+
+
+def test_migrate_null_json(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text("null")
+
+    migrate_json_to_yaml(tmp_path / "config.yaml")
+
+    assert load_yaml(tmp_path / "config.yaml") == {}
+    assert (tmp_path / "config.json.bak").read_text() == "null"
