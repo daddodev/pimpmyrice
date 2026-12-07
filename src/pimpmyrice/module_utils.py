@@ -180,9 +180,11 @@ class ActionContext:
         Call a `python` action's function with `args` and `kwargs`.
 
         During an apply the theme_dict holds the path variables while the
-        function runs. Afterwards they leave it, and an `AttrDict` the
-        function returned, since stage 1 hands that to later modules. Theme
-        keys they shadowed come back.
+        function runs. Afterwards they leave it and the theme keys they
+        shadowed come back, even if the function deleted them. An `AttrDict`
+        the function built and returned, which stage 1 hands to later
+        modules, loses the path variables it holds; keys it lacks stay out,
+        so an empty result stays empty.
 
         Args:
             fn (Callable[..., Any]): Sync or async function.
@@ -200,9 +202,16 @@ class ActionContext:
         try:
             res = await call_function(fn, *self.args, **self.kwargs)
         finally:
-            _drop_path_variables(theme_dict, paths, shadowed)
-        if isinstance(res, AttrDict):
-            _drop_path_variables(res, paths, shadowed)
+            for k in paths:
+                theme_dict.pop(k, None)
+            theme_dict.update(shadowed)
+        if isinstance(res, AttrDict) and res is not theme_dict:
+            for k in paths:
+                if k in res:
+                    if k in shadowed:
+                        res[k] = shadowed[k]
+                    else:
+                        del res[k]
         return res
 
     def output_path(self, target: Path) -> Path:
@@ -223,15 +232,6 @@ class ActionContext:
         if path.exists():
             raise Exception(f'another file action already exported "{path}"')
         return path
-
-
-def _drop_path_variables(
-    theme_dict: AttrDict, paths: dict[str, Path], shadowed: dict[str, Any]
-) -> None:
-    """Remove the path variables from a theme_dict and restore what they shadowed."""
-    for k in paths:
-        theme_dict.pop(k, None)
-    theme_dict.update(shadowed)
 
 
 def add_action_type_to_schema(

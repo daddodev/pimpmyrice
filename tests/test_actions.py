@@ -135,6 +135,32 @@ async def test_path_variables_leave_the_theme_dict_when_a_python_action_fails() 
 
 
 @pytest.mark.asyncio
+async def test_a_theme_key_comes_back_when_a_python_action_deletes_it() -> None:
+    theme_dict = AttrDict(HOME_DIR="from the theme")
+
+    def fn(arg: AttrDict) -> AttrDict:
+        del arg["HOME_DIR"]
+        return AttrDict(out="replacement")
+
+    res = await ActionContext.apply("act_unit", theme_dict).call(fn)
+
+    assert theme_dict == {"HOME_DIR": "from the theme"}
+    # a dict the function built keeps only the keys it holds
+    assert res == {"out": "replacement"}
+
+
+@pytest.mark.asyncio
+async def test_an_empty_python_action_result_stays_empty() -> None:
+    theme_dict = AttrDict(HOME_DIR="from the theme")
+
+    res = await ActionContext.apply("act_unit", theme_dict).call(lambda _: AttrDict())
+
+    # stage 1 ignores an empty result; a restored HOME_DIR would replace the theme
+    assert res == {}
+    assert theme_dict == {"HOME_DIR": "from the theme"}
+
+
+@pytest.mark.asyncio
 async def test_template_name_renders_inside_templates(
     mm: ModuleManager, tmp_path: Path
 ) -> None:
@@ -212,6 +238,20 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
             "{%- if files_dir -%}\n  x {%+ endif %}",
             "{%- if FILES_DIR -%}\n  x {%+ endif %}",
         ),
+        (
+            "a\r\n{{ files_dir }}\r{{ home_dir }}",
+            "a\r\n{{ FILES_DIR }}\r{{ HOME_DIR }}",
+        ),
+        ("{{ f(config_dir=config_dir) }}", "{{ f(config_dir=CONFIG_DIR) }}"),
+        ("{% set y = config_dir %}{{ y }}", "{% set y = CONFIG_DIR %}{{ y }}"),
+        (
+            "{% for x in [config_dir] %}{{ x }}{% endfor %}",
+            "{% for x in [CONFIG_DIR] %}{{ x }}{% endfor %}",
+        ),
+        (
+            "{% with y = config_dir %}{% endwith %}",
+            "{% with y = CONFIG_DIR %}{% endwith %}",
+        ),
         # attributes, longer names, strings, comments, raw blocks and plain text
         ("{{ theme . config_dir }}", None),
         ("{{ my_config_dir }}", None),
@@ -219,6 +259,39 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
         ("{# {{ config_dir }} #}{% raw %}{{ config_dir }}{% endraw %}", None),
         ("config_dir", None),
         ("scripts/{{ config_dir", None),
+        (
+            "{%- macro m() %}/r{% endmacro %}{{ config_dir }}{{ m() }}",
+            "{%- macro m() %}/r{% endmacro %}{{ CONFIG_DIR }}{{ m() }}",
+        ),
+        (
+            "{% call emit(config_dir) %}{{ home_dir }}{% endcall %}",
+            "{% call emit(CONFIG_DIR) %}{{ HOME_DIR }}{% endcall %}",
+        ),
+        (
+            "{% macro m(a, b=config_dir) %}{{ b }}{% endmacro %}",
+            "{% macro m(a, b=CONFIG_DIR) %}{{ b }}{% endmacro %}",
+        ),
+        (
+            "{% macro m(p=['a', config_dir]) %}{{ p|join }}{% endmacro %}",
+            "{% macro m(p=['a', CONFIG_DIR]) %}{{ p|join }}{% endmacro %}",
+        ),
+        # names the text binds itself
+        ("{% set config_dir = 1 %}{{ config_dir }}", None),
+        ("{% set a, config_dir = 1, 2 %}", None),
+        ("{% for k, config_dir in d %}{% endfor %}", None),
+        ("{% with config_dir = 1 %}{{ config_dir }}{% endwith %}", None),
+        (
+            "{% macro config_dir() %}/l{% endmacro %}{{ CONFIG_DIR }}{{ config_dir() }}",
+            None,
+        ),
+        ("{% import 'x' as config_dir %}", None),
+        ("{% from 'x' import config_dir %}", None),
+        (
+            "{% macro m(config_dir='x') %}{{ config_dir }}{% endmacro %}{{ m() }}",
+            None,
+        ),
+        ("{% macro m(a, config_dir) %}{% endmacro %}{{ config_dir }}", None),
+        ("{% call(files_dir) emit() %}{{ files_dir }}{% endcall %}", None),
         ("{{ CONFIG_DIR }}", None),
     ],
 )
