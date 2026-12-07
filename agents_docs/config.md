@@ -86,7 +86,7 @@ Each `migrate_*_dict` returns the converted dict, or `None` when the data is alr
 
 | Function | Called from | Converts |
 | --- | --- | --- |
-| `migrate_theme_dict` | `parsers.parse_theme` | `$var` and `$a.b` references to `{{var}}` and `{{a.b}}`, leaving existing Jinja alone |
+| `migrate_theme_dict` | `theme_store.read_theme` | `$var` and `$a.b` references to `{{var}}` and `{{a.b}}`, leaving existing Jinja alone |
 | `migrate_style_dict` | `ThemeManager.get_styles` | the same references, in global styles |
 | `migrate_module_dict` | `module_manifest.load_manifest` | `init`, `pre_run` and `run` to `on_events.module_install`, `before_theme_apply` and `theme_apply`; `commands` to `scripts`, wrapping a single action in a list; a `python` action's `function` to `py_file_path` and `function_name`; `wait_for` actions to `after` (`modules.md`); lowercase path variables such as `config_dir` to uppercase where Jinja's lexer reads them as names, so attributes, strings, comments and raw blocks stay |
 | `migrate_module_enabled` | `module_manifest.load_manifest` | the legacy `enabled` key, read as pydantic reads a bool. A false value adds the module to `disabled_modules` and saves the config before the key leaves `module.yaml`; a true value is only removed. A read-only `module.yaml` keeps the key, logs a warning and loads. |

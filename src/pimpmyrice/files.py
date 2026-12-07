@@ -399,31 +399,6 @@ def save_json(file: Path, data: dict[str, Any]) -> None:
     write_atomic(file, json.dumps(data, indent=4))
 
 
-def import_image(image_path: Path, theme_dir: Path) -> Path:
-    """
-    Copy an image into a theme directory.
-
-    Args:
-        image_path (Path): Source image path.
-        theme_dir (Path): Destination theme directory.
-
-    Returns:
-        Path: Destination file path.
-    """
-    if (
-        not image_path.exists() or not image_path.is_file()
-    ):  # to do: process files/folders
-        raise FileNotFoundError(f'file not found at "{image_path}"')
-
-    dest = theme_dir / image_path.name
-    if (dest).exists():
-        raise Exception(f'file already exists at "{dest}"')
-
-    shutil.copy(image_path, theme_dir)
-    log.debug(f'image "{image_path}" copied to {dest}')
-    return dest
-
-
 def create_config_dirs() -> None:
     """
     Ensure config directories exist.

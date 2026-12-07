@@ -5,8 +5,8 @@ from typing import Any
 import jinja2
 
 from pimpmyrice.colors import Color
-from pimpmyrice.parsers import parse_theme
 from pimpmyrice.template import keyword_references, parse_keyword_template
+from pimpmyrice.theme_store import read_theme
 from pimpmyrice.theme_utils import dump_style, resolve_refs
 
 
@@ -25,7 +25,7 @@ def test_from_global_that_looks_like_a_color_stays_a_string(tmp_path: Path) -> N
     }
     (theme_dir / "theme.yaml").write_text(json.dumps(theme))
 
-    parsed = parse_theme(theme_dir)
+    parsed = read_theme(theme_dir)
 
     assert parsed.style["from_global"] == "#abc"
     assert parsed.modes["dark"].style["from_global"] == "rgb(1, 2, 3)"

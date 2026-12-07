@@ -8,7 +8,7 @@ from typing import Any, BinaryIO, Callable
 
 import rich.pretty
 
-from pimpmyrice import assets, parsers, schemas
+from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
 from pimpmyrice.colors import GlobalPalette, get_palettes
 from pimpmyrice.completions import generate_shell_suggestions
@@ -16,8 +16,6 @@ from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     STYLES_DIR,
-    THEMES_DIR,
-    THUMBNAILS_DIR,
 )
 from pimpmyrice.edit_args import child_path
 from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
@@ -28,6 +26,7 @@ from pimpmyrice.migrations import (
 )
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
+from pimpmyrice.theme_store import ThemeStore, read_theme
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
@@ -36,7 +35,7 @@ from pimpmyrice.theme_utils import (
     get_palette_generators,
     parse_colors_in_style,
 )
-from pimpmyrice.utils import Timer, move_thumbnails
+from pimpmyrice.utils import Timer
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +71,8 @@ class ThemeManager:
         self.styles = self.get_styles()
         self.palettes = self.get_palettes()
         self.palette_generators = self.get_palette_generators()
-        self.themes = self.get_themes()
+        self.store = ThemeStore()
+        self.store.load_all()
         self.config_file = ConfigFile()
         # the copy in memory, which the daemon reads and sends to clients
         self.config = self.config_file.config
@@ -187,9 +187,18 @@ class ThemeManager:
         """
         return get_palette_generators()
 
+    @property
+    def themes(self) -> dict[str, Theme]:
+        """The loaded themes by name: the store's dict, which the daemon edits."""
+        return self.store.themes
+
+    @themes.setter
+    def themes(self, themes: dict[str, Theme]) -> None:
+        self.store.themes = themes
+
     def parse_theme(self, theme_path: Path) -> Theme:
         """
-        Parse a theme directory.
+        Read a theme folder.
 
         Args:
             theme_path (Path): Path to theme directory.
@@ -197,41 +206,7 @@ class ThemeManager:
         Returns:
             Theme: Parsed theme.
         """
-        theme = parsers.parse_theme(theme_path)
-
-        return theme
-
-    def get_themes(self) -> dict[str, Theme]:
-        """
-        Load all themes from disk.
-
-        Returns:
-            dict[str, Theme]: Map of theme name to theme.
-        """
-        timer = Timer()
-
-        themes: dict[str, Theme] = {}
-
-        for directory in THEMES_DIR.iterdir():
-            if not (
-                (directory / "theme.yaml").is_file()
-                # migrated on load
-                or (directory / "theme.json").is_file()
-            ):
-                continue
-
-            try:
-                theme = self.parse_theme(directory)
-            except Exception as e:
-                log.exception(e)
-                log.error(f'Error parsing theme "{directory.name}": {str(e)}')
-                continue
-
-            themes[directory.name] = theme
-
-        log.debug(f"{len(themes)} themes loaded in {timer.elapsed:.4f} sec")
-
-        return themes
+        return read_theme(theme_path)
 
     async def generate_theme(
         self,
@@ -308,7 +283,7 @@ class ThemeManager:
         old_name: str | None = None,
     ) -> str:
         """
-        Persist a theme to disk, handling renames and asset imports.
+        Save a theme through the store, and follow a rename in the config.
 
         Args:
             theme (Theme): Theme to save.
@@ -317,80 +292,10 @@ class ThemeManager:
         Returns:
             str: Final theme name saved on disk.
         """
-        # a mode without its own wallpaper shares the theme's object, so each
-        # object is handled once
-        wallpapers = list(
-            {
-                id(wp): wp
-                for wp in (
-                    theme.wallpaper,
-                    *(m.wallpaper for m in theme.modes.values()),
-                )
-                if wp
-            }.values()
-        )
-        # check what can fail before changing anything on disk: every
-        # wallpaper must exist, and images from outside the theme directory
-        # get copied into it
-        for wp in wallpapers:
-            if not wp.path.is_file():
-                raise FileNotFoundError(f'wallpaper not found at "{wp.path}"')
-
-        # the theme takes the new name only once the checks pass, so a failed
-        # save leaves the passed object unchanged
-        # TODO move theme name check
-        renamed = False
-        if not old_name:
-            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / new_name
-            theme_dir.mkdir()
-            theme.name = new_name
-
-        elif old_name != theme.name:
-            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / new_name
-            old_dir = THEMES_DIR / old_name
-            if not old_dir.is_dir():
-                raise FileNotFoundError(f'theme directory "{old_dir}" not found')
-            if theme_dir.exists():
-                raise FileExistsError(f'"{theme_dir}" already exists')
-
-            # copy outside images in before the move: nothing about the images
-            # can fail once the directory has moved, and every wallpaper is a
-            # plain path inside it
-            for wp in wallpapers:
-                wp.path = tutils.import_image(wp.path, old_dir)
-            old_dir.rename(theme_dir)
-            theme.name = new_name
-            renamed = True
-
-            for wp in wallpapers:
-                wp.path = theme_dir / wp.path.absolute().relative_to(old_dir.absolute())
-
-            move_thumbnails(old_name, theme.name)
-        else:
-            theme_dir = THEMES_DIR / theme.name
-
-        theme.path = theme_dir
-        if not renamed:
-            for wp in wallpapers:
-                wp.path = tutils.import_image(wp.path, theme_dir)
-
-        dump = tutils.dump_theme_for_file(theme)
-
-        save_yaml(theme_dir / "theme.yaml", dump)
-
-        parsed_theme = self.parse_theme(THEMES_DIR / theme.name)
-
-        self.themes[theme.name] = parsed_theme
-
-        if old_name and old_name != theme.name:
-            self.themes.pop(old_name)
-
-            if self.config.theme == old_name:
-                self.config_file.save_theme_and_mode(theme.name, self.config.mode)
-
-        return theme.name
+        name = self.store.save(theme, old_name)
+        if old_name and old_name != name and self.config.theme == old_name:
+            self.config_file.save_theme_and_mode(name, self.config.mode)
+        return name
 
     async def rewrite_themes(
         self,
@@ -456,7 +361,7 @@ class ThemeManager:
 
     async def delete_theme(self, theme_name: str) -> None:
         """
-        Delete a theme from disk and memory.
+        Delete a theme through the store, and clear it from the config.
 
         Args:
             theme_name (str): Theme to delete.
@@ -464,24 +369,7 @@ class ThemeManager:
         Returns:
             None
         """
-        if theme_name not in self.themes:
-            raise Exception(f'theme "{theme_name}" not found')
-
-        theme = self.themes[theme_name]
-
-        if not str(theme.path).startswith(str(THEMES_DIR)) or theme.path == THEMES_DIR:
-            raise Exception(f'"{theme.path}" not in "{THEMES_DIR}"')
-
-        shutil.rmtree(theme.path)
-        self.themes.pop(theme_name)
-
-        thumb_dir = THUMBNAILS_DIR / theme_name
-        # thumbnails are a cache, so a failure must not stop the delete
-        try:
-            if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
-                shutil.rmtree(thumb_dir)
-        except OSError as e:
-            log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
+        self.store.delete(theme_name)
 
         if theme_name == self.config.theme:
             self.config_file.save_theme_and_mode(None, self.config.mode)
