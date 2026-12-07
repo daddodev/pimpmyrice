@@ -465,10 +465,11 @@ class Color:
         return Color(self)
 
     def __str__(self) -> str:
-        return self.hex
+        # the form theme files save: alpha only when the color is translucent
+        return self.hexa if round(self.alpha * 255) < 255 else self.hex
 
     def __repr__(self) -> str:
-        return f"Color({self.hex})"
+        return f"Color({self})"
 
     def __eq__(self, other: Any) -> bool:
         return isinstance(other, Color) and self._rgba == other._rgba
@@ -495,7 +496,7 @@ class Color:
     @staticmethod
     def _serialize(color: Color) -> str:
         """Hex with alpha only when the color is not opaque."""
-        return color.hexa if round(color.alpha * 255) < 255 else color.hex
+        return str(color)
 
     @classmethod
     def _validate(cls, __input_value: Any, _: Any) -> Color:
