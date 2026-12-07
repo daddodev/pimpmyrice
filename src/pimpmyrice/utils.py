@@ -65,8 +65,10 @@ async def run_in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T
     future = asyncio.get_running_loop().run_in_executor(
         None, partial(contextvars.copy_context().run, call)
     )
+    # asyncio.wait never cancels the future and, unlike asyncio.shield on
+    # Python 3.14, never reports an exception the function raises late
     try:
-        return await asyncio.shield(future)
+        await asyncio.wait([future])
     except asyncio.CancelledError:
         while not future.done():
             try:
@@ -78,6 +80,7 @@ async def run_in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T
         if not future.cancelled():
             future.exception()
         raise
+    return future.result()
 
 
 class AttrDict(dict[str, Any]):
