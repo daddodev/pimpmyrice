@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from pimpmyrice.config_paths import CORE_PID_FILE
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.module import ModuleManager
+from pimpmyrice.module_manifest import load_manifest, save_manifest
 from pimpmyrice.module_utils import (
     Module,
     ModuleState,
@@ -16,7 +17,6 @@ from pimpmyrice.module_utils import (
     PythonAction,
     run_stages,
 )
-from pimpmyrice.parsers import clean_module_dump, parse_module
 from pimpmyrice.theme_utils import ThemeConfig
 from pimpmyrice.utils import AttrDict, is_locked
 
@@ -360,7 +360,7 @@ def test_leading_wait_for_migrates_to_after(tmp_path: Path) -> None:
         },
     )
 
-    module = parse_module(module_dir, lambda _name: None)
+    module = load_manifest(module_dir, lambda _name: None)
 
     assert module.after == ["hyprland", "pywal", "swww"]
     assert load_yaml(module_dir / "module.yaml") == {
@@ -384,7 +384,7 @@ def test_late_wait_for_fails_to_load(tmp_path: Path) -> None:
     )
 
     with pytest.raises(Exception, match=r'"hyprland".*under "after:"'):
-        parse_module(module_dir, lambda _name: None)
+        load_manifest(module_dir, lambda _name: None)
 
 
 def test_wait_for_in_unrun_hooks_is_dropped(
@@ -403,7 +403,7 @@ def test_wait_for_in_unrun_hooks_is_dropped(
     )
 
     with caplog.at_level(logging.INFO):
-        module = parse_module(module_dir, lambda _name: None)
+        module = load_manifest(module_dir, lambda _name: None)
 
     assert module.after == []
     assert load_yaml(module_dir / "module.yaml") == {
@@ -417,7 +417,7 @@ def test_wait_for_in_unknown_hook_is_not_migrated(tmp_path: Path) -> None:
     module_dir = write_module(tmp_path, "pywalfox", data)
 
     with pytest.raises(ValidationError, match="bogus"):
-        parse_module(module_dir, lambda _name: None)
+        load_manifest(module_dir, lambda _name: None)
 
     assert load_yaml(module_dir / "module.yaml") == data
 
@@ -435,7 +435,7 @@ def test_wait_for_with_invalid_after_is_not_migrated(
     module_dir = write_module(tmp_path, "pywalfox", data)
 
     with pytest.raises(ValidationError, match="after"):
-        parse_module(module_dir, lambda _name: None)
+        load_manifest(module_dir, lambda _name: None)
 
     assert load_yaml(module_dir / "module.yaml") == data
 
@@ -450,12 +450,11 @@ def test_single_string_after_is_a_list(tmp_path: Path) -> None:
         },
     )
 
-    module = parse_module(module_dir, lambda _name: None)
+    module = load_manifest(module_dir, lambda _name: None)
 
     assert module.after == ["pywal"]
-    assert clean_module_dump(module.model_dump(mode="json", exclude_defaults=True))[
-        "after"
-    ] == ["pywal"]
+    save_manifest(module, module_dir)
+    assert load_yaml(module_dir / "module.yaml")["after"] == ["pywal"]
 
 
 def test_wait_for_migrates_into_single_string_after(tmp_path: Path) -> None:
@@ -475,7 +474,7 @@ def test_wait_for_migrates_into_single_string_after(tmp_path: Path) -> None:
         },
     )
 
-    module = parse_module(module_dir, lambda _name: None)
+    module = load_manifest(module_dir, lambda _name: None)
 
     assert module.after == ["hyprland", "pywal"]
     assert load_yaml(module_dir / "module.yaml") == {

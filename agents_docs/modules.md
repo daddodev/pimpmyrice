@@ -1,6 +1,6 @@
 # Modules
 
-Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `parsers.py` (`parse_module`, `clean_module_dump`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org, cloned to `../modules/` in the workspace.
+Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `module_manifest.py` (`load_manifest`, `save_manifest`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org, cloned to `../modules/` in the workspace.
 
 ## Module files
 
@@ -28,9 +28,9 @@ scripts:
           function_name: main
 ```
 
-## Loading
+## Loading and saving module.yaml
 
-`parse_module`:
+`module_manifest.py` owns both directions. `load_manifest(module_dir, disable_module)`:
 
 1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
 2. migrates `module.json`, old keys, `wait_for` and lowercase path variables (`config.md`), and writes the file back
@@ -40,7 +40,7 @@ scripts:
 
 `load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time.
 
-`rewrite_modules` and `create_module` write `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. `clean_module_dump` then works on the top level and on `on_events`: it drops `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts. It keeps an explicit `os: []`, which would otherwise mean every OS on reload, and it leaves an empty action list inside `scripts`. Check both with every field you add to `Module`.
+`save_manifest(module, module_dir)`, which `rewrite_modules` and `create_module` call, writes `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. The dump is then cleaned on the top level and in `on_events`: `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts go. An explicit `os: []` stays, since without it the module would load as compatible with every OS, and so does an empty action list inside `scripts`. `tests/test_module_manifest.py` saves a module that sets every field and loads it back equal; extend its `FULL` dict when you add a field to `Module`.
 
 ## Stages and `after`
 

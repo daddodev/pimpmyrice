@@ -13,7 +13,7 @@ from pimpmyrice.config_paths import (
     MODULES_DIR,
     REPOS_BASE_ADDR,
 )
-from pimpmyrice.files import save_yaml
+from pimpmyrice.module_manifest import load_manifest, save_manifest
 from pimpmyrice.module_utils import (
     FileAction,
     IfRunningAction,
@@ -23,7 +23,6 @@ from pimpmyrice.module_utils import (
     PythonAction,
     ShellAction,
 )
-from pimpmyrice.parsers import clean_module_dump, parse_module
 from pimpmyrice.theme_utils import ThemeConfig, edit_config, read_config
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
@@ -86,7 +85,7 @@ class ModuleManager:
         Returns:
             None
         """
-        module = parse_module(module_dir, lambda name: self.set_disabled(name, True))
+        module = load_manifest(module_dir, lambda name: self.set_disabled(name, True))
         # A long-running daemon loads modules long after its config: the
         # file on disk says which are disabled now. It is read before the
         # registry changes, so a config that fails to load changes nothing.
@@ -272,10 +271,7 @@ class ModuleManager:
             if name_includes and name_includes not in module.name:
                 continue
 
-            dump = module.model_dump(mode="json", exclude_defaults=True)
-            dump = clean_module_dump(dump)
-
-            save_yaml(MODULES_DIR / module.name / "module.yaml", dump)
+            save_manifest(module)
             log.info(f'module "{module.name}" rewritten')
 
     async def create_module(self, module_name: str) -> None:
@@ -332,9 +328,7 @@ class ModuleManager:
         (module_path / "templates").mkdir()
         (module_path / "files").mkdir()
 
-        dump = module.model_dump(mode="json", exclude_defaults=True)
-        dump = clean_module_dump(dump)
-        save_yaml(module_path / "module.yaml", dump)
+        save_manifest(module, module_path)
 
         with open(module_path / "apply.py", "w", encoding="utf-8") as f:
             f.write(
