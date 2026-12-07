@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import random
 import shutil
 from pathlib import Path
@@ -339,9 +340,12 @@ class ThemeManager:
             old_dir.rename(theme_dir)
             theme.name = new_name
 
+            # compared with `..` collapsed, as import_image does, so a path
+            # such as old/../old/wall.png follows the move
             for wp in wallpapers:
-                if wp.path.is_relative_to(old_dir):
-                    wp.path = theme_dir / wp.path.relative_to(old_dir)
+                path = Path(os.path.normpath(wp.path))
+                if path.is_relative_to(os.path.normpath(old_dir)):
+                    wp.path = theme_dir / path.relative_to(os.path.normpath(old_dir))
 
             move_thumbnails(old_name, theme.name)
         else:
@@ -457,12 +461,12 @@ class ThemeManager:
         self.themes.pop(theme_name)
 
         thumb_dir = THUMBNAILS_DIR / theme_name
-        if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
-            # thumbnails are a cache, so a failure must not stop the delete
-            try:
+        # thumbnails are a cache, so a failure must not stop the delete
+        try:
+            if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
                 shutil.rmtree(thumb_dir)
-            except OSError as e:
-                log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
+        except OSError as e:
+            log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
 
         if theme_name == self.config.theme:
             self.config.theme = None

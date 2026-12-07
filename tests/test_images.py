@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -15,7 +16,9 @@ _xdg = {
 }
 os.environ["PIMP_TESTING"] = "True"
 os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
-from pimpmyrice.theme_utils import import_image
+import pimpmyrice.theme as theme_module
+from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_utils import Theme, Wallpaper, dump_theme_for_file, import_image
 from pimpmyrice.utils import thumbnail_path
 
 os.environ.update(_xdg)
@@ -88,3 +91,52 @@ def test_external_thumbnail_of_undecodable_name(tmp_path: Path) -> None:
     image = tmp_path / os.fsdecode(b"wall\xff.png")
 
     assert thumbnail_path(image).suffix == ".png"
+
+
+def test_dangling_symlink_in_theme_is_not_written_through(
+    theme_dir: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "wall.png"
+    source.write_bytes(b"image")
+    target = tmp_path / "elsewhere.png"
+    (theme_dir / "wall.png").symlink_to(target)
+
+    result = import_image(source, theme_dir)
+
+    assert result == theme_dir / "wall_2.png"
+    assert result.read_bytes() == b"image"
+    assert not target.exists()
+
+
+def test_dump_keeps_the_subfolder_with_a_relative_theme_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    wallpaper = tmp_path / "themes" / "foo" / "sub" / "wall.png"
+    theme = Theme(
+        path=Path("themes/foo"), name="foo", wallpaper=Wallpaper(path=wallpaper)
+    )
+
+    assert dump_theme_for_file(theme)["wallpaper"]["path"] == "sub/wall.png"
+
+
+@pytest.mark.asyncio
+async def test_rename_follows_a_wallpaper_written_with_dotdot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    themes_dir = tmp_path / "themes"
+    old_dir = themes_dir / "old"
+    old_dir.mkdir(parents=True)
+    (old_dir / "wall.png").write_bytes(b"image")
+    (old_dir / "theme.json").write_text(json.dumps({"wallpaper": "../old/wall.png"}))
+
+    tm = ThemeManager()
+    monkeypatch.setattr(theme_module, "THEMES_DIR", themes_dir)
+    tm.themes = {"old": tm.parse_theme(old_dir)}
+
+    await tm.rename_theme("old", "new")
+
+    assert not old_dir.exists()
+    assert tm.themes["new"].wallpaper.path == themes_dir / "new" / "wall.png"
+    saved = json.loads((themes_dir / "new" / "theme.json").read_text())
+    assert saved["wallpaper"] == {"path": "wall.png"}
