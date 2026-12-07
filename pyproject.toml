@@ -34,18 +34,6 @@ dependencies = [
 Homepage = "https://github.com/daddodev/pimpmyrice"
 "Bug Tracker" = "https://github.com/daddodev/pimpmyrice/issues"
 
-[project.optional-dependencies]
-dev = [
-    "python-lsp-server",
-    "ruff",
-    "mypy",
-    "isort",
-    "pytest",
-    "pytest-asyncio",
-    "types-requests",
-    "types-PyYAML",
-]
-
 [project.scripts]
 pimp = "pimpmyrice.__main__:main"
 

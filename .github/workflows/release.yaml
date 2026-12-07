@@ -87,27 +87,24 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - name: Fetch information from PyPI
-        run: |
-          response=$(curl -s https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json || echo "{}")
-          latest_previous_version=$(echo $response | jq --raw-output "select(.releases != null) | .releases | keys_unsorted | last")
-          if [ -z "$latest_previous_version" ]; then
-            echo "Package not found on PyPI."
-            latest_previous_version="0.0.0"
-          fi
-          echo "Latest version on PyPI: $latest_previous_version"
-          echo "latest_previous_version=$latest_previous_version" >> $GITHUB_ENV
+      - uses: actions/checkout@v4
 
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_previous_version
-          if [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on PyPI."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on PyPI."
-          fi
+          status=$(curl -s -o pypi.json -w '%{http_code}' "https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json")
+          case "$status" in
+            200)
+              jq -e '.releases | type == "object"' pypi.json > /dev/null
+              published=$(jq -r '.releases | keys[]' pypi.json)
+              ;;
+            404) published="" ;;
+            *) echo "PyPI returned HTTP $status"; exit 1 ;;
+          esac
+          echo "Published on PyPI: $(echo $published)"
+          # unquoted on purpose: one argument per published version
+          python3 packaging/version_is_newer.py "$NEW_VERSION" $published
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -127,23 +124,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch latest version from AUR
-        run: |
-          latest_aur_version=$(curl -s https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }} | jq -r '.results[0].Version')
-
-          echo "Latest version on AUR: $latest_aur_version"
-          echo "latest_aur_version=$latest_aur_version" >> $GITHUB_ENV
-
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_aur_version
-          if [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on AUR."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on AUR."
-          fi
+          response=$(curl -sf "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}")
+          # exactly one JSON object; jq alone accepts a blank body or a stream
+          echo "$response" | jq -e -s 'length == 1 and (.[0] | type == "object")' > /dev/null
+          latest_aur_version=$(echo "$response" | jq -r 'if .resultcount > 0 then (.results[0].Version // error("aur result has no version")) elif .resultcount == 0 then empty else error("unexpected aur response") end')
+          echo "Latest version on AUR: ${latest_aur_version:-none}"
+          python3 packaging/version_is_newer.py "$NEW_VERSION" ${latest_aur_version:+"$latest_aur_version"}
 
       - name: Generate PKGBUILD
         run: |
@@ -249,12 +239,14 @@ jobs:
         with:
           name: rpms
           path: rpms/*.rpm
+          if-no-files-found: error
 
       - name: Upload .src.rpm package as artifact
         uses: actions/upload-artifact@v4
         with:
           name: srpms
           path: srpms/*.src.rpm
+          if-no-files-found: error
 
   copr_publish:
     name: Upload release to COPR
@@ -269,7 +261,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          dnf install -y nodejs su jq
+          dnf install -y nodejs su jq python3
           echo "Installed build dependencies"
 
       - name: Download python builds
@@ -296,7 +288,7 @@ jobs:
             expected_error="No package with name $PACKAGE_NAME in copr $PACKAGE_NAME"
             if [[ "$error_message" == "$expected_error" ]]; then
               echo "⚠️ Package not found in COPR yet. Assuming first upload."
-              latest_copr_version="0.0.0"
+              latest_copr_version=""
             else
               echo "❌ COPR API error: $error_message"
               exit 1
@@ -308,7 +300,7 @@ jobs:
             # Handle the case where latest build info is missing
             if [[ -z "$latest_copr_version" ]]; then
               echo "⚠️ No latest build version found. Assuming first upload."
-              latest_copr_version="0.0.0"
+              latest_copr_version=""
             fi
           fi
 
@@ -316,17 +308,10 @@ jobs:
           echo "latest_copr_version=$latest_copr_version" >> $GITHUB_ENV
 
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
-          NEW_VERSION=${{ needs.details.outputs.new_version }}
-          LATEST_VERSION=$latest_copr_version
-          if [ -z "$LATEST_VERSION" ]; then
-            echo "No previous version found on COPR, proceeding."
-          elif [ "$(printf '%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -rV | head -n 1)" != "$NEW_VERSION" ] || [ "$NEW_VERSION" == "$LATEST_VERSION" ]; then
-            echo "The new version $NEW_VERSION is not greater than the latest version $LATEST_VERSION on COPR."
-            exit 1
-          else
-            echo "The new version $NEW_VERSION is greater than the latest version $LATEST_VERSION on COPR."
-          fi
+          python3 packaging/version_is_newer.py "$NEW_VERSION" ${latest_copr_version:+"$latest_copr_version"}
 
       - name: Publish to COPR
         env:
@@ -344,7 +329,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -372,7 +357,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -396,10 +381,11 @@ jobs:
   build_macos_binary:
     name: build macOS binary
     runs-on: macos-latest
+    needs: [details]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -488,6 +474,7 @@ jobs:
         details,
         python_build,
         deb_build,
+        rpm_build,
         build_linux_binary,
         build_windows_binary,
         build_windows_installer,

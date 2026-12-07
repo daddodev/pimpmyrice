@@ -167,3 +167,6 @@ result
 installer_output/
 
 release_notes.md
+
+# manual runs with PIMP_TESTING
+/tests/files/
