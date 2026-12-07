@@ -82,7 +82,7 @@ Each `migrate_*_dict` returns the converted dict, or `None` when the data is alr
 | --- | --- | --- |
 | `migrate_theme_dict` | `parsers.parse_theme` | `$var` and `$a.b` references to `{{var}}` and `{{a.b}}`, leaving existing Jinja alone |
 | `migrate_style_dict` | `ThemeManager.get_styles` | the same references, in global styles |
-| `migrate_module_dict` | `parsers.parse_module` | `init`, `pre_run` and `run` to `on_events.module_install`, `before_theme_apply` and `theme_apply`; `commands` to `scripts`, wrapping a single action in a list; a `python` action's `function` to `py_file_path` and `function_name`; `wait_for` actions to `after` (`modules.md`) |
+| `migrate_module_dict` | `parsers.parse_module` | `init`, `pre_run` and `run` to `on_events.module_install`, `before_theme_apply` and `theme_apply`; `commands` to `scripts`, wrapping a single action in a list; a `python` action's `function` to `py_file_path` and `function_name`; `wait_for` actions to `after` (`modules.md`); lowercase path variables such as `config_dir` to uppercase where Jinja's lexer reads them as names, so attributes, strings, comments and raw blocks stay |
 | `migrate_module_enabled` | `parsers.parse_module` | the legacy `enabled` key, read as pydantic reads a bool. A false value adds the module to `disabled_modules` and saves the config before the key leaves `module.yaml`; a true value is only removed. A read-only `module.yaml` keeps the key, logs a warning and loads. |
 
 To change a format, add the conversion here and call it from the loader. The check runs on every load of every file, so detect the old shape exactly. `config.yaml`, `base_style.yaml` and palettes have no dict migration yet.

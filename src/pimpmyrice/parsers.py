@@ -87,26 +87,6 @@ def parse_theme(path: Path) -> Theme:
     return Theme(**data, name=name, path=path)
 
 
-def _inject_module_name_into_actions(data: dict[str, Any], module_name: str) -> None:
-    """Add module_name to all actions in the module data for context."""
-
-    def add_name(actions: Any) -> None:
-        if isinstance(actions, list):
-            for action in actions:
-                if isinstance(action, dict):
-                    action["module_name"] = module_name
-        elif isinstance(actions, dict):
-            actions["module_name"] = module_name
-
-    if "on_events" in data and isinstance(data["on_events"], dict):
-        for actions in data["on_events"].values():
-            add_name(actions)
-
-    if "scripts" in data and isinstance(data["scripts"], dict):
-        for actions in data["scripts"].values():
-            add_name(actions)
-
-
 def parse_module(
     module_path: Path,
     disable_module: Callable[[str], object],
@@ -154,8 +134,6 @@ def parse_module(
         data = migrated
 
     migrate_module_enabled(module_yaml, data, disable_module)
-
-    _inject_module_name_into_actions(data, module_name)
 
     module = Module(**data, name=module_name)
 

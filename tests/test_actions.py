@@ -1,0 +1,235 @@
+import logging
+import shutil
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+from pimpmyrice.config_paths import HOME_DIR, MODULES_DIR, OS_CONFIG_DIR
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.migrations.module_migrations import migrate_module_dict
+from pimpmyrice.module import ModuleManager
+from pimpmyrice.module_utils import ActionContext, Module, ModuleState
+from pimpmyrice.theme_utils import ThemeConfig
+from pimpmyrice.utils import AttrDict
+
+PATH_VARIABLES = (
+    "HOME_DIR",
+    "CONFIG_DIR",
+    "PIMP_CONFIG_DIR",
+    "MODULE_DIR",
+    "TEMPLATES_DIR",
+    "FILES_DIR",
+)
+
+RECORDER = f"""
+from pathlib import Path
+
+from pimpmyrice.logger import current_module
+from pimpmyrice.utils import AttrDict
+
+
+def record(theme_dict):
+    keys = [k for k in {PATH_VARIABLES!r} if k in theme_dict]
+    seen = f"{{','.join(keys)}} {{theme_dict.get('MODULE_DIR')}}"
+    Path(theme_dict["out"], f"{{current_module.get()}}.seen").write_text(seen)
+
+
+def record_and_copy(theme_dict):
+    record(theme_dict)
+    return AttrDict(theme_dict)
+
+
+def script(*args, **kwargs):
+    Path(kwargs.pop("out"), "script").write_text(repr((args, kwargs)))
+"""
+
+
+@pytest.fixture
+def mm() -> Iterator[ModuleManager]:
+    create_config_dirs()
+    manager = ModuleManager(ThemeConfig())
+    manager.modules = {}
+    yield manager
+    for name in manager.modules:
+        shutil.rmtree(MODULES_DIR / name, ignore_errors=True)
+
+
+def add(mm: ModuleManager, name: str, data: dict[str, Any]) -> Module:
+    """Write a module and load it."""
+    module_dir = MODULES_DIR / name
+    (module_dir / "templates").mkdir(parents=True)
+    (module_dir / "templates" / "out.txt.j2").write_text("{{ MODULE_DIR }}")
+    (module_dir / "recorder.py").write_text(RECORDER)
+    save_yaml(module_dir / "module.yaml", data)
+    mm.load_module(module_dir)
+    return mm.modules[name]
+
+
+def python(function_name: str) -> dict[str, str]:
+    return {
+        "action": "python",
+        "py_file_path": "recorder.py",
+        "function_name": function_name,
+    }
+
+
+FILE = {"action": "file", "target": "{{ out }}/{{ MODULE_DIR.name }}/out.txt"}
+
+
+def seen(tmp_path: Path, name: str) -> str:
+    return (tmp_path / f"{name}.seen").read_text()
+
+
+@pytest.mark.asyncio
+async def test_actions_see_their_own_module_paths(
+    mm: ModuleManager, tmp_path: Path
+) -> None:
+    stage_1 = [FILE, python("record_and_copy")]
+    add(mm, "act_first", {"on_events": {"before_theme_apply": stage_1}})
+    add(mm, "act_second", {"on_events": {"theme_apply": [python("record")]}})
+    add(mm, "act_third", {"on_events": {"after_theme_apply": [python("record")]}})
+
+    states = await mm.run_modules(AttrDict(out=str(tmp_path)))
+
+    assert set(states.values()) == {ModuleState.COMPLETED}
+    assert (tmp_path / "act_first" / "out.txt").read_text() == str(
+        MODULES_DIR / "act_first"
+    )
+    for name in ("act_first", "act_second", "act_third"):
+        assert (
+            seen(tmp_path, name) == f"{','.join(PATH_VARIABLES)} {MODULES_DIR / name}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_path_variables_leave_the_theme_dict_after_a_python_action() -> None:
+    theme_dict = AttrDict(HOME_DIR="from the theme")
+    seen: dict[str, Any] = {}
+
+    def fn(arg: AttrDict) -> AttrDict:
+        seen.update(arg)
+        arg["added"] = 1
+        return AttrDict(arg)
+
+    res = await ActionContext.apply("act_unit", theme_dict).call(fn)
+
+    assert seen["HOME_DIR"] == HOME_DIR
+    assert seen["CONFIG_DIR"] == OS_CONFIG_DIR
+    assert seen["MODULE_DIR"] == MODULES_DIR / "act_unit"
+    # the theme's own HOME_DIR comes back, in place and in the returned copy
+    assert theme_dict == {"HOME_DIR": "from the theme", "added": 1}
+    assert res == theme_dict
+
+
+@pytest.mark.asyncio
+async def test_path_variables_leave_the_theme_dict_when_a_python_action_fails() -> None:
+    theme_dict = AttrDict(out="x")
+
+    def fn(_arg: AttrDict) -> None:
+        raise Exception("boom")
+
+    with pytest.raises(Exception, match="boom"):
+        await ActionContext.apply("act_unit", theme_dict).call(fn)
+    assert theme_dict == {"out": "x"}
+
+
+@pytest.mark.asyncio
+async def test_template_name_renders_inside_templates(
+    mm: ModuleManager, tmp_path: Path
+) -> None:
+    file = {**FILE, "template": "{{ variant | default('') }}/out.txt.j2"}
+    add(mm, "act_template", {"on_events": {"theme_apply": [file]}})
+
+    states = await mm.run_modules(AttrDict(out=str(tmp_path)))
+
+    assert states["act_template"] == ModuleState.COMPLETED
+    out = tmp_path / "act_template" / "out.txt"
+    assert out.read_text() == str(MODULES_DIR / "act_template")
+
+
+@pytest.mark.asyncio
+async def test_export_runs_only_file_actions(
+    mm: ModuleManager, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    out = HOME_DIR / "act_export"
+    add(mm, "act_export", {"on_events": {"theme_apply": [FILE, python("record")]}})
+
+    with caplog.at_level(logging.WARNING):
+        states = await mm.run_modules(AttrDict(out=str(out)), out_dir=tmp_path)
+
+    assert states["act_export"] == ModuleState.COMPLETED
+    exported = tmp_path / "act_export" / "act_export" / "out.txt"
+    assert exported.read_text() == str(MODULES_DIR / "act_export")
+    assert not out.exists()
+    assert 'export: skipping "python" action' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_script_gets_the_theme_manager_and_its_arguments(
+    mm: ModuleManager, tmp_path: Path
+) -> None:
+    module = add(mm, "act_script", {"scripts": {"go": [python("script")]}})
+
+    await module.execute_script("go", "tm", 1, out=str(tmp_path), fn=2)  # type: ignore[arg-type]
+
+    assert (tmp_path / "script").read_text() == repr((("tm", 1), {"fn": 2}))
+
+
+def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> None:
+    shell = {
+        "action": "shell",
+        "command": "{{ files_dir }}/run {% if module_dir %}{{ theme.config_dir }}{% endif %}",
+    }
+    file = {"action": "file", "target": "{{config_dir}}/app/out.txt"}
+    add(mm, "act_migrate", {"on_events": {"theme_apply": [file, shell]}})
+
+    assert load_yaml(MODULES_DIR / "act_migrate" / "module.yaml") == {
+        "on_events": {
+            "theme_apply": [
+                {"action": "file", "target": "{{CONFIG_DIR}}/app/out.txt"},
+                {
+                    "action": "shell",
+                    "command": "{{ FILES_DIR }}/run "
+                    "{% if MODULE_DIR %}{{ theme.config_dir }}{% endif %}",
+                },
+            ]
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "{{ module_dir }}/{{pimp_config_dir}}",
+            "{{ MODULE_DIR }}/{{PIMP_CONFIG_DIR}}",
+        ),
+        ("{{ x | default(home_dir) }}", "{{ x | default(HOME_DIR) }}"),
+        ("{{ config_dir.name }}", "{{ CONFIG_DIR.name }}"),
+        ("{{ '}}' ~ config_dir }}", "{{ '}}' ~ CONFIG_DIR }}"),
+        (
+            "{%- if files_dir -%}\n  x {%+ endif %}",
+            "{%- if FILES_DIR -%}\n  x {%+ endif %}",
+        ),
+        # attributes, longer names, strings, comments, raw blocks and plain text
+        ("{{ theme . config_dir }}", None),
+        ("{{ my_config_dir }}", None),
+        ("{{ '/tmp/config_dir/x' }}", None),
+        ("{# {{ config_dir }} #}{% raw %}{{ config_dir }}{% endraw %}", None),
+        ("config_dir", None),
+        ("scripts/{{ config_dir", None),
+        ("{{ CONFIG_DIR }}", None),
+    ],
+)
+def test_path_variable_migration(text: str, expected: str | None) -> None:
+    data = {"on_events": {"theme_apply": [{"action": "shell", "command": text}]}}
+
+    migrated = migrate_module_dict(data)
+
+    if expected is None:
+        assert migrated is None
+    else:
+        assert migrated == {
+            "on_events": {"theme_apply": [{"action": "shell", "command": expected}]}
+        }

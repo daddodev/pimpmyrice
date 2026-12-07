@@ -13,11 +13,22 @@ import shutil
 import subprocess
 import sys
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Coroutine, Literal, Union
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Coroutine,
+    Iterator,
+    Literal,
+    Union,
+)
 from uuid import uuid4
 
 import psutil
@@ -37,6 +48,8 @@ from pimpmyrice.config_paths import (
     CLIENT_OS,
     HOME_DIR,
     MODULES_DIR,
+    OS_CONFIG_DIR,
+    PIMP_CONFIG_DIR,
     PIMP_RUNTIME_DIR,
     Os,
 )
@@ -102,6 +115,125 @@ def module_context_wrapper(
     return wrapped()
 
 
+@dataclass(frozen=True)
+class ActionContext:
+    """
+    What a module's actions run with.
+
+    Actions render their strings and `file` templates with `variables`: the
+    theme_dict, when there is one, with the module's path variables on top.
+    A `python` action finds the path variables in its theme_dict while it
+    runs. They leave the theme_dict when it returns, so the next action and
+    the modules that run later never get another module's paths.
+
+    Attributes:
+        module_name (str): Module whose actions run.
+        theme_dict (AttrDict | None): Theme data, None outside an apply.
+        out_dir (Path | None): Export directory. When set, `file` actions
+            write under it and other actions do not run.
+        args (tuple[Any, ...]): Positional arguments for a `python` action's
+            function.
+        kwargs (dict[str, Any]): Keyword arguments for that function.
+    """
+
+    module_name: str
+    theme_dict: AttrDict | None = None
+    out_dir: Path | None = None
+    args: tuple[Any, ...] = ()
+    kwargs: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def apply(
+        cls, module_name: str, theme_dict: AttrDict, out_dir: Path | None = None
+    ) -> ActionContext:
+        """Context for an apply stage, where `python` actions get the theme_dict."""
+        return cls(module_name, theme_dict, out_dir, args=(theme_dict,))
+
+    @property
+    def module_dir(self) -> Path:
+        """The module's directory."""
+        return MODULES_DIR / self.module_name
+
+    @property
+    def path_variables(self) -> dict[str, Path]:
+        """The directories actions can name, such as `CONFIG_DIR`."""
+        return {
+            "HOME_DIR": HOME_DIR,
+            "CONFIG_DIR": OS_CONFIG_DIR,
+            "PIMP_CONFIG_DIR": PIMP_CONFIG_DIR,
+            "MODULE_DIR": self.module_dir,
+            "TEMPLATES_DIR": self.module_dir / "templates",
+            "FILES_DIR": self.module_dir / "files",
+        }
+
+    @property
+    def variables(self) -> dict[str, Any]:
+        """The theme_dict with the path variables on top."""
+        return {**(self.theme_dict or {}), **self.path_variables}
+
+    def render(self, string: str) -> str:
+        """Render `string` with `variables`, then expand a leading `~`."""
+        return parse_string_vars(string, self.variables)
+
+    async def call(self, fn: Callable[..., Any]) -> Any:
+        """
+        Call a `python` action's function with `args` and `kwargs`.
+
+        During an apply the theme_dict holds the path variables while the
+        function runs. Afterwards they leave it, and an `AttrDict` the
+        function returned, since stage 1 hands that to later modules. Theme
+        keys they shadowed come back.
+
+        Args:
+            fn (Callable[..., Any]): Sync or async function.
+
+        Returns:
+            Any: What the function returned.
+        """
+        theme_dict = self.theme_dict
+        if theme_dict is None:
+            return await call_function(fn, *self.args, **self.kwargs)
+
+        paths = self.path_variables
+        shadowed = {k: theme_dict[k] for k in paths if k in theme_dict}
+        theme_dict.update(paths)
+        try:
+            res = await call_function(fn, *self.args, **self.kwargs)
+        finally:
+            _drop_path_variables(theme_dict, paths, shadowed)
+        if isinstance(res, AttrDict):
+            _drop_path_variables(res, paths, shadowed)
+        return res
+
+    def output_path(self, target: Path) -> Path:
+        """
+        Where a `file` action writes `target`.
+
+        Args:
+            target (Path): Rendered target path.
+
+        Returns:
+            Path: The target, or on export its place under `out_dir`.
+        """
+        if self.out_dir is None:
+            return target
+        path = export_path(target, self.out_dir)
+        # The export directory starts empty, so an existing file means two
+        # targets map to the same place, such as ~/_root/x and /x.
+        if path.exists():
+            raise Exception(f'another file action already exported "{path}"')
+        return path
+
+
+def _drop_path_variables(
+    theme_dict: AttrDict, paths: dict[str, Path], shadowed: dict[str, Any]
+) -> None:
+    """Remove the path variables from a theme_dict and restore what they shadowed."""
+    for k in paths:
+        theme_dict.pop(k, None)
+    theme_dict.update(shadowed)
+
+
 def add_action_type_to_schema(
     action_type: str,
     schema: dict[str, Any],
@@ -131,6 +263,8 @@ class BaseAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: str
+    # whether the action runs on export, when `ActionContext.out_dir` is set
+    runs_on_export: ClassVar[bool] = False
 
     @model_serializer(mode="wrap")
     def _keep_action(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -144,7 +278,6 @@ class ShellAction(BaseAction):
     """Execute a shell command, optionally detached."""
 
     action: Literal["shell"] = Field(default="shell")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
     command: str
     detached: bool = False
 
@@ -152,21 +285,17 @@ class ShellAction(BaseAction):
         json_schema_extra=partial(add_action_type_to_schema, "shell")
     )
 
-    async def run(self, theme_dict: AttrDict) -> None:
+    async def run(self, ctx: ActionContext) -> None:
         """
         Render and execute the shell command.
 
         Args:
-            theme_dict (AttrDict): Theme dictionary to render placeholders.
+            ctx (ActionContext): Variables to render the command with.
 
         Returns:
             None
         """
-        cmd = parse_string_vars(
-            string=self.command,
-            module_name=self.module_name,
-            theme_dict=theme_dict,
-        )
+        cmd = ctx.render(self.command)
 
         if self.detached:
             run_shell_command_detached(cmd)
@@ -192,7 +321,7 @@ class FileAction(BaseAction):
     """Render a template file and write it to a target path."""
 
     action: Literal["file"] = Field(default="file")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
+    runs_on_export: ClassVar[bool] = True
     target: str
     template: str | SkipJsonSchema[None] = Field(
         default=None,
@@ -208,57 +337,74 @@ class FileAction(BaseAction):
         """`template`, or `<target file name>.j2` when unset."""
         return self.template or f"{Path(self.target).name}.j2"
 
-    async def run(self, theme_dict: AttrDict, out_dir: Path | None = None) -> None:
+    def template_path(self, ctx: ActionContext) -> Path:
+        """The rendered template path, in the module's `templates/`."""
+        # Rendered whole, so a name that renders to "/x.j2" stays in templates/.
+        return Path(ctx.render(str(ctx.module_dir / "templates" / self.template_name)))
+
+    def target_path(self, ctx: ActionContext) -> Path:
+        """The rendered target path."""
+        return Path(ctx.render(self.target))
+
+    async def run(self, ctx: ActionContext) -> None:
         """
-        Render the module template and write it to the computed target path.
+        Render the module template and write it to the target path.
 
         Args:
-            theme_dict (AttrDict): Theme dictionary used for rendering.
-            out_dir (Path | None): Optional base directory for output.
+            ctx (ActionContext): Variables to render with, and on export the
+                directory to write under.
 
         Returns:
             None
         """
-        template = Path(
-            parse_string_vars(
-                string=str(
-                    MODULES_DIR / self.module_name / "templates" / self.template_name
-                ),
-                module_name=self.module_name,
-                theme_dict=theme_dict,
-            )
-        )
-        target = Path(
-            parse_string_vars(
-                string=self.target,
-                module_name=self.module_name,
-                theme_dict=theme_dict,
-            )
-        )
+        template = self.template_path(ctx)
+        target = ctx.output_path(self.target_path(ctx))
 
-        if out_dir:
-            target = export_path(target, out_dir)
-            # The export directory starts empty, so an existing file means two
-            # targets map to the same place, such as ~/_root/x and /x.
-            if target.exists():
-                raise Exception(f'another file action already exported "{target}"')
+        target.parent.mkdir(parents=True, exist_ok=True)
 
-        if not target.parent.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-
-        processed_data = render_template_file(template, theme_dict)
+        processed_data = render_template_file(template, ctx.variables)
 
         with open(target, "w", encoding="utf-8") as f:
             f.write(processed_data)
 
         log.debug(f'generated "{target}"')
 
+    def link_template(self, ctx: ActionContext) -> None:
+        """
+        Back up the target and link `<target>.j2` next to it to the template.
+
+        Args:
+            ctx (ActionContext): Variables to render the paths with.
+
+        Returns:
+            None
+        """
+        target = self.target_path(ctx).absolute()
+        copy_path = target.with_name(f"{target.name}.bkp")
+        if copy_path.exists():
+            log.info(f'keeping existing backup "{copy_path}"')
+        elif target.exists():
+            shutil.copyfile(target, copy_path)
+            log.info(f'"{target}" copied to "{copy_path.name}"')
+
+        link_path = target.with_name(target.name + ".j2")
+        template_path = self.template_path(ctx).absolute()
+
+        if link_path.exists() or link_path.is_symlink():
+            log.info(
+                f'skipping linking "{link_path}" to template "{template_path}", destination already exists'
+            )
+            return
+
+        link_path.parent.mkdir(exist_ok=True, parents=True)
+        os.symlink(template_path, link_path)
+        log.info(f'linked "{link_path}" to "{template_path}"')
+
 
 class PythonAction(BaseAction):
     """Invoke an async Python function from a module file."""
 
     action: Literal["python"] = Field(default="python")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
     py_file_path: str
     function_name: str
 
@@ -266,13 +412,13 @@ class PythonAction(BaseAction):
         json_schema_extra=partial(add_action_type_to_schema, "python")
     )
 
-    async def run(self, *args: Any, **kwargs: Any) -> Any:
+    async def run(self, ctx: ActionContext) -> Any:
         """
         Load and invoke the configured function (sync or async).
 
         Args:
-            *args (Any): Positional arguments for the function.
-            **kwargs (Any): Keyword arguments for the function.
+            ctx (ActionContext): Module directory and the function's
+                arguments.
 
         Returns:
             Any: Result returned by the function.
@@ -280,17 +426,13 @@ class PythonAction(BaseAction):
         file_path = Path(self.py_file_path)
 
         if not file_path.is_absolute():
-            file_path = MODULES_DIR / self.module_name / file_path
+            file_path = ctx.module_dir / file_path
 
         fn = get_func_from_py_file(file_path, self.function_name)
 
         log.debug(f"{file_path}: {self.function_name} loaded")
 
-        if inspect.iscoroutinefunction(fn):
-            res = await fn(*args, **kwargs)
-        else:
-            # waits for the function on cancellation, before the lock goes
-            res = await run_in_thread(fn, *args, **kwargs)
+        res = await ctx.call(fn)
 
         log.debug(f"{file_path.name}: {self.function_name} returned:\n{res}")
 
@@ -301,7 +443,6 @@ class IfRunningAction(BaseAction):
     """Conditionally gate execution based on a process running/not running."""
 
     action: Literal["if_running"] = Field(default="if_running")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
     program_name: str
     should_be_running: bool = True
 
@@ -309,12 +450,12 @@ class IfRunningAction(BaseAction):
         json_schema_extra=partial(add_action_type_to_schema, "if_running")
     )
 
-    async def run(self, _: AttrDict) -> None:
+    async def run(self, _ctx: ActionContext) -> None:
         """
         Check if `program_name` state matches `should_be_running`.
 
         Args:
-            _ (AttrDict): Unused theme dictionary.
+            _ctx (ActionContext): Unused.
 
         Returns:
             None
@@ -332,7 +473,6 @@ class LinkAction(BaseAction):
     """Create a symbolic link from module-managed origin to destination."""
 
     action: Literal["link"] = Field(default="link")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
     origin: str
     destination: str
 
@@ -340,20 +480,21 @@ class LinkAction(BaseAction):
         json_schema_extra=partial(add_action_type_to_schema, "link")
     )
 
-    async def run(self) -> None:
+    async def run(self, ctx: ActionContext) -> None:
         """
         Create the symlink, ensuring destination does not already exist.
+
+        Args:
+            ctx (ActionContext): Variables to render the paths with.
 
         Returns:
             None
         """
-        origin_path = Path(parse_string_vars(self.origin, module_name=self.module_name))
-        destination_path = Path(
-            parse_string_vars(self.destination, module_name=self.module_name)
-        )
+        origin_path = Path(ctx.render(self.origin))
+        destination_path = Path(ctx.render(self.destination))
 
         if not origin_path.is_absolute():
-            origin_path = MODULES_DIR / self.module_name / "files" / origin_path
+            origin_path = ctx.module_dir / "files" / origin_path
 
         if destination_path.exists():
             raise Exception(
@@ -373,7 +514,6 @@ class AppendAction(BaseAction):
     """Append a string content to a destination file."""
 
     action: Literal["append"] = Field(default="append")
-    module_name: SkipJsonSchema[str] = Field(exclude=True)
     target: str
     content: str
 
@@ -381,27 +521,24 @@ class AppendAction(BaseAction):
         json_schema_extra=partial(add_action_type_to_schema, "append")
     )
 
-    async def run(self) -> None:
+    async def run(self, ctx: ActionContext) -> None:
         """
         Append the content to the destination file, ensuring it isn't already present.
+
+        Args:
+            ctx (ActionContext): Variables to render the path and content with.
 
         Returns:
             None
         """
-
-        destination_path = Path(
-            parse_string_vars(self.target, module_name=self.module_name)
-        )
+        destination_path = Path(ctx.render(self.target))
 
         if not destination_path.exists():
             raise Exception(
                 f'cannot append to destination "{destination_path}", file does not exist'
             )
 
-        parsed_content = parse_string_vars(
-            self.content,
-            module_name=self.module_name,
-        )
+        parsed_content = ctx.render(self.content)
 
         with open(destination_path, "r+", encoding="utf-8") as f:
             existing_content = f.read()
@@ -511,13 +648,13 @@ class Module(BaseModel):
                 f'script "{script_name}" not found in [{", ".join(self.scripts.keys())}]'
             )
 
+        ctx = ActionContext(self.name, args=(tm, *args), kwargs=kwargs)
         for action in self.scripts[script_name]:
-            if isinstance(action, PythonAction):
-                await action.run(tm, *args, **kwargs)
-            else:
+            if not isinstance(action, PythonAction):
                 raise Exception(
                     f'script action type "{type(action).__name__}" not supported'
                 )
+            await action.run(ctx)
 
     async def execute_init(self) -> None:
         """
@@ -526,50 +663,13 @@ class Module(BaseModel):
         Returns:
             None
         """
-        # Run module_install actions
+        ctx = ActionContext(self.name)
         for init_action in self.on_events.module_install:
-            if isinstance(init_action, (LinkAction, AppendAction)):
-                await init_action.run()
-            else:
-                raise Exception(
-                    f'module_install action type "{type(init_action).__name__}" not supported'
-                )
+            await init_action.run(ctx)
 
-        # Setup file template links for theme_apply actions
         for action in self.on_events.theme_apply:
             if isinstance(action, FileAction):
-                target = Path(
-                    parse_string_vars(
-                        string=action.target,
-                        module_name=self.name,
-                    )
-                ).absolute()
-                copy_path = target.with_name(f"{target.name}.bkp")
-                if copy_path.exists():
-                    log.info(f'keeping existing backup "{copy_path}"')
-                elif target.exists():
-                    shutil.copyfile(target, copy_path)
-                    log.info(f'"{target}" copied to "{copy_path.name}"')
-
-                link_path = target.with_name(target.name + ".j2")
-                template_path = Path(
-                    parse_string_vars(
-                        string=str(
-                            MODULES_DIR / self.name / "templates" / action.template_name
-                        ),
-                        module_name=self.name,
-                    )
-                ).absolute()
-
-                if link_path.exists() or link_path.is_symlink():
-                    log.info(
-                        f'skipping linking "{link_path}" to template "{template_path}", destination already exists'
-                    )
-                    continue
-
-                link_path.parent.mkdir(exist_ok=True, parents=True)
-                os.symlink(template_path, link_path)
-                log.info(f'linked "{link_path}" to "{template_path}"')
+                action.link_template(ctx)
 
         log.info(f'module "{self.name}" initialized')
 
@@ -591,12 +691,10 @@ class Module(BaseModel):
         Returns:
             AttrDict: Possibly modified theme dictionary.
         """
-        if out_dir:
-            await export_actions(self.on_events.before_theme_apply, theme_dict, out_dir)
-            return theme_dict
-
-        for action in self.on_events.before_theme_apply:
-            action_res = await action.run(theme_dict)
+        for action in stage_actions(self.on_events.before_theme_apply, out_dir):
+            action_res = await action.run(
+                ActionContext.apply(self.name, theme_dict, out_dir)
+            )
             if action_res and isinstance(action_res, AttrDict):
                 theme_dict = action_res
 
@@ -638,14 +736,11 @@ class Module(BaseModel):
         Returns:
             None
         """
-        theme_dict = self.module_theme_dict(theme_dict)
-
-        if out_dir:
-            await export_actions(self.on_events.theme_apply, theme_dict, out_dir)
-            return
-
-        for action in self.on_events.theme_apply:
-            await action.run(theme_dict)
+        ctx = ActionContext.apply(
+            self.name, self.module_theme_dict(theme_dict), out_dir
+        )
+        for action in stage_actions(self.on_events.theme_apply, out_dir):
+            await action.run(ctx)
 
     async def execute_after_theme_apply(
         self,
@@ -662,14 +757,11 @@ class Module(BaseModel):
         Returns:
             None
         """
-        theme_dict = self.module_theme_dict(theme_dict)
-
-        if out_dir:
-            await export_actions(self.on_events.after_theme_apply, theme_dict, out_dir)
-            return
-
-        for action in self.on_events.after_theme_apply:
-            await action.run(theme_dict)
+        ctx = ActionContext.apply(
+            self.name, self.module_theme_dict(theme_dict), out_dir
+        )
+        for action in stage_actions(self.on_events.after_theme_apply, out_dir):
+            await action.run(ctx)
 
 
 def export_path(target: Path, out_dir: Path) -> Path:
@@ -705,25 +797,27 @@ def export_path(target: Path, out_dir: Path) -> Path:
     return resolved
 
 
-async def export_actions(
-    actions: list[ModuleLifecycleAction], theme_dict: AttrDict, out_dir: Path
-) -> None:
+def stage_actions(
+    actions: list[ModuleLifecycleAction], out_dir: Path | None
+) -> Iterator[ModuleLifecycleAction]:
     """
-    Run only the file actions of a stage, writing under `out_dir`.
+    Yield the actions of a stage that run.
+
+    On export only the actions that write files run; the others are logged
+    and skipped.
 
     Args:
         actions (list[ModuleLifecycleAction]): Actions of one stage.
-        theme_dict (AttrDict): Theme data for rendering.
-        out_dir (Path): Export directory.
+        out_dir (Path | None): Export directory, None outside an export.
 
-    Returns:
-        None
+    Yields:
+        ModuleLifecycleAction: Each action to run, in order.
     """
     for action in actions:
-        if isinstance(action, FileAction):
-            await action.run(theme_dict, out_dir=out_dir)
-        else:
+        if out_dir and not action.runs_on_export:
             log.warning(f'export: skipping "{action.action}" action')
+            continue
+        yield action
 
 
 def run_order(after: dict[str, list[str]]) -> list[str]:
@@ -795,6 +889,24 @@ def validate_module_name(name: str) -> None:
         or Path(name).name != name
     ):
         raise Exception(f'invalid module name "{name}"')
+
+
+async def call_function(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """
+    Await an async function, or run a sync one in a thread.
+
+    Args:
+        fn (Callable[..., Any]): Function to call.
+        *args (Any): Positional arguments.
+        **kwargs (Any): Keyword arguments.
+
+    Returns:
+        Any: What the function returned.
+    """
+    if inspect.iscoroutinefunction(fn):
+        return await fn(*args, **kwargs)
+    # waits for the function on cancellation, before the lock goes
+    return await run_in_thread(fn, *args, **kwargs)
 
 
 def get_func_from_py_file(py_file: Path, func_name: str) -> Any:

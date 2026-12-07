@@ -9,10 +9,15 @@ Migration from pre-0.5.0 to 0.5.0+:
 
 Removal of wait_for:
 - wait_for actions at the start of a stage → after
+
+Uppercase path variables:
+- {{config_dir}} and the other path variables → {{CONFIG_DIR}}
 """
 
 import logging
 from typing import Any
+
+import jinja2
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +61,94 @@ def migrate_module_dict(data: dict[str, Any]) -> dict[str, Any] | None:
         Migrated dict or None if no migration needed.
     """
     migrated = _migrate_pre_0_5(data)
-    return _migrate_wait_for(migrated if migrated is not None else data) or migrated
+    migrated = _migrate_wait_for(migrated if migrated is not None else data) or migrated
+    return (
+        _migrate_path_variables(migrated if migrated is not None else data) or migrated
+    )
+
+
+_PATH_VARIABLES = (
+    "home_dir",
+    "config_dir",
+    "pimp_config_dir",
+    "module_dir",
+    "templates_dir",
+    "files_dir",
+)
+_lexer_env = jinja2.Environment()
+
+
+def _upper_path_variables(text: str) -> str:
+    """
+    Uppercase the lowercase path variables that `text` uses as Jinja names.
+
+    Jinja's lexer finds the names, so attributes (`theme.config_dir`),
+    strings, comments, raw blocks and text outside Jinja stay as they are.
+    Text that is not valid Jinja is returned unchanged.
+    """
+    if "{" not in text or not any(name in text for name in _PATH_VARIABLES):
+        return text
+    try:
+        # the lexer alone accepts an unclosed "{{ config_dir"
+        _lexer_env.parse(text)
+        tokens = list(_lexer_env.lex(text))
+    except jinja2.TemplateSyntaxError:
+        return text
+
+    # Token values appear in order in the text. The lexer only drops the
+    # whitespace that `{%-` and `-%}` strip, so each value is found after
+    # the previous one with nothing but whitespace in between.
+    names: list[tuple[int, str]] = []
+    cursor = 0
+    previous = ""
+    for _, kind, value in tokens:
+        index = text.find(value, cursor)
+        if index < 0 or text[cursor:index].strip():
+            return text
+        if kind == "name" and value in _PATH_VARIABLES and previous != ".":
+            names.append((index, value))
+        cursor = index + len(value)
+        if kind != "whitespace":
+            previous = value if kind == "operator" else ""
+
+    for index, name in reversed(names):
+        text = text[:index] + name.upper() + text[index + len(name) :]
+    return text
+
+
+def _migrate_path_variables(data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Rename lowercase path variables used in Jinja to uppercase.
+
+    `{{config_dir}}/kitty` becomes `{{CONFIG_DIR}}/kitty`, and the same for
+    `home_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and
+    `files_dir`.
+
+    Args:
+        data: Module data in on_events format.
+
+    Returns:
+        Migrated dict or None if no string used a lowercase path variable.
+    """
+    found = False
+
+    def convert(value: Any) -> Any:
+        nonlocal found
+        if isinstance(value, str):
+            converted = _upper_path_variables(value)
+            found = found or converted != value
+            return converted
+        if isinstance(value, dict):
+            return {k: convert(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [convert(v) for v in value]
+        return value
+
+    migrated: dict[str, Any] = convert(data)
+    if not found:
+        return None
+    log.info("renaming lowercase path variables, such as config_dir, to uppercase")
+    return migrated
 
 
 _STAGES = ("before_theme_apply", "theme_apply", "after_theme_apply")
