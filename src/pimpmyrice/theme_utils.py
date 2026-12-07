@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import filecmp
 import logging
+import os
 import shutil
 import string
 import unicodedata
@@ -273,7 +274,7 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
 
     def file_path(path: str) -> str:
         p = Path(path)
-        if p.is_absolute() and p.is_relative_to(theme.path):
+        if p.is_relative_to(theme.path):
             return p.relative_to(theme.path).as_posix()
         return p.name
 
@@ -624,6 +625,10 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     and the same content is reused. Otherwise the image is copied under a
     free name.
 
+    "Inside" is decided on the paths as written, with `..` collapsed and
+    symlinks not followed, so a symlinked themes folder or wallpaper keeps
+    the image where the theme points.
+
     Args:
         wallpaper (Path): Path to the wallpaper image.
         theme_dir (Path): Theme directory where the image should live.
@@ -631,17 +636,21 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     Returns:
         Path: Path to the wallpaper inside `theme_dir`.
     """
-    if wallpaper.is_relative_to(theme_dir):
-        return wallpaper
-
     if not wallpaper.is_file():
         raise FileNotFoundError(f'file not found at "{wallpaper}"')
+
+    if Path(os.path.normpath(wallpaper)).is_relative_to(os.path.normpath(theme_dir)):
+        return wallpaper
 
     dest = theme_dir / wallpaper.name
     n = 1
     while dest.exists():
-        if dest.is_file() and filecmp.cmp(wallpaper, dest, shallow=False):
-            return dest
+        if dest.is_file():
+            # cmp caches results by size and mtime, which a rewritten file
+            # can keep
+            filecmp.clear_cache()
+            if filecmp.cmp(wallpaper, dest, shallow=False):
+                return dest
         n += 1
         dest = theme_dir / f"{wallpaper.stem}_{n}{wallpaper.suffix}"
 
