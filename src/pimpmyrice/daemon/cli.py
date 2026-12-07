@@ -112,12 +112,12 @@ async def cli() -> None:
     host = args["--host"] or "127.0.0.1"
     port = int(args["--port"])
 
-    tray_ctx = nullcontext()
+    tray: TrayIcon | None = None
     if not args["--no-tray"]:
         try:
-            tray_ctx = TrayIcon()
+            tray = TrayIcon()
         except Exception as exc:
             log.debug("tray unavailable", exc_info=exc)
 
-    with tray_ctx:
-        await run_server(host=host, port=port)
+    with tray or nullcontext():
+        await run_server(host=host, port=port, tray=tray)

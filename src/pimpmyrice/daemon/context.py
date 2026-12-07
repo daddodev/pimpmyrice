@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import inspect
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pimpmyrice.args import process_args
+from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     MODULES_DIR,
@@ -20,19 +23,87 @@ from pimpmyrice.theme import ThemeManager
 from pimpmyrice_daemon.events import WebSocketHub
 from pimpmyrice_daemon.watcher import ConfigDirWatchdog
 
+if TYPE_CHECKING:
+    from pimpmyrice_daemon.tray import TrayIcon
+
 log = logging.getLogger(__name__)
+
+_APPLY_SIGNATURE = inspect.signature(ThemeManager.apply_theme)
+
+
+class _ApplyReportingThemeManager(ThemeManager):
+    """Calls `on_applied` with the palette of every successful apply.
+
+    Every apply goes through apply_theme, whether it starts from the CLI, the
+    API, the file watcher, `gen --apply`, `random` or a mode change, so the tray
+    follows the palette the modules last got.
+    """
+
+    on_applied: Callable[[Palette | None], None] | None = None
+
+    async def apply_theme(self, *args: Any, **kwargs: Any) -> None:
+        bound = _APPLY_SIGNATURE.bind(self, *args, **kwargs)
+        arguments = bound.arguments
+        # nothing awaits between here and gen_theme_dict, so this is the palette
+        # the modules get, even if the watcher reloads the theme mid-apply
+        palette = self.palette_for(
+            arguments.get("theme_name"),
+            arguments.get("mode_name"),
+            arguments.get("palette_name"),
+        )
+        await super().apply_theme(*args, **kwargs)
+        # an apply limited to some modules, like the watcher's module reloads,
+        # leaves the rest of the desktop as it was. `module install` applies to
+        # its one module without apply_theme, so it leaves the tray alone too.
+        if self.on_applied is not None and not arguments.get("include_modules"):
+            self.on_applied(palette)
+
+    def palette_for(
+        self,
+        theme_name: str | None,
+        mode_name: str | None,
+        palette_name: str | None,
+    ) -> Palette | None:
+        """The palette an apply with these arguments uses, picked like gen_theme_dict."""
+        if palette_name:
+            return self.palettes.get(palette_name)
+        theme = self.themes.get(theme_name or self.config.theme or "")
+        if theme is None or not theme.modes:
+            return None
+        mode = theme.modes.get(mode_name or self.config.mode)
+        mode = mode or next(iter(theme.modes.values()))
+        if isinstance(mode.palette, LinkPalette):
+            return self.palettes.get(mode.palette.from_global)
+        return mode.palette
 
 
 class DaemonContext:
     """Owns ThemeManager state and daemon side-effects."""
 
-    def __init__(self) -> None:
-        self.tm = ThemeManager()
+    def __init__(self, tray: TrayIcon | None = None) -> None:
+        self.tm = _ApplyReportingThemeManager()
+        self.tm.on_applied = self.theme_applied
         self.hub = WebSocketHub()
         self.watcher: ConfigDirWatchdog | None = None
+        self.tray = tray
+        # palette of the last apply, starting with the saved theme's
+        self.applied_palette = self.tm.palette_for(None, None, None)
+        self.refresh_tray()
 
     def to_json(self, value: Any) -> Any:
         return jsonable_encoder(value)
+
+    def refresh_tray(self) -> None:
+        if self.tray is None:
+            return
+        try:
+            # with no theme set, as after deleting the current one, the tray
+            # goes back to the default colors
+            self.tray.set_palette(
+                self.applied_palette if self.tm.config.theme else None
+            )
+        except Exception:
+            log.exception("error while recoloring the tray icon")
 
     async def start(self) -> None:
         if self.watcher is not None:
@@ -53,6 +124,10 @@ class DaemonContext:
                 "config": self.to_json(self.tm.config),
             }
         )
+
+    def theme_applied(self, palette: Palette | None) -> None:
+        self.applied_palette = palette
+        self.refresh_tray()
 
     async def emit_theme_applied(self) -> None:
         await self.hub.broadcast(
@@ -105,6 +180,7 @@ class DaemonContext:
 
     async def delete_theme(self, name: str) -> None:
         await self.tm.delete_theme(name)
+        self.refresh_tray()
         await self.emit_themes_changed()
         await self.emit_config()
 
@@ -125,6 +201,8 @@ class DaemonContext:
 
     async def run_cli_command(self, args: dict[str, Any]) -> None:
         await process_args(self.tm, args)
+        # applies recolor the tray themselves; this catches `theme delete`
+        self.refresh_tray()
         await self.emit_config()
 
     async def on_filesystem_event(self, path: Path, event_type: str) -> None:

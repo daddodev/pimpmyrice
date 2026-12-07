@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 from contextlib import asynccontextmanager
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -18,6 +18,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pimpmyrice_daemon.api import build_v1_router
 from pimpmyrice_daemon.context import DaemonContext
+
+if TYPE_CHECKING:
+    from pimpmyrice_daemon.tray import TrayIcon
 
 
 # Origins of the Tauri app (desktop and Android) and its Vite dev server.
@@ -139,8 +142,10 @@ def create_app(ctx: DaemonContext) -> FastAPI:
     return app
 
 
-async def run_server(host: str = "127.0.0.1", port: int = 5000) -> None:
-    ctx = DaemonContext()
+async def run_server(
+    host: str = "127.0.0.1", port: int = 5000, tray: TrayIcon | None = None
+) -> None:
+    ctx = DaemonContext(tray=tray)
     app = create_app(ctx)
 
     config = uvicorn.Config(app, host=host, port=port)
