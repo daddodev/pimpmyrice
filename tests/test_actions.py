@@ -83,6 +83,20 @@ async def test_path_variables_stay_out_of_the_theme_dict(
 
 
 @pytest.mark.asyncio
+async def test_template_name_renders_inside_templates(
+    mm: ModuleManager, tmp_path: Path
+) -> None:
+    file = {**FILE, "template": "{{ variant | default('') }}/out.txt.j2"}
+    add(mm, "act_template", {"on_events": {"theme_apply": [file]}})
+
+    states = await mm.run_modules(AttrDict(out=str(tmp_path)))
+
+    assert states["act_template"] == ModuleState.COMPLETED
+    out = tmp_path / "act_template" / "out.txt"
+    assert out.read_text() == str(MODULES_DIR / "act_template")
+
+
+@pytest.mark.asyncio
 async def test_export_runs_only_file_actions(
     mm: ModuleManager, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

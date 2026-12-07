@@ -294,7 +294,8 @@ class FileAction(BaseAction):
 
     def template_path(self, ctx: ActionContext) -> Path:
         """The rendered template path, in the module's `templates/`."""
-        return ctx.module_dir / "templates" / ctx.render(self.template_name)
+        # Rendered whole, so a name that renders to "/x.j2" stays in templates/.
+        return Path(ctx.render(str(ctx.module_dir / "templates" / self.template_name)))
 
     def target_path(self, ctx: ActionContext) -> Path:
         """The rendered target path."""
