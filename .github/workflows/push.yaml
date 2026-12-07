@@ -4,9 +4,8 @@ on:
   push:
     branches:
       - main
+  # every base branch, so stacked PRs get CI too
   pull_request:
-    branches:
-      - main
 
 jobs:
   setup:
