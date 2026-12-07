@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -120,16 +121,23 @@ def test_dump_keeps_the_subfolder_with_a_relative_theme_path(
     assert dump_theme_for_file(theme)["wallpaper"]["path"] == "sub/wall.png"
 
 
-@pytest.mark.asyncio
-async def test_rename_follows_a_wallpaper_written_with_dotdot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    themes_dir = tmp_path / "themes"
-    old_dir = themes_dir / "old"
-    old_dir.mkdir(parents=True)
-    (old_dir / "wall.png").write_bytes(b"image")
-    (old_dir / "theme.json").write_text(json.dumps({"wallpaper": "../old/wall.png"}))
+THEME_FILE = "theme.json"
 
+
+def write_theme_file(theme_dir: Path, data: dict[str, Any]) -> None:
+    theme_dir.mkdir(parents=True, exist_ok=True)
+    (theme_dir / THEME_FILE).write_text(json.dumps(data))
+
+
+def read_theme_file(theme_dir: Path) -> Any:
+    return json.loads((theme_dir / THEME_FILE).read_text())
+
+
+async def rename_old_to_new(
+    themes_dir: Path, wallpaper: str, monkeypatch: pytest.MonkeyPatch
+) -> ThemeManager:
+    old_dir = themes_dir / "old"
+    write_theme_file(old_dir, {"wallpaper": wallpaper})
     tm = ThemeManager()
     monkeypatch.setattr(theme_module, "THEMES_DIR", themes_dir)
     tm.themes = {"old": tm.parse_theme(old_dir)}
@@ -137,6 +145,78 @@ async def test_rename_follows_a_wallpaper_written_with_dotdot(
     await tm.rename_theme("old", "new")
 
     assert not old_dir.exists()
+    return tm
+
+
+def test_dotdot_after_a_symlink_is_copied_from_where_it_leads(
+    theme_dir: Path, tmp_path: Path
+) -> None:
+    (theme_dir / "wall.png").write_bytes(b"theme")
+    child = tmp_path / "outside" / "child"
+    child.mkdir(parents=True)
+    (child.parent / "wall.png").write_bytes(b"outside")
+    (theme_dir / "link").symlink_to(child)
+
+    result = import_image(theme_dir / "link" / ".." / "wall.png", theme_dir)
+
+    assert result == theme_dir / "wall_2.png"
+    assert result.read_bytes() == b"outside"
+
+
+def test_absolute_image_in_a_relative_theme_dir_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    wallpaper = tmp_path / "themes" / "foo" / "sub" / "wall.png"
+    wallpaper.parent.mkdir(parents=True)
+    wallpaper.write_bytes(b"image")
+
+    assert import_image(wallpaper, Path("themes/foo")) == wallpaper
+
+
+@pytest.mark.asyncio
+async def test_rename_follows_a_wallpaper_written_with_dotdot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    themes_dir = tmp_path / "themes"
+    (themes_dir / "old").mkdir(parents=True)
+    (themes_dir / "old" / "wall.png").write_bytes(b"image")
+
+    tm = await rename_old_to_new(themes_dir, "../old/wall.png", monkeypatch)
+
     assert tm.themes["new"].wallpaper.path == themes_dir / "new" / "wall.png"
-    saved = json.loads((themes_dir / "new" / "theme.json").read_text())
-    assert saved["wallpaper"] == {"path": "wall.png"}
+    assert read_theme_file(themes_dir / "new")["wallpaper"] == {"path": "wall.png"}
+
+
+@pytest.mark.asyncio
+async def test_rename_keeps_the_image_behind_a_symlink_and_dotdot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    themes_dir = tmp_path / "themes"
+    old_dir = themes_dir / "old"
+    old_dir.mkdir(parents=True)
+    (old_dir / "wall.png").write_bytes(b"theme")
+    child = tmp_path / "outside" / "child"
+    child.mkdir(parents=True)
+    (child.parent / "wall.png").write_bytes(b"outside")
+    (old_dir / "link").symlink_to(child)
+
+    tm = await rename_old_to_new(themes_dir, "link/../wall.png", monkeypatch)
+
+    assert tm.themes["new"].wallpaper.path.read_bytes() == b"outside"
+
+
+@pytest.mark.asyncio
+async def test_rename_with_a_relative_themes_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    wallpaper = tmp_path / "themes" / "old" / "sub" / "wall.png"
+    wallpaper.parent.mkdir(parents=True)
+    wallpaper.write_bytes(b"image")
+
+    tm = await rename_old_to_new(Path("themes"), str(wallpaper), monkeypatch)
+
+    assert tm.themes["new"].wallpaper.path.read_bytes() == b"image"
+    saved = read_theme_file(Path("themes/new"))
+    assert saved["wallpaper"] == {"path": "sub/wall.png"}

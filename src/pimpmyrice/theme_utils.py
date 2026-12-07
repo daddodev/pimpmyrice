@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import filecmp
 import logging
-import os
 import shutil
 import string
 import unicodedata
@@ -272,15 +271,9 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         },
     )
 
-    # absolute and normalized, without following symlinks, so a relative
-    # theme path and an absolute wallpaper path still compare
-    theme_dir = os.path.abspath(theme.path)
-
     def file_path(path: str) -> str:
-        p = Path(os.path.abspath(path))
-        if p.is_relative_to(theme_dir):
-            return p.relative_to(theme_dir).as_posix()
-        return p.name
+        relative = path_in_dir(Path(path), theme.path)
+        return relative.as_posix() if relative is not None else Path(path).name
 
     for mode in dump["modes"].values():
         if not mode["style"]:
@@ -620,6 +613,28 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     return n
 
 
+def path_in_dir(path: Path, directory: Path) -> Path | None:
+    """
+    Return `path` relative to `directory` when it lies inside it.
+
+    The paths are read as written, made absolute but not resolved, so a
+    symlinked themes folder or wallpaper counts where the theme points. A
+    path with `..` counts as outside: after a symlink, `..` can lead anywhere.
+
+    Args:
+        path (Path): Path to check.
+        directory (Path): Directory it may be in.
+
+    Returns:
+        Path | None: The relative path, or None when `path` is outside.
+    """
+    path, directory = path.absolute(), directory.absolute()
+    if not path.is_relative_to(directory):
+        return None
+    relative = path.relative_to(directory)
+    return None if ".." in relative.parts else relative
+
+
 def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     """
     Ensure a wallpaper image resides in the theme directory.
@@ -629,9 +644,8 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     and the same content is reused. Otherwise the image is copied under a
     free name.
 
-    "Inside" is decided on the paths as written, with `..` collapsed and
-    symlinks not followed, so a symlinked themes folder or wallpaper keeps
-    the image where the theme points.
+    "Inside" is decided by `path_in_dir`: symlinks are not followed, and a
+    path with `..` counts as outside, so it is copied in or reused.
 
     Args:
         wallpaper (Path): Path to the wallpaper image.
@@ -643,7 +657,7 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     if not wallpaper.is_file():
         raise FileNotFoundError(f'file not found at "{wallpaper}"')
 
-    if Path(os.path.normpath(wallpaper)).is_relative_to(os.path.normpath(theme_dir)):
+    if path_in_dir(wallpaper, theme_dir) is not None:
         return wallpaper
 
     dest = theme_dir / wallpaper.name
