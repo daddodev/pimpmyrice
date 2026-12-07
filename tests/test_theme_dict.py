@@ -14,6 +14,10 @@ def layer(name: str) -> Style:
     return {f"set_by_{key}": name for key in LAYERS[LAYERS.index(name) :]}
 
 
+def build_styles() -> dict[str, Style]:
+    return {name: layer(name) for name in ("theme_global", "mode_global", "extra")}
+
+
 def build(**overrides: Any) -> Any:
     sources: dict[str, Any] = {
         "theme": example_theme(
@@ -23,9 +27,7 @@ def build(**overrides: Any) -> Any:
         ),
         "mode_name": "dark",
         "base_style": layer("base"),
-        "styles": {
-            name: layer(name) for name in ("theme_global", "mode_global", "extra")
-        },
+        "styles": build_styles(),
         "palettes": {"other": palette("#ff0000")},
         **overrides,
     }
@@ -41,6 +43,17 @@ def test_layers_merge_in_order() -> None:
     assert theme_dict.theme_name == "layered"
     assert theme_dict.mode == "dark"
     assert theme_dict.wallpaper.path == EXAMPLE
+
+
+def test_base_style_overrides_the_metadata_and_later_styles_win() -> None:
+    theme_dict = build(
+        base_style={"mode": "from the base style"},
+        styles={**build_styles(), "first": {"k": 1}, "second": {"k": 2}},
+        styles_names=["first", "second"],
+    )
+
+    assert theme_dict.mode == "from the base style"
+    assert theme_dict.k == 2
 
 
 def test_palette_comes_from_the_mode_a_link_or_the_override() -> None:
