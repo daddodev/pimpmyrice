@@ -60,20 +60,6 @@ def serialize_logrecord(log_record: logging.LogRecord) -> str:
     return json.dumps(log_dict)
 
 
-def deserialize_logrecord(json_str: str) -> logging.LogRecord:
-    """
-    Deserialize a JSON string into a LogRecord.
-
-    Args:
-        json_str (str): JSON-encoded LogRecord data.
-
-    Returns:
-        logging.LogRecord: Reconstructed record.
-    """
-    log_dict: dict[str, Any] = json.loads(json_str)
-    return logrecord_from_dict(log_dict)
-
-
 def logrecord_from_dict(log_dict: dict[str, Any]) -> logging.LogRecord:
     """
     Build a LogRecord from a dict made by `serialize_logrecord`.

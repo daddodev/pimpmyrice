@@ -364,27 +364,6 @@ def save_yaml(file: Path, data: dict[str, Any], schema_ref: str | None = None) -
     write_atomic(file, dump_yaml(file, data, schema_ref))
 
 
-def load_json(file: Path) -> dict[str, Any]:
-    """
-    Load a JSON file into a dict and strip $schema.
-
-    Args:
-        file (Path): Path to JSON file.
-
-    Returns:
-        dict[str, Any]: Parsed data.
-    """
-    with open(file, encoding="utf-8") as f:
-        data = json.load(f)
-
-        if data is None:
-            data = {}
-
-        data.pop("$schema", None)
-
-        return data  # type: ignore
-
-
 def save_json(file: Path, data: dict[str, Any]) -> None:
     """
     Save a dict to JSON.

@@ -28,11 +28,6 @@ def _has_old_syntax(data: dict[str, Any]) -> bool:
     return bool(old_keys & data.keys())
 
 
-def _is_init_action(action: dict[str, Any]) -> bool:
-    """Check if action should be in module_install."""
-    return action.get("action", "") in ("link", "append")
-
-
 def _migrate_python_action(action: dict[str, Any], module_name: str) -> dict[str, Any]:
     """Migrate old PythonAction syntax to new syntax."""
     if "function" in action and "py_file_path" not in action:

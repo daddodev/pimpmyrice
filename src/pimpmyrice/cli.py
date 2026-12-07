@@ -117,7 +117,7 @@ async def run_command(args: dict[str, Any]) -> None:
         await process_edit_args(args)
         return
 
-    server_running, server_pid = is_locked(SERVER_PID_FILE)
+    server_running, _ = is_locked(SERVER_PID_FILE)
 
     if server_running:
         send_to_server(args)

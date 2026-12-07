@@ -36,7 +36,7 @@ def kmeans(
     indices = np.random.choice(len(points), num_clusters, replace=False)
     cluster_centers = points[indices]
 
-    for iteration in range(max_iter):
+    for _ in range(max_iter):
         distances = np.linalg.norm(points[:, np.newaxis] - cluster_centers, axis=2)
         labels = np.argmin(distances, axis=1)
 

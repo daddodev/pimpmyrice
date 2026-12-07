@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
-import subprocess
-import types
-from typing import TYPE_CHECKING, Any, Generator, Union
+from typing import TYPE_CHECKING, Any, Generator
 
 from docopt import (
     Argument,
@@ -161,10 +158,6 @@ class CommandParams:
         return self.repr(0)
 
 
-class DocoptCompletionException(Exception):
-    """Custom exception for docopt completion errors."""
-
-
 def build_command_tree(pattern: Any, cmd_params: "CommandParams") -> "CommandParams":
     """
     Recursively fill command tree from a docopt pattern object.
@@ -193,39 +186,6 @@ def build_command_tree(pattern: Any, cmd_params: "CommandParams") -> "CommandPar
     elif type(pattern) in [Argument]:
         cmd_params.arguments.append(pattern.name)
     return cmd_params
-
-
-def get_usage(cmd: str) -> str:
-    """
-    Run a command with --help and extract its usage.
-
-    Args:
-        cmd (str): Command to execute.
-
-    Returns:
-        str: Usage string.
-
-    Raises:
-        DocoptCompletionException: If execution fails or returns non-zero.
-    """
-    error_message = f"Failed to run '{cmd} --help'"
-    try:
-        cmd_process = subprocess.Popen(
-            [cmd, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-    except OSError:
-        raise DocoptCompletionException(f"{error_message} : command does not exist")
-    usage = bytes()
-    while True:
-        nextline = cmd_process.stdout.readline()  # type: ignore
-        if len(nextline) == 0 and cmd_process.poll() is not None:
-            break
-        usage += nextline
-    if cmd_process.returncode != 0:
-        raise DocoptCompletionException(
-            f"{error_message} : command returned {cmd_process.returncode}"
-        )
-    return usage.decode("ascii")
 
 
 def get_options_descriptions(doc: str) -> Generator[tuple[str, str], None, None]:
@@ -257,79 +217,8 @@ def get_options_descriptions(doc: str) -> Generator[tuple[str, str], None, None]
             yield s, sanitize_line(description)
 
 
-def parse_params(cmd: str) -> tuple["CommandParams", dict[str, str]]:
-    """
-    Build a parameter tree and option descriptions for a command.
-
-    Args:
-        cmd (str): Command to inspect.
-
-    Returns:
-        tuple[CommandParams, dict[str, str]]: Tree and option help mapping.
-    """
-    usage = get_usage(cmd)
-    options = parse_defaults(usage)
-    pattern = parse_pattern(formal_usage(printable_usage(usage)), options)
-    param_tree = CommandParams()
-    build_command_tree(pattern, param_tree)
-    return param_tree, dict(get_options_descriptions(usage))
-
-
-class CompletionGenerator:
-    """Completion file generator base class."""
-
-    def _write_to_file(self, file_path: str, completion_file_content: str) -> None:
-        if not os.access(os.path.dirname(file_path), os.W_OK):
-            print(
-                "Skipping file {file_path}, no permissions".format(file_path=file_path)
-            )
-            return
-        try:
-            with open(file_path, "w", encoding="utf-8") as fd:
-                fd.write(completion_file_content)
-        except IOError:
-            print("Failed to write {file_path}".format(file_path=file_path))
-            return
-        print("Completion file written to {file_path}".format(file_path=file_path))
-
-    def get_name(self) -> str:
-        raise NotImplementedError()
-
-    def get_completion_path(self) -> str:
-        raise NotImplementedError()
-
-    def get_completion_filepath(
-        self, cmd: str
-    ) -> Union[str, Generator[str, None, None]]:
-        raise NotImplementedError()
-
-    def get_completion_file_content(
-        self, cmd: str, param_tree: Any, option_help: dict[str, str]
-    ) -> str:
-        raise NotImplementedError()
-
-    def completion_path_exists(self) -> bool:
-        return os.path.exists(self.get_completion_path())
-
-    def generate(self, cmd: str, param_tree: Any, option_help: dict[str, str]) -> None:
-        completion_file_content = self.get_completion_file_content(
-            cmd, param_tree, option_help
-        )
-        file_paths = self.get_completion_filepath(cmd)
-        if not isinstance(file_paths, types.GeneratorType):
-            file_paths = [file_paths]  # type: ignore
-        for file_path in file_paths:
-            self._write_to_file(file_path, completion_file_content)
-
-
-class ZshCompletion(CompletionGenerator):
-    """Base class for generating ZSH completion files."""
-
-    def get_completion_path(self) -> str:
-        return "."
-
-    def get_completion_filepath(self, cmd: str) -> str:
-        return os.path.join(self.get_completion_path(), f"_{cmd}")
+class ZshCompletion:
+    """Generates the content of a ZSH completion file."""
 
     def create_opt_menu(self, opts: list[str], option_help: dict[str, str]) -> str:
         if not opts:
@@ -429,20 +318,6 @@ class ZshCompletion(CompletionGenerator):
             cmd, param_tree, option_help
         )
         return FILE_TEMPLATE.format(cmd, completion_file_inner_content)
-
-
-class OhMyZshCompletion(ZshCompletion):
-    def get_name(self) -> str:
-        return "ZSH with oh-my-zsh"
-
-    def get_completion_path(self) -> str:
-        return os.path.expanduser("~/.oh-my-zsh")
-
-    def get_completion_filepath(self, cmd: str) -> str:
-        completion_path = os.path.expanduser("~/.oh-my-zsh/completions")
-        if not os.path.exists(completion_path):
-            os.makedirs(completion_path)
-        return os.path.join(completion_path, f"_{cmd}")
 
 
 # END FROM infi.docopt_completion

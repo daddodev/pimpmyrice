@@ -555,13 +555,3 @@ def get_palettes() -> dict[str, GlobalPalette]:
             log.exception(e)
             log.error(f'Failed to load palette "{file.stem}"')
     return palettes
-
-
-def palette_display_string(colors: Any) -> str:
-    circles = []
-    for i in range(16):
-        circles.append(f"[{Color(colors[f'color{i}']).hex}]🔘[/]")
-
-    palette_string = " ".join(circles[0:8]) + "\r\n" + " ".join(circles[8:])
-
-    return palette_string
