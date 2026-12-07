@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
 import os
+import sys
 import time
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import psutil
 from typing_extensions import TypeVar
@@ -27,16 +31,63 @@ class Timer:
         return time.perf_counter() - self.start
 
 
+T = TypeVar("T")
+
+
+async def run_in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """
+    Run a blocking function in a thread and return its result.
+
+    A thread cannot be stopped. On cancellation `asyncio.to_thread` raises at
+    once and leaves the function running, so a caller could release a lock
+    while the function still writes files. Here a cancelled caller first
+    waits for the function to return, then gets the CancelledError.
+
+    Args:
+        fn (Callable[..., T]): Blocking function.
+        *args (Any): Positional arguments for `fn`.
+        **kwargs (Any): Keyword arguments for `fn`.
+
+    Returns:
+        T: What `fn` returns.
+    """
+
+    def call() -> T:
+        try:
+            return fn(*args, **kwargs)
+        except StopIteration as e:
+            # futures refuse StopIteration; before Python 3.12 the await hangs
+            raise RuntimeError(f"function raised {e!r}") from e
+
+    # A future, not a task: asyncio.run cancels the tasks left when it ends.
+    future = asyncio.get_running_loop().run_in_executor(
+        None, partial(contextvars.copy_context().run, call)
+    )
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            try:
+                await asyncio.wait([future])
+            except asyncio.CancelledError:
+                pass
+        # nobody reads the result now; an exception would be logged as
+        # never retrieved
+        if not future.cancelled():
+            future.exception()
+        raise
+
+
 class AttrDict(dict[str, Any]):
     """
     Dict allowing attribute accessing values using keys as attributes.
 
+    Dict methods win over keys with the same name: use `d["items"]` for those.
     Allows deep-merging with `+` operator.
     Values in `other` take precedence over values in `self`.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        self.__dict__ = self
         super().__init__(*args, **kwargs)
 
         for k in self:
@@ -47,6 +98,21 @@ class AttrDict(dict[str, Any]):
         if isinstance(value, dict):
             value = AttrDict(value)
         super().__setitem__(key, value)
+
+    def __getattr__(self, key: str) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(key) from None
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        self[key] = value
+
+    def __delattr__(self, key: str) -> None:
+        try:
+            del self[key]
+        except KeyError:
+            raise AttributeError(key) from None
 
     def __add__(self, other: DictOrAttrDict) -> AttrDict:
         """
@@ -83,6 +149,9 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     """
     Check if a process is running by name or PID (mutually exclusive).
 
+    A name matches the process name, the basename of its executable or of its
+    first argument, and the `.{name}-wrapped` name of Nix wrappers.
+
     Args:
         name (str | None): Process name to look for.
         pid (int | None): Process ID to look for.
@@ -96,51 +165,198 @@ def is_process_running(name: str | None = None, pid: int | None = None) -> bool:
     if (not name and not pid) or (name and pid):
         raise Exception("provide either process pid or name")
 
-    attr = "name" if name else "pid"
-    val = name if name else pid
+    if pid:
+        return pid > 0 and psutil.pid_exists(pid)
 
-    for proc in psutil.process_iter([attr]):
-        if proc.info[attr] == val:
+    wrapped = f".{name}-wrapped"
+    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+        try:
+            info = proc.info
+            candidates = {info["name"]}
+            if info["exe"]:
+                candidates.add(os.path.basename(info["exe"]))
+            if info["cmdline"]:
+                candidates.add(os.path.basename(info["cmdline"][0]))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        if name in candidates or wrapped in candidates:
             return True
     return False
 
 
+# fds of the locks this process holds. A forked child closes its copies, so it
+# does not keep a lock alive after the holder dies.
+_held_lock_fds: set[int] = set()
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _close_held_locks_in_child() -> None:
+    # Closing only drops the child's reference. Unlocking would release the
+    # parent's lock, because both fds share one open file description.
+    for fd in _held_lock_fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    _held_lock_fds.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_close_held_locks_in_child)
+
+
+# Windows locks a byte far past the PID, because its byte-range locks are
+# mandatory and would otherwise block readers of the PID at offset 0.
+_WIN_LOCK_OFFSET = 1 << 30
+_MAX_PID = (1 << 31) - 1
+
+
+def _try_lock(fd: int, exclusive: bool) -> bool:
+    """Take a non-blocking lock on `fd`. Returns False if another holds it."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    import fcntl
+
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _read_pid(fd: int) -> int:
+    """Read the holder PID from `fd`, or 0 if it cannot be read or parsed."""
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        pid = int(os.read(fd, 32).decode("ascii").strip())
+    except (OSError, ValueError):
+        return 0
+    return pid if 0 < pid <= _MAX_PID else 0
+
+
 def is_locked(lockfile: Path) -> tuple[bool, int]:
     """
-    Determine whether a lockfile is held by a live process.
+    Determine whether a process holds the lock on `lockfile`.
+
+    Probes the OS advisory lock that `Lock` takes, so a stale file or a PID
+    reused by another process never counts as locked.
 
     Args:
-        lockfile (Path): Path to lockfile containing the holder PID.
+        lockfile (Path): Path to the lockfile.
 
     Returns:
-        tuple[bool, int]: (locked, pid). If unlocked, pid is 0.
+        tuple[bool, int]: (locked, pid). pid is 0 if unlocked or unreadable.
     """
-    if lockfile.exists():
-        with open(lockfile, "r", encoding="utf-8") as f:
-            file_pid = int(f.read())
-
-        if is_process_running(pid=file_pid):
-            return True, file_pid
-
-        lockfile.unlink()
-    return False, 0
+    try:
+        fd = os.open(lockfile, os.O_RDONLY | _O_NOFOLLOW)
+    except OSError:
+        return False, 0
+    try:
+        try:
+            free = _try_lock(fd, exclusive=False)
+        except OSError as e:
+            log.debug(f'could not probe "{lockfile}": {e}')
+            return False, 0
+        if not free and sys.platform == "win32":
+            # msvcrt has no shared lock, so an overlapping probe from another
+            # process looks like a holder. Probes are brief; retry past them.
+            for _ in range(2):
+                time.sleep(0.01)
+                try:
+                    free = _try_lock(fd, exclusive=False)
+                except OSError:
+                    break
+                if free:
+                    break
+        if free:
+            _unlock(fd)
+            return False, 0
+        return True, _read_pid(fd)
+    finally:
+        os.close(fd)
 
 
 class Lock:
-    """Simple PID file lock context manager."""
+    """
+    Exclusive lock on a file holding the holder's PID.
+
+    Uses an OS advisory lock, which the OS releases when the holder exits,
+    however it exits. The file is never deleted: deleting it would let a new
+    process lock a fresh file while another still holds the old one.
+    """
 
     def __init__(self, lockfile: Path) -> None:
         self.lockfile = lockfile
+        self._fd: int | None = None
+        self._pid = 0
 
     def __enter__(self) -> None:
-        """Create the lock by writing current PID to the lockfile."""
-        pid = os.getpid()
-        with open(self.lockfile, "w", encoding="utf-8") as f:
-            f.write(str(pid))
+        """Take the lock, retrying briefly, then write the PID."""
+        try:
+            # no symlinks: locking truncates the file
+            fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o644)
+        except PermissionError as e:
+            # usually left behind by `sudo pimp`
+            culprit = self.lockfile if self.lockfile.exists() else self.lockfile.parent
+            raise PermissionError(
+                f'cannot open lock file "{self.lockfile}": {e.strerror}. '
+                f'Another user, for example root, probably owns "{culprit}".'
+            ) from e
+        try:
+            # Retry briefly so a concurrent `is_locked` probe, which holds the
+            # lock for microseconds, does not fail acquisition.
+            deadline = time.monotonic() + 0.2
+            while not _try_lock(fd, exclusive=True):
+                if time.monotonic() >= deadline:
+                    raise Exception(
+                        f'"{self.lockfile.name}" is held by process {_read_pid(fd)}'
+                    )
+                time.sleep(0.02)
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
+        self._pid = os.getpid()
+        _held_lock_fds.add(fd)
 
     def __exit__(self, *_: Any) -> None:
-        """Release the lock by removing the lockfile."""
-        self.lockfile.unlink()
+        """Clear the PID and release the lock."""
+        fd, self._fd = self._fd, None
+        # A forked child closed its copy at fork; the number may now belong
+        # to another file, and unlocking would release the parent's lock.
+        if fd is None or os.getpid() != self._pid:
+            return
+        _held_lock_fds.discard(fd)
+        try:
+            os.ftruncate(fd, 0)
+            _unlock(fd)
+        finally:
+            os.close(fd)
 
 
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:

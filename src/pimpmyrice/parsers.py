@@ -122,9 +122,8 @@ def parse_module(module_path: Path) -> Module:
 
     module = Module(**data, name=module_name)
 
-    if CLIENT_OS not in module.os:
-        module.enabled = False
-        log.warning(f'module "{module.name}" disabled: not compatible with {CLIENT_OS}')
+    if not module.compatible:
+        log.warning(f'module "{module.name}" skipped: not compatible with {CLIENT_OS}')
 
     return module
 
@@ -133,12 +132,13 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
     """
     Remove empty/default values from module dump for cleaner YAML output.
 
-    Removes:
+    Callers dump with `exclude_defaults=True`, which drops action defaults.
+    This also removes:
     - enabled: true (default)
     - os with all OS values (default)
     - Empty on_events sub-fields
     - Empty scripts dict
-    - Empty lists and dicts
+    - Empty lists and dicts, except an explicit `os` list
 
     Args:
         data: Module dump data.
@@ -158,8 +158,11 @@ def clean_module_dump(data: dict[str, Any]) -> dict[str, Any]:
             continue
 
         if key == "os":
-            if isinstance(value, list) and set(value) == set(Os):
-                continue
+            # Keep an explicit `os: []`: dropping it would make the module
+            # compatible with every OS on reload.
+            if not (isinstance(value, list) and set(value) == set(Os)):
+                cleaned[key] = value
+            continue
 
         if key == "on_events" and isinstance(value, dict):
             cleaned_on_events: dict[str, Any] = {}

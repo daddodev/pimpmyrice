@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pimpmyrice import module_utils as mutils
-from pimpmyrice.config_paths import CORE_PID_FILE, MODULES_DIR, REPOS_BASE_ADDR
+from pimpmyrice.config_paths import (
+    CLIENT_OS,
+    CORE_PID_FILE,
+    MODULES_DIR,
+    REPOS_BASE_ADDR,
+)
 from pimpmyrice.files import save_yaml
 from pimpmyrice.module_utils import (
     FileAction,
@@ -23,7 +29,7 @@ from pimpmyrice.parsers import clean_module_dump, parse_module
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
 if TYPE_CHECKING:
-    from pimpmyrice.theme_manager import ThemeManager
+    from pimpmyrice.theme import ThemeManager
 
 log = logging.getLogger(__name__)
 
@@ -124,17 +130,9 @@ class ModuleManager:
                     (include_modules and module_name not in include_modules)
                     or (exclude_modules and module_name in exclude_modules)
                     or not module.enabled
+                    or not module.compatible
+                    or not module.has_theme_actions
                 ):
-                    modules_state[module_name] = ModuleState.SKIPPED
-                    continue
-
-                # Check if module has any lifecycle actions
-                has_actions = (
-                    module.on_events.before_theme_apply
-                    or module.on_events.theme_apply
-                    or module.on_events.after_theme_apply
-                )
-                if not has_actions:
                     modules_state[module_name] = ModuleState.SKIPPED
                     continue
 
@@ -162,7 +160,9 @@ class ModuleManager:
                 mod_res = await module_context_wrapper(
                     name,
                     modules_state,
-                    self.modules[name].execute_before_theme_apply(deepcopy(theme_dict)),
+                    self.modules[name].execute_before_theme_apply(
+                        deepcopy(theme_dict), out_dir=out_dir
+                    ),
                 )
                 if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
                     continue
@@ -185,22 +185,28 @@ class ModuleManager:
             ]
             log.debug(f"running theme_apply for {len(apply_runners)} modules")
             theme_tasks = [
-                module_context_wrapper(
-                    name,
-                    modules_state,
-                    self.modules[name].execute_theme_apply(
-                        theme_dict, modules_state=modules_state, out_dir=out_dir
-                    ),
+                asyncio.create_task(
+                    module_context_wrapper(
+                        name,
+                        modules_state,
+                        self.modules[name].execute_theme_apply(
+                            theme_dict, modules_state=modules_state, out_dir=out_dir
+                        ),
+                    )
                 )
                 for name in apply_runners
             ]
 
-            for t in asyncio.as_completed(theme_tasks):
-                try:
-                    await t
-                except Exception as e:
-                    log.debug("exception:", exc_info=e)
-                    log.error(str(e))
+            try:
+                for res in await asyncio.gather(*theme_tasks, return_exceptions=True):
+                    if isinstance(res, Exception):
+                        log.debug("exception:", exc_info=res)
+                        log.error(str(res))
+            finally:
+                # On cancellation, stop every task before the lock is released.
+                for task in theme_tasks:
+                    task.cancel()
+                await asyncio.gather(*theme_tasks, return_exceptions=True)
 
             # Stage 3: after_theme_apply (sequential after theme_apply)
             after_runners = [
@@ -214,7 +220,7 @@ class ModuleManager:
                     name,
                     modules_state,
                     self.modules[name].execute_after_theme_apply(
-                        theme_dict, modules_state=modules_state
+                        theme_dict, modules_state=modules_state, out_dir=out_dir
                     ),
                 )
 
@@ -298,7 +304,7 @@ class ModuleManager:
             if name_includes and name_includes not in module.name:
                 continue
 
-            dump = module.model_dump(mode="json")
+            dump = module.model_dump(mode="json", exclude_defaults=True)
             dump = clean_module_dump(dump)
 
             save_yaml(MODULES_DIR / module.name / "module.yaml", dump)
@@ -315,6 +321,8 @@ class ModuleManager:
             None
         """
         # TODO add --bare; README, LICENSE
+
+        mutils.validate_module_name(module_name)
 
         log.debug(f'creating module "{module_name}"')
 
@@ -352,7 +360,7 @@ class ModuleManager:
         (module_path / "templates").mkdir()
         (module_path / "files").mkdir()
 
-        dump = module.model_dump(mode="json")
+        dump = module.model_dump(mode="json", exclude_defaults=True)
         dump = clean_module_dump(dump)
         save_yaml(module_path / "module.yaml", dump)
 
@@ -370,10 +378,10 @@ class ModuleManager:
 
     async def install_module(self, source: str) -> str:
         """
-        Install a module from a source (repo, folder, or short name).
+        Install a module from a git URL or a repo short name.
 
         Args:
-            source (str): Git URL, local path, or repo short name.
+            source (str): Git URL or repo short name.
 
         Returns:
             str: Installed module name.
@@ -387,28 +395,53 @@ class ModuleManager:
 
     async def clone_module(self, source: str, out_dir: str | Path = MODULES_DIR) -> str:
         """
-        Clone a module from git or local folder.
+        Clone a module from git.
 
         Args:
-            source (str): Git URL, local path, or repo short name.
+            source (str): Git URL or repo short name.
             out_dir (str | Path): Destination directory. Defaults to `MODULES_DIR`.
+                The module is loaded only when this is `MODULES_DIR`.
 
         Returns:
             str: Cloned module name.
         """
         out_dir = Path(out_dir) if out_dir else MODULES_DIR
+        local_hint = (
+            f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
+        )
 
-        if source.startswith(("git@", "http://", "https://")):
-            name = await mutils.clone_from_git(source, out_dir)
-        elif Path(source).is_absolute() or source.startswith("."):
-            name = await mutils.clone_from_folder(Path(source), out_dir)
+        # A single path component is always a remote short name, even when a
+        # folder of that name exists in the current directory.
+        short_name = False
+        if source.startswith(("http://", "https://")) or re.match(
+            r"^git@[^/:]+:", source
+        ):
+            url = source
+        elif (
+            "/" in source
+            or "\\" in source
+            or source in ("", ".", "..")
+            or source.startswith("~")
+            or Path(source).is_absolute()
+            or Path(source).drive
+        ):
+            raise Exception(f'"{source}" is a local path: {local_hint}')
         else:
             url = f"{REPOS_BASE_ADDR}/{source}"
+            short_name = True
+
+        try:
             name = await mutils.clone_from_git(url, out_dir)
+        except mutils.GitCloneError as e:
+            if short_name:
+                raise Exception(
+                    f"{e}. To install a local folder instead, {local_hint}"
+                ) from e
+            raise
 
         log.info(f'module "{name}" cloned')
 
-        if out_dir == MODULES_DIR:
+        if out_dir.resolve() == MODULES_DIR.resolve():
             module = parse_module(MODULES_DIR / name)
             self.modules[name] = module
 
@@ -471,7 +504,7 @@ class ModuleManager:
             return
 
         module.enabled = enabled
-        dump = module.model_dump(mode="json")
+        dump = module.model_dump(mode="json", exclude_defaults=True)
         dump = clean_module_dump(dump)
         save_yaml(MODULES_DIR / module.name / "module.yaml", dump)
         status = "enabled" if enabled else "disabled"
@@ -486,4 +519,6 @@ class ModuleManager:
         """
         for module_name, module in self.modules.items():
             status = "enabled" if module.enabled else "disabled"
+            if not module.compatible:
+                status += f", not compatible with {CLIENT_OS}"
             log.info(f"{module_name} ({status})")

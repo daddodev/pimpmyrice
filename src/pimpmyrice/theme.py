@@ -774,14 +774,19 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
         Install a module and apply the current theme to it.
 
         Args:
-            source (str): Module source (name, repo, or path).
+            source (str): Module source (git URL or repo short name).
 
         Returns:
             None
         """
         module_name = await self.mm.install_module(source)
+        module = self.mm.modules[module_name]
 
-        if theme_name := self.config.theme:
+        if not module.has_theme_actions:
+            log.info(f'module "{module_name}" has no theme actions, skipping apply')
+        elif not module.enabled or not module.compatible:
+            log.info(f'module "{module_name}" is disabled, skipping apply')
+        elif theme_name := self.config.theme:
             log.info(f'applying theme "{theme_name}" to "{module_name}"...')
             theme_dict = tutils.gen_theme_dict(
                 self,
