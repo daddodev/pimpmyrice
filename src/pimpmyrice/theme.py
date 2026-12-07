@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import random
 import shutil
 from importlib import resources
@@ -360,15 +359,15 @@ class ThemeManager:
             if theme_dir.exists():
                 raise FileExistsError(f'"{theme_dir}" already exists')
 
+            # copy outside images in first: then every wallpaper is a plain
+            # path inside the directory that moves
+            for wp in wallpapers:
+                wp.path = tutils.import_image(wp.path, old_dir)
             old_dir.rename(theme_dir)
             theme.name = new_name
 
-            # compared with `..` collapsed, as import_image does, so a path
-            # such as old/../old/wall.png follows the move
             for wp in wallpapers:
-                path = Path(os.path.normpath(wp.path))
-                if path.is_relative_to(os.path.normpath(old_dir)):
-                    wp.path = theme_dir / path.relative_to(os.path.normpath(old_dir))
+                wp.path = theme_dir / wp.path.absolute().relative_to(old_dir.absolute())
 
             move_thumbnails(old_name, theme.name)
         else:

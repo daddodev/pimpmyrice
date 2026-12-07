@@ -101,7 +101,7 @@ async def main():
         raise ValueError("late")
 
     task = asyncio.create_task(run_in_thread(fn))
-    await asyncio.to_thread(started.wait, 5)
+    assert await asyncio.to_thread(started.wait, 5)
     task.cancel()
     await asyncio.sleep(0.05)
     release.set()
@@ -128,5 +128,6 @@ def test_a_late_exception_is_not_reported_as_unretrieved() -> None:
         text=True,
         timeout=30,
     )
+    assert result.returncode == 0, result.stderr
     assert result.stdout == "cancelled\n", result.stderr
     assert "never retrieved" not in result.stderr
