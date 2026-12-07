@@ -123,6 +123,12 @@ def _upper_path_variables(text: str) -> str:
         if kind != "whitespace":
             located.append((kind, value, index))
 
+    # A macro or call block can take a parameter named like a path variable,
+    # which a name alone cannot tell apart from the variable.
+    for n, (kind, _, _) in enumerate(located[:-1]):
+        if kind == "block_begin" and located[n + 1][1] in ("macro", "call"):
+            return text
+
     names: list[tuple[int, str]] = []
     depth = 0
     for n, (kind, value, index) in enumerate(located):

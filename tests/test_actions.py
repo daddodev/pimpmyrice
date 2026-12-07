@@ -135,6 +135,21 @@ async def test_path_variables_leave_the_theme_dict_when_a_python_action_fails() 
 
 
 @pytest.mark.asyncio
+async def test_a_theme_key_comes_back_when_a_python_action_deletes_it() -> None:
+    theme_dict = AttrDict(HOME_DIR="from the theme")
+
+    def fn(arg: AttrDict) -> AttrDict:
+        del arg["HOME_DIR"]
+        return AttrDict(out="replacement")
+
+    res = await ActionContext.apply("act_unit", theme_dict).call(fn)
+
+    assert theme_dict == {"HOME_DIR": "from the theme"}
+    # a dict the function built keeps only the keys it holds
+    assert res == {"out": "replacement"}
+
+
+@pytest.mark.asyncio
 async def test_an_empty_python_action_result_stays_empty() -> None:
     theme_dict = AttrDict(HOME_DIR="from the theme")
 
@@ -239,6 +254,10 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
         ("{# {{ config_dir }} #}{% raw %}{{ config_dir }}{% endraw %}", None),
         ("config_dir", None),
         ("scripts/{{ config_dir", None),
+        (
+            "{% macro m(config_dir='x') %}{{ config_dir }}{% endmacro %}{{ m() }}",
+            None,
+        ),
         ("{{ CONFIG_DIR }}", None),
     ],
 )
