@@ -7,7 +7,7 @@ This repository is `pimpmyrice` on PyPI, the `pimp` CLI and the library behind i
 1. `__main__.py` calls `cli()` in `cli.py`, which parses the docopt usage in `doc.py`.
 2. `edit` runs locally without a `ThemeManager`. For any other command, if a live daemon holds the `server.pid` lock, `cli()` posts the parsed args to it and replays the log records it streams back. The daemon runs them through `args.process_args` with the core code it imported at startup.
 3. Otherwise `cli()` builds a `ThemeManager` (`theme.py`) and calls `process_args` itself.
-4. Applying a theme calls `gen_theme_dict` (`theme_utils.py`), then `ModuleManager.run_modules` (`module.py`), which runs the actions defined in `module_utils.py`.
+4. Applying a theme calls `gen_theme_dict` (`theme_utils.py`), then `ModuleManager.run_modules` (`module.py`), which hands the modules to `run_stages` (`module_utils.py`) to run their actions.
 
 `ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`pimp_daemon`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
 

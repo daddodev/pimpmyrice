@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import re
-from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +22,6 @@ from pimpmyrice.module_utils import (
     OnEvents,
     PythonAction,
     ShellAction,
-    module_context_wrapper,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module
 from pimpmyrice.theme_utils import ThemeConfig, edit_config, read_config
@@ -150,19 +147,10 @@ class ModuleManager:
         out_dir: Path | None = None,
     ) -> dict[str, ModuleState]:
         """
-        Run lifecycle actions for eligible modules.
+        Run the apply stages of eligible modules (`module_utils.run_stages`).
 
-        Execution flow:
-        1. before_theme_apply: sequential execution, can transform theme_dict
-        2. theme_apply: parallel execution, main theming actions
-        3. after_theme_apply: runs after theme_apply completes
-
-        Stages 1 and 3 run modules one at a time, ordered by their `after`
-        lists and then by name. In stage 2 a module starts once every module
-        in its `after` list has finished that stage. A listed module that
-        does not run in a stage does not hold anything up, and one that failed
-        lets its dependents run with a warning. Failed or skipped modules do
-        not execute their remaining stages.
+        Holds the core.pid lock for the whole run. Modules that are filtered
+        out, disabled, incompatible or without apply actions are skipped.
 
         Args:
             theme_dict (AttrDict): Generated theme dictionary.
@@ -183,150 +171,28 @@ class ModuleManager:
                 if m not in self.modules:
                     raise Exception(f'module "{m}" not found')
 
-            modules_state: dict[str, ModuleState] = {}
-
-            for module_name, module in self.modules.items():
-                if (
-                    (include_modules and module_name not in include_modules)
-                    or (exclude_modules and module_name in exclude_modules)
+            # The daemon can reload modules while this runs, so the run uses
+            # the modules as they were when it started.
+            names = list(self.modules)
+            modules = {
+                name: module
+                for name, module in self.modules.items()
+                if not (
+                    (include_modules and name not in include_modules)
+                    or (exclude_modules and name in exclude_modules)
                     or not module.enabled
                     or not module.compatible
                     or not module.has_theme_actions
-                ):
-                    modules_state[module_name] = ModuleState.SKIPPED
-                else:
-                    modules_state[module_name] = ModuleState.PENDING
-
-            # The daemon can reload modules while this runs, so every stage
-            # uses the modules as they were when the run started.
-            modules = {
-                name: self.modules[name]
-                for name, state in modules_state.items()
-                if state == ModuleState.PENDING
+                )
             }
             if not modules:
                 raise Exception(
                     f"no modules to run!\nSee {REPOS_BASE_ADDR} for available modules"
                 )
 
-            # Fail on a cycle before any module runs. Each stage then orders
-            # its own modules, so a module that is not in a stage does not
-            # change the name order of the others there.
-            mutils.run_order({name: module.after for name, module in modules.items()})
+            ran = await mutils.run_stages(modules, theme_dict, out_dir)
+            modules_state = {name: ran.get(name, ModuleState.SKIPPED) for name in names}
 
-            def stage_order(names: list[str]) -> list[str]:
-                return mutils.run_order({name: modules[name].after for name in names})
-
-            def eligible(name: str) -> bool:
-                """Whether `name` has not failed or been skipped in an earlier stage."""
-                return modules_state[name] not in (
-                    ModuleState.FAILED,
-                    ModuleState.SKIPPED,
-                )
-
-            warned: set[tuple[str, str]] = set()
-
-            def runnable(name: str) -> bool:
-                """Whether `name` can run, warning once about failed dependencies."""
-                if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
-                    return False
-                for dep in modules[name].after:
-                    if (
-                        modules_state.get(dep) == ModuleState.FAILED
-                        and (name, dep) not in warned
-                    ):
-                        warned.add((name, dep))
-                        log.warning(f'module "{dep}" failed, running "{name}" anyway')
-                return True
-
-            # Stage 1: before_theme_apply (sequential, transforms theme_dict)
-            before_runners = stage_order(
-                [name for name in modules if modules[name].on_events.before_theme_apply]
-            )
-            log.debug(f"running before_theme_apply for {len(before_runners)} modules")
-            for name in before_runners:
-                if not runnable(name):
-                    continue
-                mod_res = await module_context_wrapper(
-                    name,
-                    modules_state,
-                    modules[name].execute_before_theme_apply(
-                        deepcopy(theme_dict), out_dir=out_dir
-                    ),
-                )
-                if modules_state[name] in (ModuleState.FAILED, ModuleState.SKIPPED):
-                    continue
-
-                if mod_res and isinstance(mod_res, AttrDict):
-                    theme_dict = mod_res
-
-                modules_state[name] = (
-                    ModuleState.RUNNING
-                    if modules[name].on_events.theme_apply
-                    or modules[name].on_events.after_theme_apply
-                    else ModuleState.COMPLETED
-                )
-
-            # Stage 2: theme_apply (parallel, each module after its `after` list)
-            apply_runners = [
-                name
-                for name in sorted(modules)
-                if modules[name].on_events.theme_apply and eligible(name)
-            ]
-            log.debug(f"running theme_apply for {len(apply_runners)} modules")
-            finished = {name: asyncio.Event() for name in apply_runners}
-
-            async def apply(name: str) -> None:
-                try:
-                    for dep in modules[name].after:
-                        if dep in finished:
-                            await finished[dep].wait()
-                    if runnable(name):
-                        await module_context_wrapper(
-                            name,
-                            modules_state,
-                            modules[name].execute_theme_apply(
-                                theme_dict, out_dir=out_dir
-                            ),
-                        )
-                finally:
-                    finished[name].set()
-
-            theme_tasks = [asyncio.create_task(apply(name)) for name in apply_runners]
-
-            try:
-                for res in await asyncio.gather(*theme_tasks, return_exceptions=True):
-                    if isinstance(res, Exception):
-                        log.debug("exception:", exc_info=res)
-                        log.error(str(res))
-            finally:
-                # On cancellation, stop every task, including those waiting on
-                # a dependency, before the lock is released.
-                for task in theme_tasks:
-                    task.cancel()
-                await asyncio.gather(*theme_tasks, return_exceptions=True)
-
-            # Stage 3: after_theme_apply (sequential after theme_apply)
-            after_runners = stage_order(
-                [
-                    name
-                    for name in modules
-                    if modules[name].on_events.after_theme_apply and eligible(name)
-                ]
-            )
-            log.debug(f"running after_theme_apply for {len(after_runners)} modules")
-            for name in after_runners:
-                if not runnable(name):
-                    continue
-                await module_context_wrapper(
-                    name,
-                    modules_state,
-                    modules[name].execute_after_theme_apply(
-                        theme_dict, out_dir=out_dir
-                    ),
-                )
-
-            # Final state accounting
             completed = skipped = failed = 0
             for state in modules_state.values():
                 match state:

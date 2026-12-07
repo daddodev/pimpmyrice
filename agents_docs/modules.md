@@ -61,19 +61,22 @@ scripts:
 
 `wait_for` is gone. The migration moves `wait_for` actions at the start of a stage into `after` and drops them from `theme_applied` and `themes_changed`. A `wait_for` after another action in its stage fails to load with a message to use `after`.
 
-## run_modules
+## run_modules and run_stages
 
-`run_modules(theme_dict, include_modules, exclude_modules, out_dir)`:
+`ModuleManager.run_modules(theme_dict, include_modules, exclude_modules, out_dir)` owns what needs the registry:
 
 - Raises if another process holds the `core.pid` lock, and holds it until the run ends.
 - Raises on an unknown name in `include_modules` or `exclude_modules`.
 - Marks `SKIPPED` every module that is filtered out, disabled, incompatible or without actions in stages 1 to 3, and raises "no modules to run!" when none is left.
 - Takes a snapshot of the modules to run, so a daemon that reloads a module mid-run does not change the run.
-- Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning an `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
+- Hands the snapshot to `run_stages`, logs one summary line and returns `dict[str, ModuleState]` for every module it started with.
+
+`module_utils.run_stages(modules, theme_dict, out_dir)` runs the stages for a plain dict of modules and returns their states, so tests of the stage rules need no `ModuleManager`. Each module runs a stage with `Module.run_stage(stage, theme_dict, out_dir)`.
+
+- Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning a nonempty `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
 - Stages 2 and 3 give each module a copy with `modules_styles.<module name>` layered over it, when the base style has that dict.
 - A module's actions run in order. An exception marks the module `FAILED`, and a failed `if_running` check raises `IfCheckFailed`, which marks it `SKIPPED`. Either one stops that module's remaining actions and later stages, and the other modules carry on.
-- On cancellation it kills each awaited shell command with its process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before it releases the lock. A `detached: true` command is not tracked and keeps running.
-- Logs one summary line and returns `dict[str, ModuleState]`.
+- On cancellation it kills each awaited shell command with its process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before `run_modules` releases the lock. A `detached: true` command is not tracked and keeps running.
 
 `module_context_wrapper` sets the `current_module` context variable around each module, which prefixes its log lines with `[name]`.
 

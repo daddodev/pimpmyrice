@@ -566,6 +566,9 @@ ModuleScriptAction = Annotated[
 ]
 
 
+Stage = Literal["before_theme_apply", "theme_apply", "after_theme_apply"]
+
+
 class OnEvents(BaseModel):
     """Lifecycle hooks for module execution."""
 
@@ -673,30 +676,41 @@ class Module(BaseModel):
 
         log.info(f'module "{self.name}" initialized')
 
-    async def execute_before_theme_apply(
-        self, theme_dict: AttrDict, out_dir: Path | None = None
+    def stage(self, stage: Stage) -> list[ModuleLifecycleAction]:
+        """The module's actions for an apply stage."""
+        actions: list[ModuleLifecycleAction] = getattr(self.on_events, stage)
+        return actions
+
+    async def run_stage(
+        self, stage: Stage, theme_dict: AttrDict, out_dir: Path | None = None
     ) -> AttrDict:
         """
-        Run before_theme_apply actions and allow them to transform the theme dict.
-        Actions run sequentially.
+        Run the module's actions for one apply stage, in order.
 
-        The module's `modules_styles` entry is not merged on top here, since
-        the result goes to every later module; read it from
-        `theme_dict.modules_styles`.
+        In before_theme_apply the actions run on `theme_dict` itself, which
+        goes on to every later module. A `python` action changes it in place
+        or replaces it by returning a nonempty `AttrDict`. The module's
+        `modules_styles` entry is not layered there; read it from
+        `theme_dict.modules_styles`. The other stages run on a copy with that
+        entry on top, and drop what actions return.
 
         Args:
-            theme_dict (AttrDict): Input theme dictionary.
+            stage (Stage): Apply stage.
+            theme_dict (AttrDict): Theme data shared by all modules.
             out_dir (Path | None): If set, export file actions only.
 
         Returns:
-            AttrDict: Possibly modified theme dictionary.
+            AttrDict: After before_theme_apply, the theme_dict for later
+                modules. After the other stages, this module's copy.
         """
-        for action in stage_actions(self.on_events.before_theme_apply, out_dir):
-            action_res = await action.run(
-                ActionContext.apply(self.name, theme_dict, out_dir)
-            )
-            if action_res and isinstance(action_res, AttrDict):
-                theme_dict = action_res
+        passes_on = stage == "before_theme_apply"
+        if not passes_on:
+            theme_dict = self.module_theme_dict(theme_dict)
+
+        for action in stage_actions(self.stage(stage), out_dir):
+            res = await action.run(ActionContext.apply(self.name, theme_dict, out_dir))
+            if passes_on and res and isinstance(res, AttrDict):
+                theme_dict = res
 
         return theme_dict
 
@@ -720,48 +734,6 @@ class Module(BaseModel):
         if isinstance(own, dict):
             return theme_dict + own
         return deepcopy(theme_dict)
-
-    async def execute_theme_apply(
-        self,
-        theme_dict: AttrDict,
-        out_dir: Path | None = None,
-    ) -> None:
-        """
-        Run theme_apply actions for the module.
-
-        Args:
-            theme_dict (AttrDict): Theme data for rendering/actions.
-            out_dir (Path | None): If set, dump outputs instead of applying.
-
-        Returns:
-            None
-        """
-        ctx = ActionContext.apply(
-            self.name, self.module_theme_dict(theme_dict), out_dir
-        )
-        for action in stage_actions(self.on_events.theme_apply, out_dir):
-            await action.run(ctx)
-
-    async def execute_after_theme_apply(
-        self,
-        theme_dict: AttrDict,
-        out_dir: Path | None = None,
-    ) -> None:
-        """
-        Run after_theme_apply actions for the module.
-
-        Args:
-            theme_dict (AttrDict): Theme data for rendering/actions.
-            out_dir (Path | None): If set, export file actions only.
-
-        Returns:
-            None
-        """
-        ctx = ActionContext.apply(
-            self.name, self.module_theme_dict(theme_dict), out_dir
-        )
-        for action in stage_actions(self.on_events.after_theme_apply, out_dir):
-            await action.run(ctx)
 
 
 def export_path(target: Path, out_dir: Path) -> Path:
@@ -869,6 +841,148 @@ def run_order(after: dict[str, list[str]]) -> list[str]:
         )
 
     return order
+
+
+async def run_stages(
+    modules: dict[str, Module], theme_dict: AttrDict, out_dir: Path | None = None
+) -> dict[str, ModuleState]:
+    """
+    Run the three apply stages for `modules`.
+
+    1. before_theme_apply runs one module at a time. Each module gets a copy
+       of the theme_dict, and when it completes its copy becomes the
+       theme_dict for every later module and stage.
+    2. theme_apply runs modules in parallel. A module starts once every
+       module in its `after` list has finished this stage.
+    3. after_theme_apply runs one module at a time.
+
+    Stages 1 and 3 order their modules by their `after` lists, then by name.
+    A listed module that does not run in a stage holds nothing up, and one
+    that failed lets its dependents run with a warning. A failed or skipped
+    module runs no later stage. On cancellation every stage 2 module stops
+    before this returns.
+
+    Args:
+        modules (dict[str, Module]): Modules to run, by name.
+        theme_dict (AttrDict): Generated theme dictionary.
+        out_dir (Path | None): Export directory, None outside an export.
+
+    Returns:
+        dict[str, ModuleState]: Final state of each module in `modules`.
+
+    Raises:
+        Exception: If the `after` lists form a cycle, before any module runs.
+    """
+    states = {name: ModuleState.PENDING for name in modules}
+
+    # Fail on a cycle before any module runs. Each stage then orders its own
+    # modules, so a module that is not in a stage does not change the name
+    # order of the others there.
+    run_order({name: module.after for name, module in modules.items()})
+
+    def stage_order(names: list[str]) -> list[str]:
+        return run_order({name: modules[name].after for name in names})
+
+    def eligible(name: str) -> bool:
+        """Whether `name` has not failed or been skipped in an earlier stage."""
+        return states[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
+
+    warned: set[tuple[str, str]] = set()
+
+    def runnable(name: str) -> bool:
+        """Whether `name` can run, warning once about failed dependencies."""
+        if not eligible(name):
+            return False
+        for dep in modules[name].after:
+            if states.get(dep) == ModuleState.FAILED and (name, dep) not in warned:
+                warned.add((name, dep))
+                log.warning(f'module "{dep}" failed, running "{name}" anyway')
+        return True
+
+    # Stage 1: before_theme_apply (sequential, transforms theme_dict)
+    before_runners = stage_order(
+        [name for name in modules if modules[name].on_events.before_theme_apply]
+    )
+    log.debug(f"running before_theme_apply for {len(before_runners)} modules")
+    for name in before_runners:
+        if not runnable(name):
+            continue
+        mod_res = await module_context_wrapper(
+            name,
+            states,
+            modules[name].run_stage(
+                "before_theme_apply", deepcopy(theme_dict), out_dir
+            ),
+        )
+        if not eligible(name):
+            continue
+
+        if mod_res and isinstance(mod_res, AttrDict):
+            theme_dict = mod_res
+
+        states[name] = (
+            ModuleState.RUNNING
+            if modules[name].on_events.theme_apply
+            or modules[name].on_events.after_theme_apply
+            else ModuleState.COMPLETED
+        )
+
+    # Stage 2: theme_apply (parallel, each module after its `after` list)
+    apply_runners = [
+        name
+        for name in sorted(modules)
+        if modules[name].on_events.theme_apply and eligible(name)
+    ]
+    log.debug(f"running theme_apply for {len(apply_runners)} modules")
+    finished = {name: asyncio.Event() for name in apply_runners}
+
+    async def apply(name: str) -> None:
+        try:
+            for dep in modules[name].after:
+                if dep in finished:
+                    await finished[dep].wait()
+            if runnable(name):
+                await module_context_wrapper(
+                    name,
+                    states,
+                    modules[name].run_stage("theme_apply", theme_dict, out_dir),
+                )
+        finally:
+            finished[name].set()
+
+    theme_tasks = [asyncio.create_task(apply(name)) for name in apply_runners]
+
+    try:
+        for res in await asyncio.gather(*theme_tasks, return_exceptions=True):
+            if isinstance(res, Exception):
+                log.debug("exception:", exc_info=res)
+                log.error(str(res))
+    finally:
+        # On cancellation, stop every task, including those waiting on a
+        # dependency, before the caller releases its lock.
+        for task in theme_tasks:
+            task.cancel()
+        await asyncio.gather(*theme_tasks, return_exceptions=True)
+
+    # Stage 3: after_theme_apply (sequential after theme_apply)
+    after_runners = stage_order(
+        [
+            name
+            for name in modules
+            if modules[name].on_events.after_theme_apply and eligible(name)
+        ]
+    )
+    log.debug(f"running after_theme_apply for {len(after_runners)} modules")
+    for name in after_runners:
+        if not runnable(name):
+            continue
+        await module_context_wrapper(
+            name,
+            states,
+            modules[name].run_stage("after_theme_apply", theme_dict, out_dir),
+        )
+
+    return states
 
 
 def validate_module_name(name: str) -> None:
