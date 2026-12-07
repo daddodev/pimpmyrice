@@ -38,7 +38,13 @@ from pimpmyrice.template import (
     parse_keyword_template,
     process_keyword_template,
 )
-from pimpmyrice.utils import AttrDict, DictOrAttrDict, get_thumbnail
+from pimpmyrice.utils import (
+    AttrDict,
+    DictOrAttrDict,
+    closest_name,
+    get_thumbnail,
+    not_found,
+)
 
 log = logging.getLogger(__name__)
 
@@ -439,12 +445,12 @@ def gen_theme_dict(
             missing, or a reference does not resolve.
     """
     if mode_name not in theme.modes:
-        raise Exception(f'mode "{mode_name}" not found in theme "{theme.name}"')
+        raise not_found("mode", mode_name, theme.modes, where=f'theme "{theme.name}"')
     global_styles = styles
 
     def global_style(name: str) -> Style:
         if name not in global_styles:
-            raise Exception(f'global style "{name}" not found in {list(global_styles)}')
+            raise not_found("style", name, global_styles)
         return global_styles[name]
 
     layers: list[Style] = []
@@ -461,16 +467,14 @@ def gen_theme_dict(
         if palette_name in palettes:
             palette = palettes[palette_name]
         else:
-            raise Exception(f'palette "{palette_name}" not found')
+            raise not_found("palette", palette_name, palettes)
     else:
         mode_palette = theme.modes[mode_name].palette
         if isinstance(mode_palette, LinkPalette):
             from_global = mode_palette.from_global
 
             if from_global not in palettes:
-                raise Exception(
-                    f'global palette "{from_global}" not found in {list(palettes)}'
-                )
+                raise not_found("palette", from_global, palettes)
 
             palette = palettes[from_global]
         else:
@@ -525,7 +529,12 @@ def resolve_mode_name(theme: Theme, mode_name: str) -> str:
     if not theme.modes:
         raise Exception(f'theme "{theme.name}" has no modes')
     new_mode = next(iter(theme.modes))
-    log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
+    hint = ""
+    if suggestion := closest_name(mode_name, theme.modes):
+        hint = f' (did you mean "{suggestion}"?)'
+    log.warning(
+        f'theme "{theme.name}" has no "{mode_name}" mode{hint}, applying "{new_mode}"'
+    )
     return new_mode
 
 

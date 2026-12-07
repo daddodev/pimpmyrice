@@ -1,0 +1,333 @@
+"""
+Start, stop and inspect the daemon.
+
+This module imports none of the daemon's dependencies, so `pimp daemon`
+works, and says what to install, without the daemon extra.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from importlib.metadata import version
+from importlib.util import find_spec
+from typing import Any, NoReturn
+
+from pimpmyrice.config_paths import (
+    LOGS_DIR,
+    PIMP_RUNTIME_DIR,
+    SERVER_ADDRESS_FILE,
+    SERVER_PID_FILE,
+)
+from pimpmyrice.results import DaemonStatus
+from pimpmyrice.utils import is_locked
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 5000
+DAEMON_LOG_FILE = LOGS_DIR / "daemon.log"
+
+# the packages of the daemon extra that the daemon cannot run without
+_REQUIRED = ("fastapi", "uvicorn", "watchdog")
+_INSTALL_HINT = (
+    "the daemon needs the daemon extra: run "
+    '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
+)
+_START_TIMEOUT = 15.0
+_STOP_TIMEOUT = 10.0
+
+
+def write_address(host: str, port: int, tray: bool) -> None:
+    """
+    Record where this daemon listens. The daemon calls it holding its lock.
+
+    Args:
+        host (str): Host the daemon binds.
+        port (int): Port the daemon binds.
+        tray (bool): Whether the daemon shows a tray icon.
+
+    Returns:
+        None
+    """
+    from pimpmyrice.files import write_atomic
+
+    data = {
+        "host": host,
+        "port": port,
+        "tray": tray,
+        "pid": os.getpid(),
+        "version": version("pimpmyrice"),
+        "started": time.time(),
+    }
+    write_atomic(SERVER_ADDRESS_FILE, json.dumps(data))
+
+
+def remove_address() -> None:
+    """Remove the address file, as the daemon exits."""
+    SERVER_ADDRESS_FILE.unlink(missing_ok=True)
+
+
+def read_address(pid: int) -> dict[str, Any]:
+    """
+    The address file of the daemon with this PID.
+
+    Args:
+        pid (int): PID of the process that holds the daemon's lock.
+
+    Returns:
+        dict[str, Any]: The file's data, or {} when it is missing, unreadable
+            or written by another process, such as a daemon that crashed or
+            one that predates the file.
+    """
+    try:
+        data = json.loads(SERVER_ADDRESS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("pid") != pid:
+        return {}
+    return data
+
+
+def connect_host(host: str) -> str:
+    """
+    The host a client on this machine connects to, for a daemon bound to `host`.
+
+    Args:
+        host (str): Host the daemon binds. A wildcard address means loopback.
+
+    Returns:
+        str: Host name or address.
+    """
+    if host in ("", "0.0.0.0"):
+        return "127.0.0.1"
+    if host == "::":
+        return "::1"
+    return host
+
+
+def connect_url(host: str, port: int) -> str:
+    """
+    The URL a client on this machine uses to reach a daemon.
+
+    Args:
+        host (str): Host the daemon binds.
+        port (int): Port the daemon binds.
+
+    Returns:
+        str: Base URL, such as "http://127.0.0.1:5000".
+    """
+    host = connect_host(host)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
+def daemon_address() -> tuple[str, int]:
+    """
+    Where the running daemon listens.
+
+    Returns:
+        tuple[str, int]: Host and port from the address file, or the defaults
+            for a daemon that wrote none.
+    """
+    _, pid = is_locked(SERVER_PID_FILE)
+    data = read_address(pid)
+    host = data.get("host")
+    port = data.get("port")
+    if isinstance(host, str) and isinstance(port, int):
+        return host, port
+    return DEFAULT_HOST, DEFAULT_PORT
+
+
+def status() -> DaemonStatus:
+    """
+    Whether the daemon runs, with its PID, address, version and uptime.
+
+    Returns:
+        DaemonStatus: The daemon's state.
+    """
+    running, pid = is_locked(SERVER_PID_FILE)
+    if not running:
+        return DaemonStatus(running=False)
+
+    data = read_address(pid)
+    host = data.get("host")
+    port = data.get("port")
+    found_version = data.get("version")
+    started = data.get("started")
+    return DaemonStatus(
+        running=True,
+        pid=pid or None,
+        host=host if isinstance(host, str) else None,
+        port=port if isinstance(port, int) else None,
+        version=found_version if isinstance(found_version, str) else None,
+        uptime=(
+            max(0.0, time.time() - started)
+            if isinstance(started, (int, float))
+            else None
+        ),
+    )
+
+
+def daemon_argv(host: str, port: int, tray: bool, verbose: bool) -> list[str]:
+    """
+    The command that runs the daemon with this interpreter.
+
+    Args:
+        host (str): Host to bind.
+        port (int): Port to bind.
+        tray (bool): Whether to show the tray icon.
+        verbose (bool): Whether to log at debug level.
+
+    Returns:
+        list[str]: The command line.
+    """
+    argv = [sys.executable, "-m", "pimpmyrice.daemon", "--host", host]
+    argv += ["--port", str(port)]
+    if not tray:
+        argv.append("--no-tray")
+    if verbose:
+        argv.append("--verbose")
+    return argv
+
+
+def _check_can_start() -> None:
+    running, pid = is_locked(SERVER_PID_FILE)
+    if running:
+        raise Exception(f"the daemon is already running (pid {pid})")
+    if any(find_spec(package) is None for package in _REQUIRED):
+        raise Exception(_INSTALL_HINT)
+
+
+def _reachable(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((connect_host(host), port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def start(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
+    """
+    Start the daemon in the background and wait until it accepts connections.
+
+    Its output goes to `DAEMON_LOG_FILE`, which each start overwrites.
+
+    Args:
+        host (str): Host to bind.
+        port (int): Port to bind.
+        tray (bool): Whether to show the tray icon.
+        verbose (bool): Whether to log at debug level.
+
+    Returns:
+        DaemonStatus: The started daemon.
+
+    Raises:
+        Exception: If it already runs, the daemon extra is missing, or it
+            exits or does not answer within 15 seconds.
+    """
+    _check_can_start()
+    PIMP_RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
+    detach: dict[str, Any]
+    if sys.platform == "win32":
+        detach = {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.DETACHED_PROCESS
+        }
+    else:
+        detach = {"start_new_session": True}
+    with open(DAEMON_LOG_FILE, "wb") as output:
+        process = subprocess.Popen(
+            daemon_argv(host, port, tray, verbose),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            **detach,
+        )
+
+    deadline = time.monotonic() + _START_TIMEOUT
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise Exception(
+                f"the daemon exited with status {process.returncode}, "
+                f'see "{DAEMON_LOG_FILE}"'
+            )
+        current = status()
+        if current.port is not None and _reachable(host, port):
+            return current
+        time.sleep(0.1)
+    raise Exception(
+        f'the daemon did not start in {_START_TIMEOUT:.0f} s, see "{DAEMON_LOG_FILE}"'
+    )
+
+
+def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
+    """
+    Replace this process with the daemon.
+
+    Args:
+        host (str): Host to bind.
+        port (int): Port to bind.
+        tray (bool): Whether to show the tray icon.
+        verbose (bool): Whether to log at debug level.
+    """
+    _check_can_start()
+    argv = daemon_argv(host, port, tray, verbose)
+    if sys.platform == "win32":
+        # Windows has no exec: os.execv starts a new process and exits
+        sys.exit(subprocess.call(argv))
+    os.execv(argv[0], argv)
+
+
+def stop() -> int:
+    """
+    Stop the daemon and wait until it releases its lock.
+
+    Returns:
+        int: The PID of the stopped daemon.
+
+    Raises:
+        Exception: If it does not run, is still starting, or does not stop
+            within 10 seconds.
+    """
+    running, pid = is_locked(SERVER_PID_FILE)
+    if not running:
+        raise Exception("the daemon is not running")
+    # is_locked returns pid 0 while the daemon is still writing its PID;
+    # os.kill(0, ...) would signal this whole process group
+    if pid <= 0:
+        raise Exception("the daemon is starting, try again")
+
+    os.kill(pid, signal.SIGTERM)
+
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        if not is_locked(SERVER_PID_FILE)[0]:
+            return pid
+        time.sleep(0.1)
+    raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
+
+
+def previous_settings() -> tuple[str, int, bool]:
+    """
+    The host, port and tray setting of the running daemon, for a restart.
+
+    Returns:
+        tuple[str, int, bool]: The running daemon's settings, or the defaults.
+    """
+    _, pid = is_locked(SERVER_PID_FILE)
+    data = read_address(pid)
+    host = data.get("host")
+    port = data.get("port")
+    tray = data.get("tray")
+    return (
+        host if isinstance(host, str) else DEFAULT_HOST,
+        port if isinstance(port, int) else DEFAULT_PORT,
+        tray if isinstance(tray, bool) else True,
+    )

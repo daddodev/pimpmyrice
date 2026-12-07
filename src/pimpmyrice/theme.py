@@ -10,7 +10,7 @@ import rich.pretty
 
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
-from pimpmyrice.colors import GlobalPalette, get_palettes
+from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette, get_palettes
 from pimpmyrice.completions import generate_shell_suggestions
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
@@ -26,6 +26,17 @@ from pimpmyrice.migrations import (
 )
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
+from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
+from pimpmyrice.results import (
+    ApplyResult,
+    ExportResult,
+    ModuleRun,
+    NameListResult,
+    PaletteColor,
+    ThemeListResult,
+    ThemeShowResult,
+    ThemeSummary,
+)
 from pimpmyrice.theme_store import ThemeStore, read_theme
 from pimpmyrice.theme_utils import (
     Mode,
@@ -35,7 +46,7 @@ from pimpmyrice.theme_utils import (
     get_palette_generators,
     parse_colors_in_style,
 )
-from pimpmyrice.utils import Timer
+from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +65,33 @@ def _new_export_file(path: Path) -> BinaryIO:
         return open(path, "xb")
     except FileExistsError:
         raise Exception(f'another file action already exported "{path}"') from None
+
+
+def palette_colors(palette: Palette | None) -> list[PaletteColor]:
+    """
+    A palette's colors in a fixed order: normal, primary and secondary pairs,
+    then the 16 terminal colors.
+
+    Args:
+        palette (Palette | None): The palette, or None for no colors.
+
+    Returns:
+        list[PaletteColor]: The colors with their names, such as "normal.bg".
+    """
+    if palette is None:
+        return []
+    colors = [
+        PaletteColor(
+            name=f"{pair}.{side}", hex=getattr(getattr(palette, pair), side).hex
+        )
+        for pair in ("normal", "primary", "secondary")
+        for side in ("bg", "fg")
+    ]
+    colors += [
+        PaletteColor(name=f"term.color{i}", hex=getattr(palette.term, f"color{i}").hex)
+        for i in range(16)
+    ]
+    return colors
 
 
 class ThemeManager:
@@ -214,7 +252,7 @@ class ThemeManager:
         name: str | None = None,
         tags: set[str] | None = None,
         apply: bool = False,
-    ) -> None:
+    ) -> str:
         """
         Generate a theme from an image and optionally apply it.
 
@@ -225,7 +263,7 @@ class ThemeManager:
             apply (bool): Apply after generation. Defaults to False.
 
         Returns:
-            None
+            str: The new theme's name.
         """
         if image.startswith(("http://", "https://")):
             file = await asyncio.to_thread(download_file, image)
@@ -250,6 +288,8 @@ class ThemeManager:
         if apply:
             await self.apply_theme(theme.name)
 
+        return theme.name
+
     async def rename_theme(
         self,
         theme_name: str,
@@ -266,7 +306,7 @@ class ThemeManager:
             None
         """
         if theme_name not in self.themes:
-            raise Exception(f'theme "{theme_name}" not found')
+            raise not_found("theme", theme_name, self.themes)
 
         # a copy, so a failed save leaves the loaded theme as it was
         theme = self.themes[theme_name].model_copy(deep=True)
@@ -325,7 +365,7 @@ class ThemeManager:
         if names:
             for theme_name in names:
                 if theme_name not in self.themes:
-                    raise Exception(f'theme "{theme_name}" not found')
+                    raise not_found("theme", theme_name, self.themes)
 
         for theme in self.themes.values():
             if names and theme.name not in names:
@@ -385,7 +425,8 @@ class ThemeManager:
         include_modules: list[str] | None = None,
         exclude_modules: list[str] | None = None,
         print_theme_dict: bool = False,
-    ) -> None:
+        progress: ProgressSink = no_progress,
+    ) -> ApplyResult:
         """
         Generate the theme dict and run modules to apply the theme.
 
@@ -397,22 +438,36 @@ class ThemeManager:
             include_modules (list[str] | None): Modules allowlist. Defaults to None.
             exclude_modules (list[str] | None): Modules denylist. Defaults to None.
             print_theme_dict (bool): Log generated dict. Defaults to False.
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
-            None
+            ApplyResult: The theme, the mode and how each module ended.
         """
+        timer = Timer()
         if not theme_name:
             if not self.config.theme:
                 raise Exception("No current theme")
             theme_name = self.config.theme
         elif theme_name not in self.themes:
-            raise Exception(f'theme "{theme_name}" not found')
+            raise not_found("theme", theme_name, self.themes)
 
         # config.mode keeps the requested mode when the theme lacks it
         requested_mode = mode_name or self.config.mode
         mode_name = tutils.resolve_mode_name(self.themes[theme_name], requested_mode)
 
-        log.info(f'applying theme "{theme_name}" {mode_name}...')
+        log.debug(f'applying theme "{theme_name}" {mode_name}...')
+
+        runs: dict[str, ModuleRun] = {}
+
+        def record(event: ModuleProgress) -> None:
+            if event.status != "started":
+                runs[event.module] = ModuleRun(
+                    name=event.module,
+                    status=event.status,
+                    elapsed=event.elapsed,
+                    error=event.error,
+                )
+            progress(event)
 
         states = await self._run_theme(
             theme_name,
@@ -422,6 +477,7 @@ class ThemeManager:
             include_modules=include_modules,
             exclude_modules=exclude_modules,
             print_theme_dict=print_theme_dict,
+            progress=record,
         )
         completed = sum(s == ModuleState.COMPLETED for s in states.values())
         failed = sum(s == ModuleState.FAILED for s in states.values())
@@ -431,13 +487,14 @@ class ThemeManager:
 
         self.config_file.save_theme_and_mode(theme_name, requested_mode)
 
-        if failed:
-            plural = "module" if failed == 1 else "modules"
-            log.warning(
-                f'theme "{theme_name}" {mode_name} applied, {failed} {plural} failed'
-            )
-        else:
-            log.info(f'theme "{theme_name}" {mode_name} applied')
+        log.debug(f'theme "{theme_name}" {mode_name} applied, {failed} failed')
+
+        return ApplyResult(
+            theme=theme_name,
+            mode=mode_name,
+            elapsed=timer.elapsed,
+            modules=[runs[name] for name in sorted(runs)],
+        )
 
     async def _run_theme(
         self,
@@ -449,6 +506,7 @@ class ThemeManager:
         exclude_modules: list[str] | None = None,
         out_dir: Path | None = None,
         print_theme_dict: bool = False,
+        progress: ProgressSink = no_progress,
     ) -> dict[str, ModuleState]:
         """
         Build the theme_dict and run the modules with it.
@@ -465,6 +523,7 @@ class ThemeManager:
             exclude_modules (list[str] | None): Modules denylist.
             out_dir (Path | None): Export directory. Defaults to None.
             print_theme_dict (bool): Log the theme_dict. Defaults to False.
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
             dict[str, ModuleState]: Final state of each module.
@@ -492,6 +551,7 @@ class ThemeManager:
             include_modules=include_modules,
             exclude_modules=exclude_modules,
             out_dir=out_dir,
+            progress=progress,
         )
 
     async def set_random_theme(
@@ -505,7 +565,8 @@ class ThemeManager:
         include_tags: set[str] | None = None,
         exclude_tags: set[str] | None = None,
         print_theme_dict: bool = False,
-    ) -> None:
+        progress: ProgressSink = no_progress,
+    ) -> ApplyResult:
         """
         Apply a random theme matching optional filters.
 
@@ -519,9 +580,10 @@ class ThemeManager:
             include_tags (set[str] | None): Include tags filter. Defaults to None.
             exclude_tags (set[str] | None): Exclude tags filter. Defaults to None.
             print_theme_dict (bool): Log generated dict. Defaults to False.
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
-            None
+            ApplyResult: The applied theme.
         """
         themes_list: list[Theme] = []
 
@@ -544,7 +606,7 @@ class ThemeManager:
             raise Exception("no theme found")
 
         theme_name = random.choice(themes_list).name
-        await self.apply_theme(
+        return await self.apply_theme(
             theme_name,
             mode_name=mode_name,
             styles_names=styles_names,
@@ -552,36 +614,43 @@ class ThemeManager:
             include_modules=include_modules,
             exclude_modules=exclude_modules,
             print_theme_dict=print_theme_dict,
+            progress=progress,
         )
 
-    async def toggle_mode(self) -> None:
+    async def toggle_mode(self, progress: ProgressSink = no_progress) -> ApplyResult:
         """
         Toggle between light and dark modes for the current theme.
 
+        Args:
+            progress (ProgressSink): Gets each module's progress.
+
         Returns:
-            None
+            ApplyResult: The applied theme.
         """
         if not self.config.theme:
             raise Exception("no theme set")
 
         mode_name = "light" if self.config.mode == "dark" else "dark"
 
-        await self.apply_theme(mode_name=mode_name)
+        return await self.apply_theme(mode_name=mode_name, progress=progress)
 
-    async def set_mode(self, mode_name: str) -> None:
+    async def set_mode(
+        self, mode_name: str, progress: ProgressSink = no_progress
+    ) -> ApplyResult:
         """
         Set the current mode and apply it.
 
         Args:
             mode_name (str): Mode name (e.g., "light" or "dark").
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
-            None
+            ApplyResult: The applied theme.
         """
         if not self.config.theme:
             raise Exception("no theme set")
 
-        return await self.apply_theme(mode_name=mode_name)
+        return await self.apply_theme(mode_name=mode_name, progress=progress)
 
     async def add_tags(self, themes_names: list[str], tags: set[str]) -> None:
         """
@@ -596,7 +665,7 @@ class ThemeManager:
         """
         for theme_name in themes_names:
             if theme_name not in self.themes:
-                log.error(f'theme "{theme_name}" not found')
+                log.error(str(not_found("theme", theme_name, self.themes)))
                 continue
 
             theme = self.themes[theme_name]
@@ -622,7 +691,7 @@ class ThemeManager:
 
         for theme_name in themes_names:
             if theme_name not in self.themes:
-                log.error(f'theme "{theme_name}" not found')
+                log.error(str(not_found("theme", theme_name, self.themes)))
                 continue
 
             theme = self.themes[theme_name]
@@ -633,61 +702,125 @@ class ThemeManager:
                     await self.save_theme(theme, theme.name)
                     log.info(f'tag "{tag}" removed from theme "{theme.name}"')
 
-    async def list_themes(self) -> None:
+    async def list_themes(self) -> ThemeListResult:
         """
-        Log all themes and their tags.
+        List the themes with their modes and tags.
 
         Returns:
-            None
+            ThemeListResult: The themes, sorted by name, and the current one.
         """
-        log.info("\nNAME\t\t\tTAGS\n")
-        for theme in self.themes.values():
-            log.info(f"{theme.name:10}\t\t{', '.join(theme.tags)}")
+        return ThemeListResult(
+            current=self.config.theme,
+            themes=[
+                ThemeSummary(
+                    name=theme.name, modes=list(theme.modes), tags=sorted(theme.tags)
+                )
+                for _, theme in sorted(self.themes.items())
+            ],
+        )
 
-    async def list_tags(self) -> None:
+    async def list_tags(self) -> NameListResult:
         """
-        Log all known tags.
-
-        Returns:
-            None
-        """
-        log.info("\n".join(self.tags))
-
-    async def list_modes(self) -> None:
-        """
-        Log the modes of the current theme.
+        List the tags the themes use.
 
         Returns:
-            None
+            NameListResult: The tags, sorted.
+        """
+        return NameListResult(of="tag", names=sorted(self.tags))
+
+    async def list_modes(self) -> NameListResult:
+        """
+        List the modes of the current theme.
+
+        Returns:
+            NameListResult: The modes, in theme order, and the current one.
         """
         if not self.config.theme:
             raise Exception("no theme set")
 
         if self.config.theme not in self.themes:
-            raise Exception(f'theme "{self.config.theme}" not found')
+            raise not_found("theme", self.config.theme, self.themes)
 
-        for mode in self.themes[self.config.theme].modes:
-            log.info(mode)
+        modes = list(self.themes[self.config.theme].modes)
+        current = self.config.mode if self.config.mode in modes else None
+        return NameListResult(of="mode", names=modes, current=current)
 
-    async def list_palettes(self) -> None:
+    async def list_palettes(self) -> NameListResult:
         """
-        Log all known palettes.
+        List the global palettes.
 
         Returns:
-            None
+            NameListResult: The palettes, sorted.
         """
-        for palette in self.palettes:
-            log.info(f"{palette}")
+        return NameListResult(of="palette", names=sorted(self.palettes))
 
-    async def list_styles(self) -> None:
+    async def list_styles(self) -> NameListResult:
         """
-        Log all known styles.
+        List the global styles.
 
         Returns:
-            None
+            NameListResult: The styles, sorted.
         """
-        for style in self.styles:
-            log.info(f"{style}")
+        return NameListResult(of="style", names=sorted(self.styles))
+
+    def palette_of(self, theme_name: str, mode_name: str) -> Palette | None:
+        """
+        The palette a theme's mode uses, following a link to a global palette.
+
+        Args:
+            theme_name (str): A loaded theme.
+            mode_name (str): A mode of that theme.
+
+        Returns:
+            Palette | None: The palette, or None when a link points nowhere.
+        """
+        palette = self.themes[theme_name].modes[mode_name].palette
+        if isinstance(palette, LinkPalette):
+            return self.palettes.get(palette.from_global)
+        return palette
+
+    async def show_theme(
+        self, theme_name: str | None = None, mode_name: str | None = None
+    ) -> ThemeShowResult:
+        """
+        Describe a theme in one mode: wallpaper, palette, tags, modes, styles.
+
+        Args:
+            theme_name (str | None): Theme name. Defaults to the current one.
+            mode_name (str | None): Mode name. Defaults to the config's mode.
+
+        Returns:
+            ThemeShowResult: The theme as it looks in that mode.
+        """
+        if not theme_name:
+            if not self.config.theme:
+                raise Exception("no theme set")
+            theme_name = self.config.theme
+        elif theme_name not in self.themes:
+            raise not_found("theme", theme_name, self.themes)
+
+        theme = self.themes[theme_name]
+        if mode_name and mode_name not in theme.modes:
+            raise not_found("mode", mode_name, theme.modes, f'theme "{theme_name}"')
+        mode_name = tutils.resolve_mode_name(theme, mode_name or self.config.mode)
+        mode = theme.modes[mode_name]
+
+        styles = [
+            name
+            for style in (theme.style, mode.style)
+            if isinstance(name := style.get("from_global"), str)
+        ]
+        wallpaper = mode.wallpaper or theme.wallpaper
+        return ThemeShowResult(
+            name=theme_name,
+            mode=mode_name,
+            modes=list(theme.modes),
+            tags=sorted(theme.tags),
+            wallpaper=str(wallpaper.path),
+            palette=palette_colors(self.palette_of(theme_name, mode_name)),
+            styles=styles,
+            current=theme_name == self.config.theme,
+        )
 
     async def export_theme(
         self,
@@ -699,7 +832,7 @@ class ThemeManager:
         include_modules: list[str] | None = None,
         exclude_modules: list[str] | None = None,
         print_theme_dict: bool = False,
-    ) -> None:
+    ) -> ExportResult:
         """
         Export a theme by running modules and copying assets to a directory.
 
@@ -714,10 +847,10 @@ class ThemeManager:
             print_theme_dict (bool): Log generated dict. Defaults to False.
 
         Returns:
-            None
+            ExportResult: The directory the export wrote.
         """
         if theme_name not in self.themes:
-            raise Exception(f'theme "{theme_name}" not found')
+            raise not_found("theme", theme_name, self.themes)
 
         mode_name = tutils.resolve_mode_name(
             self.themes[theme_name], mode_name or self.config.mode
@@ -767,6 +900,7 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
             f.write(readme.encode())
 
         log.info(f'theme "{theme_name}" exported to {dump_dir}')
+        return ExportResult(path=str(dump_dir))
 
     async def install_module(self, source: str) -> None:
         """

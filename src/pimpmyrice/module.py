@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from pimpmyrice import module_utils as mutils
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
-    CLIENT_OS,
     CORE_PID_FILE,
     MODULES_DIR,
     REPOS_BASE_ADDR,
@@ -24,7 +23,9 @@ from pimpmyrice.module_utils import (
     PythonAction,
     ShellAction,
 )
-from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
+from pimpmyrice.progress import ProgressSink, no_progress
+from pimpmyrice.results import ModuleListResult, ModuleSummary
+from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked, not_found
 
 if TYPE_CHECKING:
     from pimpmyrice.theme import ThemeManager
@@ -108,6 +109,7 @@ class ModuleManager:
         include_modules: list[str] | None = None,
         exclude_modules: list[str] | None = None,
         out_dir: Path | None = None,
+        progress: ProgressSink = no_progress,
     ) -> dict[str, ModuleState]:
         """
         Run the apply stages of eligible modules (`module_utils.run_stages`).
@@ -120,6 +122,7 @@ class ModuleManager:
             include_modules (list[str] | None): Allowlist of module names.
             exclude_modules (list[str] | None): Denylist of module names.
             out_dir (Path | None): Optional output directory for exports.
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
             dict[str, ModuleState]: Final state of each module.
@@ -132,7 +135,7 @@ class ModuleManager:
 
             for m in [*(include_modules or []), *(exclude_modules or [])]:
                 if m not in self.modules:
-                    raise Exception(f'module "{m}" not found')
+                    raise not_found("module", m, self.modules)
 
             # The daemon can reload modules while this runs, so the run uses
             # the modules as they were when it started.
@@ -153,7 +156,7 @@ class ModuleManager:
                     f"no modules to run!\nSee {REPOS_BASE_ADDR} for available modules"
                 )
 
-            ran = await mutils.run_stages(modules, theme_dict, out_dir)
+            ran = await mutils.run_stages(modules, theme_dict, out_dir, progress)
             modules_state = {name: ran.get(name, ModuleState.SKIPPED) for name in names}
 
             completed = skipped = failed = 0
@@ -166,7 +169,7 @@ class ModuleManager:
                     case ModuleState.FAILED:
                         failed += 1
 
-            log.info(
+            log.debug(
                 f"{len(modules_state)} modules finished in {timer.elapsed:.2f} sec: "
                 f"{completed} completed, {skipped} skipped, {failed} failed"
             )
@@ -198,7 +201,7 @@ class ModuleManager:
             None
         """
         if module_name not in self.modules:
-            raise Exception(f'module "{module_name}" not found')
+            raise not_found("module", module_name, self.modules)
 
         module = self.modules[module_name]
         await module.execute_script(script, tm, *args, **kwargs)
@@ -226,7 +229,7 @@ class ModuleManager:
         if names:
             for module_name in names:
                 if module_name not in self.modules:
-                    raise Exception(f'module "{module_name}" not found')
+                    raise not_found("module", module_name, self.modules)
 
         for module in self.modules.values():
             if names and module.name not in names:
@@ -431,7 +434,7 @@ class ModuleManager:
             None
         """
         if module_name not in self.modules:
-            raise Exception(f'module "{module_name}" not found')
+            raise not_found("module", module_name, self.modules)
 
         module = self.modules[module_name]
         await module.execute_init()
@@ -447,7 +450,7 @@ class ModuleManager:
             None
         """
         if module_name not in self.modules:
-            raise Exception(f'module "{module_name}" not found')
+            raise not_found("module", module_name, self.modules)
 
         module = self.modules[module_name]
 
@@ -471,7 +474,7 @@ class ModuleManager:
             None
         """
         if module_name not in self.modules:
-            raise Exception(f'module "{module_name}" not found')
+            raise not_found("module", module_name, self.modules)
 
         changed = self.config_file.set_disabled(module_name, not enabled)
         status = "enabled" if enabled else "disabled"
@@ -480,15 +483,21 @@ class ModuleManager:
         else:
             log.info(f'module "{module_name}" is already {status}')
 
-    async def list_modules(self) -> None:
+    async def list_modules(self) -> ModuleListResult:
         """
-        Log registered modules with enabled/disabled status.
+        List the modules with their state and origin.
 
         Returns:
-            None
+            ModuleListResult: The modules, sorted by name.
         """
-        for module_name, module in self.modules.items():
-            status = "enabled" if module.enabled else "disabled"
-            if not module.compatible:
-                status += f", not compatible with {CLIENT_OS}"
-            log.info(f"{module_name} ({status})")
+        return ModuleListResult(
+            modules=[
+                ModuleSummary(
+                    name=name,
+                    enabled=module.enabled,
+                    compatible=module.compatible,
+                    origin=mutils.module_origin(MODULES_DIR / name),
+                )
+                for name, module in sorted(self.modules.items())
+            ]
+        )

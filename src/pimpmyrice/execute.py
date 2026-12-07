@@ -1,0 +1,182 @@
+"""
+Run a command on a ThemeManager.
+
+`execute` is the only way commands run, in the CLI process and in the
+daemon alike.
+"""
+
+from __future__ import annotations
+
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+from typing_extensions import assert_never
+
+from pimpmyrice import commands as c
+from pimpmyrice import daemon_control
+from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.progress import ProgressSink, no_progress
+from pimpmyrice.results import GenResult, InfoResult, Result
+from pimpmyrice.theme import ThemeManager, palette_colors
+
+
+def _apply_kwargs(options: c.ApplyOptions) -> dict[str, Any]:
+    """The `apply_theme` arguments every apply command shares."""
+    return {
+        "palette_name": options.palette,
+        "styles_names": options.styles or None,
+        "include_modules": options.modules or None,
+        "exclude_modules": options.exclude_modules or None,
+        "print_theme_dict": options.print_theme_dict,
+    }
+
+
+async def execute(
+    tm: ThemeManager, command: c.Command, progress: ProgressSink = no_progress
+) -> Result | None:
+    """
+    Run a command.
+
+    Args:
+        tm (ThemeManager): The theme manager to run it on.
+        command (Command): The command.
+        progress (ProgressSink): Gets each module's progress during an apply.
+
+    Returns:
+        Result | None: What the command returns, or None for commands that
+            only change state.
+    """
+    match command:
+        case c.ThemeSet():
+            return await tm.apply_theme(
+                theme_name=command.theme,
+                mode_name=command.mode,
+                progress=progress,
+                **_apply_kwargs(command),
+            )
+        case c.Random():
+            return await tm.set_random_theme(
+                mode_name=command.mode,
+                name_includes=command.name,
+                include_tags=set(command.tags) or None,
+                exclude_tags=set(command.exclude_tags) or None,
+                progress=progress,
+                **_apply_kwargs(command),
+            )
+        case c.Refresh():
+            return await tm.apply_theme(
+                mode_name=command.mode, progress=progress, **_apply_kwargs(command)
+            )
+        case c.ThemeExport():
+            return await tm.export_theme(
+                command.theme,
+                out_dir=Path(command.out_dir).absolute(),
+                mode_name=command.mode,
+                **_apply_kwargs(command),
+            )
+        case c.Gen():
+            names = [
+                await tm.generate_theme(
+                    image, name=command.name, tags=set(command.tags) or None
+                )
+                for image in command.images
+            ]
+            applied = None
+            if command.apply and names:
+                applied = await tm.apply_theme(names[-1], progress=progress)
+            return GenResult(themes=names, applied=applied)
+        case c.ThemeRename():
+            await tm.rename_theme(command.theme, command.new_name)
+        case c.ThemeDelete():
+            await tm.delete_theme(command.theme)
+        case c.ThemeList():
+            return await tm.list_themes()
+        case c.ThemeRegen():
+            await tm.rewrite_themes(regen_colors=True, names=command.themes)
+        case c.ThemeRewrite():
+            await tm.rewrite_themes(name_includes=command.name, names=command.themes)
+        case c.ThemeShow():
+            return await tm.show_theme(command.theme, command.mode)
+        case c.ModeSet():
+            return await tm.set_mode(command.mode, progress=progress)
+        case c.ModeToggle():
+            return await tm.toggle_mode(progress=progress)
+        case c.ModeList():
+            return await tm.list_modes()
+        case c.StyleList():
+            return await tm.list_styles()
+        case c.PaletteList():
+            return await tm.list_palettes()
+        case c.TagsAdd():
+            await tm.add_tags(command.themes, set(command.tags))
+        case c.TagsRemove():
+            await tm.remove_tags(command.themes, set(command.tags))
+        case c.TagsList():
+            return await tm.list_tags()
+        case c.ModuleInstall():
+            for source in command.sources:
+                await tm.install_module(source)
+        case c.ModuleClone():
+            for source in command.sources:
+                await tm.mm.clone_module(source, out_dir=command.out or MODULES_DIR)
+        case c.ModuleInit():
+            await tm.mm.init_module(command.module)
+        case c.ModuleScript():
+            await tm.mm.run_module_script(
+                tm, command.module, command.script, script_args=command.args
+            )
+        case c.ModuleCreate():
+            await tm.mm.create_module(command.module)
+        case c.ModuleDelete():
+            for name in command.modules:
+                await tm.mm.delete_module(name)
+        case c.ModuleEnable():
+            for name in command.modules:
+                await tm.mm.set_enabled(name, True)
+        case c.ModuleDisable():
+            for name in command.modules:
+                await tm.mm.set_enabled(name, False)
+        case c.ModuleList():
+            return await tm.mm.list_modules()
+        case c.ModuleRewrite():
+            await tm.mm.rewrite_modules(
+                name_includes=command.name, names=command.modules
+            )
+        case c.Info():
+            return info(tm)
+        case _:
+            assert_never(command)
+    return None
+
+
+def info(tm: ThemeManager) -> InfoResult:
+    """
+    The current theme, its palette, the counts and the daemon's state.
+
+    Args:
+        tm (ThemeManager): The theme manager.
+
+    Returns:
+        InfoResult: The state at a glance.
+    """
+    palette = []
+    if (theme_name := tm.config.theme) and theme_name in tm.themes:
+        theme = tm.themes[theme_name]
+        if theme.modes:
+            mode_name = (
+                tm.config.mode
+                if tm.config.mode in theme.modes
+                else next(iter(theme.modes))
+            )
+            palette = palette_colors(tm.palette_of(theme_name, mode_name))
+    return InfoResult(
+        version=version("pimpmyrice"),
+        theme=tm.config.theme,
+        mode=tm.config.mode,
+        palette=palette,
+        themes=len(tm.themes),
+        modules=len(tm.mm.modules),
+        enabled_modules=sum(m.enabled for m in tm.mm.modules.values()),
+        daemon=daemon_control.status(),
+    )

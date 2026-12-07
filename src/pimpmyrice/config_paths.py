@@ -88,6 +88,8 @@ JSON_SCHEMA_DIR = PIMP_CONFIG_DIR / ".json_schemas"
 # Runtime
 CORE_PID_FILE = PIMP_RUNTIME_DIR / "core.pid"
 SERVER_PID_FILE = PIMP_RUNTIME_DIR / "server.pid"
+# the daemon's host, port, version and start time, while it runs
+SERVER_ADDRESS_FILE = PIMP_RUNTIME_DIR / "server.json"
 
 # Cache / logs
 TEMP_DOWNLOADS_DIR = PIMP_CACHE_DIR / "downloads"

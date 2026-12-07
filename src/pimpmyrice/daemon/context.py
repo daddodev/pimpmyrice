@@ -21,6 +21,7 @@ from pimpmyrice.daemon.events import WebSocketHub
 from pimpmyrice.daemon.watcher import ConfigDirWatchdog
 from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
+from pimpmyrice.results import ApplyResult
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ class _ApplyReportingThemeManager(ThemeManager):
 
     on_applied: Callable[[Palette | None], None] | None = None
 
-    async def apply_theme(self, *args: Any, **kwargs: Any) -> None:
+    async def apply_theme(self, *args: Any, **kwargs: Any) -> ApplyResult:
         bound = _APPLY_SIGNATURE.bind(self, *args, **kwargs)
         arguments = bound.arguments
         # nothing awaits between here and gen_theme_dict, so this is the palette
@@ -51,12 +52,13 @@ class _ApplyReportingThemeManager(ThemeManager):
             arguments.get("mode_name"),
             arguments.get("palette_name"),
         )
-        await super().apply_theme(*args, **kwargs)
+        result = await super().apply_theme(*args, **kwargs)
         # an apply limited to some modules, like the watcher's module reloads,
         # leaves the rest of the desktop as it was. `module install` applies to
         # its one module without apply_theme, so it leaves the tray alone too.
         if self.on_applied is not None and not arguments.get("include_modules"):
             self.on_applied(palette)
+        return result
 
     def palette_for(
         self,
