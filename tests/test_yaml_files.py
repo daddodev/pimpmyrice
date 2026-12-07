@@ -501,8 +501,7 @@ async def test_config_saves_start_from_disk(
 
     # an apply in a stale manager keeps what another process disabled
     await other.mm.set_enabled("rmw_a", False)
-    stale.config.mode = "light"
-    stale.config_file.save_theme_and_mode()
+    stale.config_file.save_theme_and_mode(stale.config.theme, "light")
     assert load_yaml(CONFIG_FILE)["disabled_modules"] == ["rmw_a"]
     assert load_yaml(CONFIG_FILE)["mode"] == "light"
     assert not stale.mm.modules["rmw_a"].enabled

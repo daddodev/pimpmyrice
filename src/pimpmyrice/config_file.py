@@ -52,8 +52,9 @@ class ConfigFile:
     config.yaml and the copy of it this process uses.
 
     `config` is the copy. It is updated in place, so code holding it sees
-    every change. This process owns `theme` and `mode` there and saves them
-    with `save_theme_and_mode`. `disabled_modules` always follows the file.
+    every change, and only after the file is saved. This process sets
+    `theme` and `mode` with `save_theme_and_mode`; `disabled_modules` always
+    follows the file.
     """
 
     def __init__(self) -> None:
@@ -86,22 +87,29 @@ class ConfigFile:
         """
         self._take(_read())
 
-    def save_theme_and_mode(self) -> None:
+    def save_theme_and_mode(self, theme: str | None, mode: str) -> None:
         """
-        Save `config.theme` and `config.mode` to the file.
+        Save the current theme and mode, then set them in `config`.
 
         The other settings keep their content on disk, which then replaces
         the copy in memory.
+
+        Args:
+            theme (str | None): Current theme, None for none.
+            mode (str): Current mode.
 
         Returns:
             None
         """
 
         def set_theme_and_mode(data: dict[str, Any]) -> None:
-            data["theme"] = self.config.theme
-            data["mode"] = self.config.mode
+            data["theme"] = theme
+            data["mode"] = mode
 
-        self._take(_edit(set_theme_and_mode))
+        saved = _edit(set_theme_and_mode)
+        self.config.theme = theme
+        self.config.mode = mode
+        self._take(saved)
 
     def set_disabled(self, module_name: str, disabled: bool) -> bool:
         """

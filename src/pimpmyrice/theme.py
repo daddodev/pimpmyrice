@@ -388,8 +388,7 @@ class ThemeManager:
             self.themes.pop(old_name)
 
             if self.config.theme == old_name:
-                self.config.theme = theme.name
-                self.config_file.save_theme_and_mode()
+                self.config_file.save_theme_and_mode(theme.name, self.config.mode)
 
         return theme.name
 
@@ -485,8 +484,7 @@ class ThemeManager:
             log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
 
         if theme_name == self.config.theme:
-            self.config.theme = None
-            self.config_file.save_theme_and_mode()
+            self.config_file.save_theme_and_mode(None, self.config.mode)
 
         log.info(f'theme "{theme_name}" deleted')
 
@@ -543,9 +541,7 @@ class ThemeManager:
         if failed and not completed:
             raise Exception(f'theme "{theme_name}" not applied: every module failed')
 
-        self.config.theme = theme_name
-        self.config.mode = requested_mode
-        self.config_file.save_theme_and_mode()
+        self.config_file.save_theme_and_mode(theme_name, requested_mode)
 
         if failed:
             plural = "module" if failed == 1 else "modules"

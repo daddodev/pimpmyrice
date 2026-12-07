@@ -21,15 +21,14 @@ def test_a_save_keeps_what_another_process_saved(
     this.on_disabled_change(seen.append)
 
     assert other.set_disabled("off", True)
-    this.config.theme = "applied"
-    this.config.mode = "light"
-    this.save_theme_and_mode()
+    this.save_theme_and_mode("applied", "light")
 
     assert load_yaml(CONFIG_FILE) == {
         "theme": "applied",
         "mode": "light",
         "disabled_modules": ["off"],
     }
+    assert (this.config.theme, this.config.mode) == ("applied", "light")
     assert this.config.disabled_modules == ["off"]
     assert seen == [["off"]]
 
@@ -75,6 +74,12 @@ def test_a_failed_save_leaves_memory_as_it_was(
     monkeypatch.setattr(config_file, "save_yaml", fail)
     with pytest.raises(OSError):
         this.set_disabled("x", True)
+    with pytest.raises(OSError):
+        this.save_theme_and_mode("not saved", "light")
 
-    assert this.config.disabled_modules == []
+    assert this.config.model_dump() == {
+        "theme": None,
+        "mode": "dark",
+        "disabled_modules": [],
+    }
     assert seen == []

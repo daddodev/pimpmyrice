@@ -56,11 +56,11 @@ Read and write config files with `files.py`.
 
 `ConfigFile` owns the file and the copy in memory, `ConfigFile.config`, which is also `ThemeManager.config`. The CLI and the daemon can both save the file, so `ConfigFile` never writes its copy over it. Each change reads the file, edits it and saves it:
 
-- `save_theme_and_mode` writes the copy's `theme` and `mode`.
+- `save_theme_and_mode(theme, mode)` saves both, then sets them in the copy.
 - `set_disabled` adds or removes one name in `disabled_modules`.
 - `reload` saves nothing. `load_module` calls it, so a daemon that loads a new module sees the current list.
 
-After each read or save, the copy takes the file's `disabled_modules` and tells its listeners. `ModuleManager` listens and sets each module's `enabled`. A failed read or save changes nothing in memory. `ThemeManager` clears `config.theme` in memory when that theme is not loaded. `tests/test_config_file.py` uses two `ConfigFile`s to check these rules the way two processes would meet them.
+After each read or save, the copy takes the file's `disabled_modules` and tells its listeners. `ModuleManager` listens and sets each module's `enabled`. A failed read or save changes nothing in memory, so the daemon never reports a theme the file does not hold. `ThemeManager` clears `config.theme` in memory when that theme is not loaded. `tests/test_config_file.py` uses two `ConfigFile`s to check these rules the way two processes would meet them.
 
 ## JSON schemas
 
