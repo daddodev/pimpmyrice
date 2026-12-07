@@ -334,12 +334,10 @@ class ThemeManager:
             for wp in (theme.wallpaper, *(m.wallpaper for m in theme.modes.values()))
             if wp
         ]
-        # check what can fail before changing anything on disk: images from
-        # outside the theme directory get copied into it
-        current_dir = THEMES_DIR / old_name if old_name else None
+        # check what can fail before changing anything on disk: every
+        # wallpaper must exist, and images from outside the theme directory
+        # get copied into it
         for wp in wallpapers:
-            if current_dir and wp.path.is_relative_to(current_dir):
-                continue
             if not wp.path.is_file():
                 raise FileNotFoundError(f'wallpaper not found at "{wp.path}"')
 
@@ -482,7 +480,11 @@ class ThemeManager:
 
         thumb_dir = THUMBNAILS_DIR / theme_name
         if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
-            shutil.rmtree(thumb_dir)
+            # thumbnails are a cache, so a failure must not stop the delete
+            try:
+                shutil.rmtree(thumb_dir)
+            except OSError as e:
+                log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
 
         if theme_name == self.config.theme:
             self.config.theme = None
