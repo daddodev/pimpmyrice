@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib.util
 import inspect
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -22,7 +24,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
+    computed_field,
     model_serializer,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -481,10 +485,22 @@ class Module(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: SkipJsonSchema[str] = Field(exclude=True)
-    enabled: bool = True
     os: list[Os] = list(Os)
     on_events: OnEvents = Field(default_factory=OnEvents)
     scripts: dict[str, list[ModuleScriptAction]] = {}
+    _enabled: bool = PrivateAttr(default=True)
+
+    # Set from the config's disabled_modules, so module.yaml cannot hold it,
+    # but dumps include it for the daemon.
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def enabled(self) -> bool:
+        """Whether the module is enabled: not in the config's disabled_modules."""
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = value
 
     @property
     def compatible(self) -> bool:
@@ -896,6 +912,93 @@ def load_module_conf(module_name: str) -> dict[str, Any]:
     return data
 
 
+_OFFICIAL_URL = re.compile(
+    r"(?:https://github\.com/|git@github\.com:)pimpmyrice-modules/[^/]+?(?:\.git)?/?",
+    re.IGNORECASE,
+)
+
+
+_URL_USERINFO = re.compile(r"(?<=://)[^/?#\s]*@")
+
+
+def redact_url(text: str) -> str:
+    """
+    Hide the credentials of every URL in a text, as in https://***@host.
+
+    Args:
+        text (str): A URL, or a message that may contain URLs.
+
+    Returns:
+        str: The text without `user:password@` parts.
+    """
+    return _URL_USERINFO.sub("***@", text)
+
+
+def is_official_url(url: str) -> bool:
+    """
+    Whether a git URL points into the pimpmyrice-modules GitHub organization.
+
+    Args:
+        url (str): Git URL, https or git@ form.
+
+    Returns:
+        bool: True for an official module repository.
+    """
+    return _OFFICIAL_URL.fullmatch(url) is not None
+
+
+def module_name_from_url(url: str) -> str:
+    """
+    Return the module name a git URL clones to: its last path component.
+
+    Args:
+        url (str): Git URL.
+
+    Returns:
+        str: Module name.
+
+    Raises:
+        Exception: If the name is not a valid module name.
+    """
+    # without a path, the credentials would end up in the name and its error
+    url = redact_url(url)
+    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
+    validate_module_name(name)
+    return name
+
+
+def _publish_checkout(checkout: Path, dest_dir: Path, name: str) -> None:
+    """
+    Move a finished checkout to its module directory, which must not exist.
+
+    shutil.move would put the checkout inside a directory created there
+    since the clone started.
+    """
+    present = Exception(f'module "{name}" already present')
+    if os.path.lexists(dest_dir):
+        raise present
+    try:
+        os.rename(checkout, dest_dir)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            if os.path.lexists(dest_dir):
+                raise present from e
+            raise
+    # The runtime dir is often a tmpfs, on another device than the config.
+    # mkdir reserves the destination, so a failed copy removes only a
+    # directory pimp created.
+    try:
+        os.mkdir(dest_dir)
+    except FileExistsError:
+        raise present from None
+    try:
+        shutil.copytree(checkout, dest_dir, symlinks=True, dirs_exist_ok=True)
+    except BaseException:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+
 async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     """
     Clone a module from a Git repository.
@@ -907,15 +1010,13 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     Returns:
         str: New module name.
     """
-    name = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
-    validate_module_name(name)
+    name = module_name_from_url(url)
 
     dest_dir = out_dir / name
     if dest_dir.exists():
         raise Exception(f'module "{name}" already present')
 
     tmp_dir = PIMP_RUNTIME_DIR / str(uuid4())
-    moved = False
 
     try:
         try:
@@ -939,28 +1040,23 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
             await _kill_process_tree(proc)
             raise
 
+        shown_url = redact_url(url)
         if out:
-            log.debug(f'git clone "{url}" stdout:\n{out.decode()}')
+            log.debug(f'git clone "{shown_url}" stdout:\n{redact_url(out.decode())}')
         if err:
-            log.debug(f'git clone "{url}" stderr:\n{err.decode()}')
+            log.debug(f'git clone "{shown_url}" stderr:\n{redact_url(err.decode())}')
 
         if proc.returncode != 0:
             raise GitCloneError(
-                f"git clone failed with code {proc.returncode}:\r\n{err.decode()}\r\n"
-                f'repository "{url}" not found'
+                f"git clone failed with code {proc.returncode}:\r\n"
+                f"{redact_url(err.decode())}\r\n"
+                f'repository "{shown_url}" not found'
             )
 
-        try:
-            shutil.move(tmp_dir, dest_dir)
-        except BaseException:
-            # A cross-device move copies, so a failure can leave a partial
-            # module. dest_dir did not exist before, so it is ours to remove.
-            shutil.rmtree(dest_dir, ignore_errors=True)
-            raise
-        moved = True
+        _publish_checkout(tmp_dir, dest_dir, name)
     finally:
-        if not moved:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+        # gone after a rename; a cross-device copy leaves it behind
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return name
 

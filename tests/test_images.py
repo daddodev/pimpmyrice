@@ -6,23 +6,11 @@ from typing import Any
 
 import pytest
 
-# Keep every pimpmyrice path in tests/files: XDG variables take precedence
-# over PIMP_TESTING, and XDG_RUNTIME_DIR would reach a running daemon.
-# pimpmyrice reads them once, on import; the XDG config and cache variables
-# come back afterwards so git keeps its own config.
-_xdg = {
-    k: os.environ.pop(k)
-    for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME")
-    if k in os.environ
-}
-os.environ["PIMP_TESTING"] = "True"
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 import pimpmyrice.theme as theme_module
+from pimpmyrice.files import load_yaml
 from pimpmyrice.theme import ThemeManager
 from pimpmyrice.theme_utils import Theme, Wallpaper, dump_theme_for_file, import_image
 from pimpmyrice.utils import thumbnail_path
-
-os.environ.update(_xdg)
 
 
 @pytest.fixture
@@ -121,7 +109,7 @@ def test_dump_keeps_the_subfolder_with_a_relative_theme_path(
     assert dump_theme_for_file(theme)["wallpaper"]["path"] == "sub/wall.png"
 
 
-THEME_FILE = "theme.json"
+THEME_FILE = "theme.yaml"
 
 
 def write_theme_file(theme_dir: Path, data: dict[str, Any]) -> None:
@@ -130,7 +118,7 @@ def write_theme_file(theme_dir: Path, data: dict[str, Any]) -> None:
 
 
 def read_theme_file(theme_dir: Path) -> Any:
-    return json.loads((theme_dir / THEME_FILE).read_text())
+    return load_yaml(theme_dir / THEME_FILE)
 
 
 async def rename_old_to_new(

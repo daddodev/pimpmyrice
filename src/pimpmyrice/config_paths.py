@@ -17,10 +17,22 @@ APP_NAME = "pimpmyrice"
 
 
 # --- Home directory (test override) ---
-if os.environ.get("PIMP_TESTING"):
+TESTING = bool(os.environ.get("PIMP_TESTING"))
+if TESTING:
     HOME_DIR = Path("./tests/files").resolve()
 else:
     HOME_DIR = Path.home()
+
+
+def _os_dir(variable: str, default: Path) -> Path:
+    """
+    Return the directory an environment variable names, or a default.
+
+    Under PIMP_TESTING the variable is ignored, so every directory stays in
+    HOME_DIR and tests never reach a real config on any OS.
+    """
+    value = None if TESTING else os.environ.get(variable)
+    return Path(value) if value else default
 
 
 # --- Platform-specific directories ---
@@ -28,8 +40,8 @@ match sys.platform:
     case "win32":
         CLIENT_OS = Os.WINDOWS
 
-        OS_CONFIG_DIR = Path(os.environ["APPDATA"])
-        OS_CACHE_DIR = Path(os.environ["LOCALAPPDATA"])
+        OS_CONFIG_DIR = _os_dir("APPDATA", HOME_DIR / "AppData" / "Roaming")
+        OS_CACHE_DIR = _os_dir("LOCALAPPDATA", HOME_DIR / "AppData" / "Local")
 
         PIMP_CONFIG_DIR = OS_CONFIG_DIR / APP_NAME
         PIMP_CACHE_DIR = OS_CACHE_DIR / APP_NAME
@@ -38,11 +50,9 @@ match sys.platform:
     case "linux":
         CLIENT_OS = Os.LINUX
 
-        OS_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME_DIR / ".config"))
-        OS_CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", HOME_DIR / ".cache"))
-        OS_RUNTIME_DIR = Path(
-            os.environ.get("XDG_RUNTIME_DIR", HOME_DIR / ".local" / "run")
-        )
+        OS_CONFIG_DIR = _os_dir("XDG_CONFIG_HOME", HOME_DIR / ".config")
+        OS_CACHE_DIR = _os_dir("XDG_CACHE_HOME", HOME_DIR / ".cache")
+        OS_RUNTIME_DIR = _os_dir("XDG_RUNTIME_DIR", HOME_DIR / ".local" / "run")
 
         PIMP_CONFIG_DIR = OS_CONFIG_DIR / APP_NAME
         PIMP_CACHE_DIR = OS_CACHE_DIR / APP_NAME
@@ -65,8 +75,8 @@ match sys.platform:
 # --- Files & subdirectories ---
 
 # Config
-CONFIG_FILE = PIMP_CONFIG_DIR / "config.json"
-BASE_STYLE_FILE = PIMP_CONFIG_DIR / "base_style.json"
+CONFIG_FILE = PIMP_CONFIG_DIR / "config.yaml"
+BASE_STYLE_FILE = PIMP_CONFIG_DIR / "base_style.yaml"
 
 THEMES_DIR = PIMP_CONFIG_DIR / "themes"
 STYLES_DIR = PIMP_CONFIG_DIR / "styles"

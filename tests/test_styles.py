@@ -1,27 +1,13 @@
 import json
-import os
 from pathlib import Path, PurePath
 from typing import Any
 
 import jinja2
 
-# Keep every pimpmyrice path in tests/files: XDG variables take precedence
-# over PIMP_TESTING, and XDG_RUNTIME_DIR would reach a running daemon.
-# pimpmyrice reads them once, on import; the XDG config and cache variables
-# come back afterwards so git keeps its own config.
-_xdg = {
-    k: os.environ.pop(k)
-    for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME")
-    if k in os.environ
-}
-os.environ["PIMP_TESTING"] = "True"
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.colors import Color
 from pimpmyrice.parsers import parse_theme
 from pimpmyrice.template import keyword_references, parse_keyword_template
 from pimpmyrice.theme_utils import dump_style, resolve_refs
-
-os.environ.update(_xdg)
 
 
 def test_from_global_that_looks_like_a_color_stays_a_string(tmp_path: Path) -> None:
@@ -37,7 +23,7 @@ def test_from_global_that_looks_like_a_color_stays_a_string(tmp_path: Path) -> N
             }
         },
     }
-    (theme_dir / "theme.json").write_text(json.dumps(theme))
+    (theme_dir / "theme.yaml").write_text(json.dumps(theme))
 
     parsed = parse_theme(theme_dir)
 
