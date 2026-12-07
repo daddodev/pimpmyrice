@@ -9,9 +9,13 @@ Migration from pre-0.5.0 to 0.5.0+:
 
 Removal of wait_for:
 - wait_for actions at the start of a stage → after
+
+Uppercase path variables:
+- {{config_dir}} and the other path variables → {{CONFIG_DIR}}
 """
 
 import logging
+import re
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -56,7 +60,58 @@ def migrate_module_dict(data: dict[str, Any]) -> dict[str, Any] | None:
         Migrated dict or None if no migration needed.
     """
     migrated = _migrate_pre_0_5(data)
-    return _migrate_wait_for(migrated if migrated is not None else data) or migrated
+    migrated = _migrate_wait_for(migrated if migrated is not None else data) or migrated
+    return (
+        _migrate_path_variables(migrated if migrated is not None else data) or migrated
+    )
+
+
+_JINJA_BLOCK = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+# A bare name: not an attribute (`theme.config_dir`), part of a longer name or
+# inside quotes.
+_PATH_VARIABLE = re.compile(
+    r"(?<![\w.'\"])"
+    r"(home_dir|config_dir|pimp_config_dir|module_dir|templates_dir|files_dir)"
+    r"(?![\w'\"])"
+)
+
+
+def _migrate_path_variables(data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Rename lowercase path variables inside Jinja blocks to uppercase.
+
+    `{{config_dir}}/kitty` becomes `{{CONFIG_DIR}}/kitty`, and the same for
+    `home_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and
+    `files_dir`. Text outside `{{ }}` and `{% %}` stays as it is.
+
+    Args:
+        data: Module data in on_events format.
+
+    Returns:
+        Migrated dict or None if no string used a lowercase path variable.
+    """
+    found = False
+
+    def upper_block(match: re.Match[str]) -> str:
+        return _PATH_VARIABLE.sub(lambda m: m.group(1).upper(), match.group(0))
+
+    def convert(value: Any) -> Any:
+        nonlocal found
+        if isinstance(value, str):
+            converted = _JINJA_BLOCK.sub(upper_block, value)
+            found = found or converted != value
+            return converted
+        if isinstance(value, dict):
+            return {k: convert(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [convert(v) for v in value]
+        return value
+
+    migrated: dict[str, Any] = convert(data)
+    if not found:
+        return None
+    log.info("renaming lowercase path variables, such as config_dir, to uppercase")
+    return migrated
 
 
 _STAGES = ("before_theme_apply", "theme_apply", "after_theme_apply")

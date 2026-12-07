@@ -22,6 +22,7 @@ from typing import (
     Annotated,
     Any,
     Awaitable,
+    Callable,
     ClassVar,
     Coroutine,
     Iterator,
@@ -121,8 +122,9 @@ class ActionContext:
 
     Actions render their strings and `file` templates with `variables`: the
     theme_dict, when there is one, with the module's path variables on top.
-    The theme_dict itself never holds the path variables, so they reach
-    neither a `python` action nor the modules that run later.
+    A `python` action finds the path variables in its theme_dict while it
+    runs. They leave the theme_dict when it returns, so the next action and
+    the modules that run later never get another module's paths.
 
     Attributes:
         module_name (str): Module whose actions run.
@@ -153,21 +155,55 @@ class ActionContext:
         return MODULES_DIR / self.module_name
 
     @property
+    def path_variables(self) -> dict[str, Path]:
+        """The directories actions can name, such as `CONFIG_DIR`."""
+        return {
+            "HOME_DIR": HOME_DIR,
+            "CONFIG_DIR": OS_CONFIG_DIR,
+            "PIMP_CONFIG_DIR": PIMP_CONFIG_DIR,
+            "MODULE_DIR": self.module_dir,
+            "TEMPLATES_DIR": self.module_dir / "templates",
+            "FILES_DIR": self.module_dir / "files",
+        }
+
+    @property
     def variables(self) -> dict[str, Any]:
         """The theme_dict with the path variables on top."""
-        return {
-            **(self.theme_dict or {}),
-            "home_dir": HOME_DIR,
-            "config_dir": OS_CONFIG_DIR,
-            "pimp_config_dir": PIMP_CONFIG_DIR,
-            "module_dir": self.module_dir,
-            "templates_dir": self.module_dir / "templates",
-            "files_dir": self.module_dir / "files",
-        }
+        return {**(self.theme_dict or {}), **self.path_variables}
 
     def render(self, string: str) -> str:
         """Render `string` with `variables`, then expand a leading `~`."""
         return parse_string_vars(string, self.variables)
+
+    async def call(self, fn: Callable[..., Any]) -> Any:
+        """
+        Call a `python` action's function with `args` and `kwargs`.
+
+        During an apply the theme_dict holds the path variables while the
+        function runs. Afterwards they leave it, and an `AttrDict` the
+        function returned, since stage 1 hands that to later modules. Theme
+        keys they shadowed come back.
+
+        Args:
+            fn (Callable[..., Any]): Sync or async function.
+
+        Returns:
+            Any: What the function returned.
+        """
+        theme_dict = self.theme_dict
+        if theme_dict is None:
+            return await call_function(fn, *self.args, **self.kwargs)
+
+        paths = self.path_variables
+        shadowed = {k: theme_dict[k] for k in paths if k in theme_dict}
+        theme_dict.update(paths)
+        try:
+            res = await call_function(fn, *self.args, **self.kwargs)
+        finally:
+            _drop_path_variables(theme_dict, paths, shadowed)
+        if isinstance(res, AttrDict):
+            _drop_path_variables(res, paths, shadowed)
+        return res
 
     def output_path(self, target: Path) -> Path:
         """
@@ -187,6 +223,15 @@ class ActionContext:
         if path.exists():
             raise Exception(f'another file action already exported "{path}"')
         return path
+
+
+def _drop_path_variables(
+    theme_dict: AttrDict, paths: dict[str, Path], shadowed: dict[str, Any]
+) -> None:
+    """Remove the path variables from a theme_dict and restore what they shadowed."""
+    for k in paths:
+        theme_dict.pop(k, None)
+    theme_dict.update(shadowed)
 
 
 def add_action_type_to_schema(
@@ -387,11 +432,7 @@ class PythonAction(BaseAction):
 
         log.debug(f"{file_path}: {self.function_name} loaded")
 
-        if inspect.iscoroutinefunction(fn):
-            res = await fn(*ctx.args, **ctx.kwargs)
-        else:
-            # waits for the function on cancellation, before the lock goes
-            res = await run_in_thread(fn, *ctx.args, **ctx.kwargs)
+        res = await ctx.call(fn)
 
         log.debug(f"{file_path.name}: {self.function_name} returned:\n{res}")
 
@@ -848,6 +889,24 @@ def validate_module_name(name: str) -> None:
         or Path(name).name != name
     ):
         raise Exception(f'invalid module name "{name}"')
+
+
+async def call_function(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """
+    Await an async function, or run a sync one in a thread.
+
+    Args:
+        fn (Callable[..., Any]): Function to call.
+        *args (Any): Positional arguments.
+        **kwargs (Any): Keyword arguments.
+
+    Returns:
+        Any: What the function returned.
+    """
+    if inspect.iscoroutinefunction(fn):
+        return await fn(*args, **kwargs)
+    # waits for the function on cancellation, before the lock goes
+    return await run_in_thread(fn, *args, **kwargs)
 
 
 def get_func_from_py_file(py_file: Path, func_name: str) -> Any:

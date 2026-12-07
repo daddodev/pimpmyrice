@@ -13,12 +13,12 @@ on_events:
     module_install:
         - action: link
           origin: kitty.conf  # relative to files/
-          destination: "{{config_dir}}/kitty/kitty.conf"
+          destination: "{{CONFIG_DIR}}/kitty/kitty.conf"
     theme_apply:
         - action: if_running
           program_name: kitty
         - action: file
-          target: "{{config_dir}}/kitty/theme.conf"  # template: templates/theme.conf.j2
+          target: "{{CONFIG_DIR}}/kitty/theme.conf"  # template: templates/theme.conf.j2
         - action: shell
           command: pkill -USR1 kitty
 scripts:
@@ -33,7 +33,7 @@ scripts:
 `parse_module`:
 
 1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
-2. migrates `module.json`, old keys and `wait_for` (`config.md`), and writes the file back
+2. migrates `module.json`, old keys, `wait_for` and lowercase path variables (`config.md`), and writes the file back
 3. removes a legacy `enabled` key; a false value first adds the module to `disabled_modules` in `config.yaml`
 4. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
 5. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
@@ -79,7 +79,9 @@ scripts:
 
 ## Actions
 
-Every action runs as `run(ctx)`, where `ctx` is an `ActionContext`: the module name, the theme_dict (None at install and in scripts), the export directory and the arguments a `python` function gets. `ctx.variables` is the theme_dict with `home_dir`, `config_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and `files_dir` on top. `shell`, `file`, `link` and `append` render their paths and text with `ctx.render` (Jinja over `ctx.variables`, then `~` expansion), and `file` templates render with `ctx.variables`. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. The path variables never enter the theme_dict, so a `python` action and the modules after it do not see them. At install time there is no theme_dict, so only the path variables exist.
+Every action runs as `run(ctx)`, where `ctx` is an `ActionContext`: the module name, the theme_dict (None at install and in scripts), the export directory and the arguments a `python` function gets. The path variables are `HOME_DIR`, `CONFIG_DIR`, `PIMP_CONFIG_DIR`, `MODULE_DIR`, `TEMPLATES_DIR` and `FILES_DIR`, the last three for the module that runs. `ctx.variables` is the theme_dict with the path variables on top. `shell`, `file`, `link` and `append` render their paths and text with `ctx.render` (Jinja over `ctx.variables`, then `~` expansion), and `file` templates render with `ctx.variables`. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. At install time there is no theme_dict, so only the path variables exist.
+
+`ctx.call` runs a `python` function. During an apply it adds the path variables to the theme_dict for the call, then removes them from the theme_dict and from an `AttrDict` the function returns, and puts back any theme keys they shadowed. The theme_dict stage 1 hands on never holds them, so no module sees another module's paths.
 
 Module templates and commands render with plain Jinja and `StrictUndefined`, outside the style sandbox (`themes.md`): a module is code the user chose to install. Values reach a shell command unquoted, so a module quotes its own, as in `swww img "{{ wallpaper.path }}"`.
 
@@ -87,7 +89,7 @@ Module templates and commands render with plain Jinja and `StrictUndefined`, out
 | --- | --- | --- |
 | `shell` | `command`, `detached` | Runs through the shell, in pimp's session, so `sudo` and `ssh` can prompt. A non-zero exit fails the module, and stderr logs a warning. `detached: true` starts the command with `shlex.split` and no shell, so pipes, `&&` and redirects do nothing there. |
 | `file` | `target`, `template` | Renders `templates/<template>` (default `<target file name>.j2`) and writes it to `target`, creating parent directories. The Jinja loader searches the template's directory, so a template can include its siblings. An undefined variable raises. |
-| `python` | `py_file_path`, `function_name` | Executes the file, relative to the module directory, on every run and calls the function with the theme_dict, which has no path variables. A sync function runs in a thread. |
+| `python` | `py_file_path`, `function_name` | Executes the file, relative to the module directory, on every run and calls the function with the theme_dict, which holds the path variables during the call. A sync function runs in a thread. |
 | `if_running` | `program_name`, `should_be_running` | Skips the rest of the module when the check fails. Matches the psutil process name, the basename of the executable or of argv[0], and the `.NAME-wrapped` name of Nix wrappers. |
 | `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
 | `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |

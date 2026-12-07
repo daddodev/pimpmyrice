@@ -439,7 +439,7 @@ class ModuleManager:
                         program_name="someprogram",
                     ),
                     FileAction(
-                        target="{{module_dir}}/example_output/config",
+                        target="{{MODULE_DIR}}/example_output/config",
                     ),
                     ShellAction(
                         command="somecommand",

@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A style value with several expressions, such as `"{{primary.bg}} {{secondary.bg}}"`, renders to a string, and a reference to a missing key fails the apply with an error naming the style key
 - `str()` of a translucent color prints `#rrggbbaa`, so `{{ panel.bg }}` in a template keeps the alpha. Opaque colors still print `#rrggbb`. Use `.hex` to drop the alpha
 - `.rgba` prints alpha from 0 to 1, as CSS expects
+- Module path variables are uppercase: `HOME_DIR`, `CONFIG_DIR`, `PIMP_CONFIG_DIR`, `MODULE_DIR`, `TEMPLATES_DIR` and `FILES_DIR`. `module.yaml` files that use the lowercase names are rewritten on load. Templates and `python` files are not, so update those by hand
 - The alpha of a 4-int color tuple is read as 0-255 like the other channels, so `(255, 0, 0, 128)` is half transparent
 - 5- and 7-digit hex colors are refused instead of parsed into wrong colors
 - Unknown keys in `module.yaml`, `on_events` and actions fail to load with an error naming the key, and every action needs an `action:` key
@@ -93,7 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One failing schema or completion step skipped the others
 - `theme export` failed when the output folder did not exist before the wallpaper was copied
 - The release workflow ranked `0.5.0rc1` above `0.5.0` and treated a failed PyPI or AUR lookup as nothing published
-- A `python` action could see another module's `module_dir`, `templates_dir` and `files_dir`, left in the theme_dict by a stage 1 module. Python actions now get the theme_dict without the path variables; templates and action strings still render with them
+- A `python` action could see another module's `module_dir`, `templates_dir` and `files_dir`, left in the theme_dict by a stage 1 module, and saw its own only after a `shell` or `file` action. Every `python` action now finds its own module's path variables in the theme_dict while it runs, and they leave the theme_dict when it returns
 
 ## [0.4.3] - 2025-08-15
 
