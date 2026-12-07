@@ -9,7 +9,7 @@ from collections import Counter
 from copy import deepcopy
 from enum import Enum
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable
+from typing import Annotated, Any, Awaitable, Callable, Mapping
 
 from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
 from jinja2 import nodes as jinja_nodes
@@ -42,9 +42,6 @@ from pimpmyrice.template import (
     process_keyword_template,
 )
 from pimpmyrice.utils import AttrDict, DictOrAttrDict, get_thumbnail
-
-if TYPE_CHECKING:
-    from pimpmyrice.theme import ThemeManager
 
 log = logging.getLogger(__name__)
 
@@ -510,48 +507,61 @@ def _pending_as_undefined(
 
 
 def gen_theme_dict(
-    tm: ThemeManager,
-    theme_name: str,
+    theme: Theme,
     mode_name: str,
+    base_style: Style,
+    styles: Mapping[str, Style],
+    palettes: Mapping[str, Palette],
     palette_name: str | None = None,
     styles_names: list[str] | None = None,
 ) -> AttrDict:
     """
-    Build the final theme dictionary to feed modules.
+    Build the theme_dict that modules get.
+
+    It starts from the palette, `theme_name`, `wallpaper` and `mode`. Merged
+    over it in order: the base style, the theme style's `from_global`, the
+    theme style, the mode style's `from_global`, the mode style, then each
+    style in `styles_names`. References between keys resolve last.
 
     Args:
-        tm (ThemeManager): Theme manager instance.
-        theme_name (str): Theme name.
-        mode_name (str): Mode to apply.
-        palette_name (str | None): Palette override. Defaults to None.
-        styles_names (list[str] | None): Extra global styles to merge.
+        theme (Theme): Theme to apply.
+        mode_name (str): A mode of `theme`, as `resolve_mode_name` returns it.
+        base_style (Style): The base style.
+        styles (Mapping[str, Style]): Global styles, by name.
+        palettes (Mapping[str, Palette]): Global palettes, by name.
+        palette_name (str | None): Global palette to use instead of the
+            mode's. Defaults to None.
+        styles_names (list[str] | None): Global styles to merge last.
 
     Returns:
         AttrDict: Theme data including palette, wallpaper, mode, and styles.
+
+    Raises:
+        Exception: If the mode, a global style or a global palette is
+            missing, or a reference does not resolve.
     """
-    theme = tm.themes[theme_name]
-    mode_name = resolve_mode_name(theme, mode_name)
+    if mode_name not in theme.modes:
+        raise Exception(f'mode "{mode_name}" not found in theme "{theme.name}"')
+    global_styles = styles
 
     def global_style(name: str) -> Style:
-        if name not in tm.styles:
-            raise Exception(f'global style "{name}" not found in {list(tm.styles)}')
-        return tm.styles[name]
+        if name not in global_styles:
+            raise Exception(f'global style "{name}" not found in {list(global_styles)}')
+        return global_styles[name]
 
-    # merged in this order: theme from_global, theme style, mode from_global,
-    # mode style, then each --style
-    styles: list[Style] = []
+    layers: list[Style] = []
     for style in (theme.style, theme.modes[mode_name].style):
         if from_global := style.get("from_global"):
-            styles.append(global_style(from_global))
-        styles.append({k: v for k, v in style.items() if k != "from_global"})
+            layers.append(global_style(from_global))
+        layers.append({k: v for k, v in style.items() if k != "from_global"})
 
     for name in styles_names or []:
-        styles.append(global_style(name))
+        layers.append(global_style(name))
 
     palette: Palette
     if palette_name:
-        if palette_name in tm.palettes:
-            palette = tm.palettes[palette_name]
+        if palette_name in palettes:
+            palette = palettes[palette_name]
         else:
             raise Exception(f'palette "{palette_name}" not found')
     else:
@@ -559,19 +569,19 @@ def gen_theme_dict(
         if isinstance(mode_palette, LinkPalette):
             from_global = mode_palette.from_global
 
-            if from_global not in tm.palettes:
+            if from_global not in palettes:
                 raise Exception(
-                    f'global palette "{from_global}" not found in {list(tm.palettes)}'
+                    f'global palette "{from_global}" not found in {list(palettes)}'
                 )
 
-            palette = tm.palettes[from_global]
+            palette = palettes[from_global]
         else:
             palette = mode_palette
 
     theme = deepcopy(theme)
-    styles = deepcopy(styles)
+    layers = deepcopy(layers)
     palette = palette.model_copy()
-    base_style = deepcopy(tm.base_style)
+    base_style = deepcopy(base_style)
 
     theme_dict = AttrDict(palette.model_dump())
 
@@ -581,8 +591,8 @@ def gen_theme_dict(
 
     theme_dict += base_style
 
-    for s in styles:
-        theme_dict += s
+    for layer in layers:
+        theme_dict += layer
 
     pending = resolve_refs(theme_dict)
     if pending:
