@@ -47,7 +47,7 @@ A style is a nested dict of keywords. Four kinds feed the theme_dict:
 
 A theme or mode style with `from_global: <name>` merges its own keys over that global style. The `from_global` key does not reach the theme_dict.
 
-Loading any of these turns every string that starts with `#`, `rgb`, `hsl` or `hsv` and holds no `{{` or `{%` into a `Color`. A string that fails to parse stays a string and logs a warning.
+Loading any of these turns every string that starts with `#`, `rgb`, `hsl` or `hsv` and holds no `{{` or `{%` into a `Color`, except the top-level `from_global` of a theme or mode style, which names a style. A string that fails to parse stays a string and logs a warning.
 
 ## Style expressions
 
