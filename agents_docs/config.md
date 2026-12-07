@@ -1,6 +1,6 @@
 # Config, paths and migrations
 
-Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `ThemeConfig`, `read_config` and `edit_config` in `theme_utils.py`, and `Lock` and `is_locked` in `utils.py`.
+Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.py` (`ThemeConfig`, `ConfigFile`), and `Lock` and `is_locked` in `utils.py`.
 
 ## Paths
 
@@ -54,7 +54,13 @@ Read and write config files with `files.py`.
 
 `ThemeConfig` holds `theme`, `mode` and `disabled_modules`. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
 
-The CLI and the daemon can both save the config, so every save goes through `edit_config`, which reads the file from disk, changes it and saves it. `save_config` writes only `theme` and `mode`. `ModuleManager.set_disabled` writes only `disabled_modules`, and `sync_disabled` copies the saved list into memory. `load_module` rereads `disabled_modules` from disk, so a daemon that loads a new module sees the current list.
+`ConfigFile` owns the file and the copy in memory, `ConfigFile.config`, which is also `ThemeManager.config`. The CLI and the daemon can both save the file, so `ConfigFile` never writes its copy over it. Each change reads the file, edits it and saves it:
+
+- `save_theme_and_mode` writes the copy's `theme` and `mode`.
+- `set_disabled` adds or removes one name in `disabled_modules`.
+- `reload` saves nothing. `load_module` calls it, so a daemon that loads a new module sees the current list.
+
+After each read or save, the copy takes the file's `disabled_modules` and tells its listeners. `ModuleManager` listens and sets each module's `enabled`. A failed read or save changes nothing in memory. `ThemeManager` clears `config.theme` in memory when that theme is not loaded. `tests/test_config_file.py` uses two `ConfigFile`s to check these rules the way two processes would meet them.
 
 ## JSON schemas
 

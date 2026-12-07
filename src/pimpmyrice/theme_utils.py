@@ -25,10 +25,9 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from pimpmyrice.colors import Color, LinkPalette, Palette
-from pimpmyrice.config_paths import CONFIG_FILE, PALETTE_GENERATORS_DIR
+from pimpmyrice.config_paths import PALETTE_GENERATORS_DIR
 from pimpmyrice.exceptions import ReferenceNotFound
-from pimpmyrice.files import WINDOWS_RESERVED_NAMES, load_yaml, save_yaml
-from pimpmyrice.migrations import migrate_json_to_yaml
+from pimpmyrice.files import WINDOWS_RESERVED_NAMES
 from pimpmyrice.module_utils import get_func_from_py_file
 from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
 from pimpmyrice.palette_generators.light import gen_palette as light_generator
@@ -151,49 +150,6 @@ def get_palette_generators() -> dict[str, PaletteGeneratorType]:
             generators[gen_path.stem] = gen_fn
 
     return generators
-
-
-class ThemeConfig(BaseModel):
-    """User configuration: theme selection, mode and disabled modules."""
-
-    theme: str | None = None
-    mode: str = "dark"
-    disabled_modules: list[str] = []
-
-
-def read_config() -> ThemeConfig:
-    """
-    Load the config file, or the defaults when there is none.
-
-    Returns:
-        ThemeConfig: The config on disk.
-    """
-    migrate_json_to_yaml(CONFIG_FILE)
-    if not CONFIG_FILE.exists():
-        return ThemeConfig()
-    return ThemeConfig(**load_yaml(CONFIG_FILE))
-
-
-def edit_config(edit: Callable[[dict[str, Any]], None]) -> ThemeConfig:
-    """
-    Change the config file from its content on disk, not from memory.
-
-    Another pimp process, or the daemon, may have saved it since this one
-    loaded it, so each save starts from what is on disk.
-
-    Args:
-        edit (Callable[[dict[str, Any]], None]): Changes the loaded data in
-            place.
-
-    Returns:
-        ThemeConfig: The saved config.
-    """
-    migrate_json_to_yaml(CONFIG_FILE)
-    data = load_yaml(CONFIG_FILE) if CONFIG_FILE.exists() else {}
-    edit(data)
-    config = ThemeConfig(**data)
-    save_yaml(CONFIG_FILE, config.model_dump(mode="json"))
-    return config
 
 
 class Mode(BaseModel):

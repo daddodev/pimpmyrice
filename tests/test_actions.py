@@ -5,12 +5,12 @@ from typing import Any, Iterator
 
 import pytest
 
+from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import HOME_DIR, MODULES_DIR, OS_CONFIG_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.migrations.module_migrations import migrate_module_dict
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ActionContext, Module, ModuleState
-from pimpmyrice.theme_utils import ThemeConfig
 from pimpmyrice.utils import AttrDict
 
 PATH_VARIABLES = (
@@ -48,7 +48,7 @@ def script(*args, **kwargs):
 @pytest.fixture
 def mm() -> Iterator[ModuleManager]:
     create_config_dirs()
-    manager = ModuleManager(ThemeConfig())
+    manager = ModuleManager(ConfigFile())
     manager.modules = {}
     yield manager
     for name in manager.modules:

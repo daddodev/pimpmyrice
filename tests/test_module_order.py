@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import CORE_PID_FILE
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.module import ModuleManager
@@ -17,7 +18,6 @@ from pimpmyrice.module_utils import (
     PythonAction,
     run_stages,
 )
-from pimpmyrice.theme_utils import ThemeConfig
 from pimpmyrice.utils import AttrDict, is_locked
 
 RECORDER = """
@@ -70,7 +70,7 @@ def modules() -> dict[str, Module]:
 @pytest.fixture
 def mm() -> ModuleManager:
     create_config_dirs()
-    manager = ModuleManager(ThemeConfig())
+    manager = ModuleManager(ConfigFile())
     manager.modules = {}
     return manager
 

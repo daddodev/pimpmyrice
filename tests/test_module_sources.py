@@ -68,7 +68,7 @@ def tm(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[ThemeManager, Calls]]:
 
     for name in set(os.listdir(MODULES_DIR)) - before:
         if name in tm.mm.modules:
-            tm.mm.set_disabled(name, False)
+            tm.config_file.set_disabled(name, False)
         shutil.rmtree(MODULES_DIR / name)
 
 
@@ -157,7 +157,7 @@ async def test_failed_outside_clone_keeps_config(
         await manager.install_module("https://github.com/someone/outside_failed")
 
     assert disabled_on_disk() == before
-    assert manager.config.disabled_modules == before
+    assert manager.config_file.config.disabled_modules == before
     assert not (MODULES_DIR / "outside_failed").exists()
 
 
