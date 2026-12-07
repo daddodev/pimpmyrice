@@ -36,7 +36,7 @@ class Timer:
 T = TypeVar("T")
 
 
-async def run_in_thread(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+async def run_in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """
     Run a blocking function in a thread and return its result.
 
@@ -73,6 +73,10 @@ async def run_in_thread(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
                 await asyncio.wait([future])
             except asyncio.CancelledError:
                 pass
+        # nobody reads the result now; an exception would be logged as
+        # never retrieved
+        if not future.cancelled():
+            future.exception()
         raise
 
 

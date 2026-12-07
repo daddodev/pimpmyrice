@@ -1,6 +1,11 @@
 import asyncio
 import contextvars
+import os
+import subprocess
+import sys
 import threading
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -70,3 +75,58 @@ async def test_context_variables_reach_the_thread() -> None:
     var.set("module")
 
     assert await run_in_thread(var.get) == "module"
+
+
+@pytest.mark.asyncio
+async def test_fn_is_a_free_keyword_for_the_function() -> None:
+    def fn(**kwargs: Any) -> dict[str, Any]:
+        return kwargs
+
+    assert await run_in_thread(fn, fn=1) == {"fn": 1}
+
+
+LATE_EXCEPTION = """
+import asyncio
+import threading
+
+from pimpmyrice.utils import run_in_thread
+
+
+async def main():
+    started, release = threading.Event(), threading.Event()
+
+    def fn():
+        started.set()
+        release.wait(5)
+        raise ValueError("late")
+
+    task = asyncio.create_task(run_in_thread(fn))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    try:
+        await task
+    except asyncio.CancelledError:
+        print("cancelled")
+
+
+asyncio.run(main())
+"""
+
+
+def test_a_late_exception_is_not_reported_as_unretrieved() -> None:
+    # a separate process: under pytest the future outlives the test, and
+    # asyncio reports an unretrieved exception only when it is collected
+    result = subprocess.run(
+        [sys.executable, "-c", LATE_EXCEPTION],
+        cwd=Path(__file__).parent.parent,
+        # without XDG variables, which take precedence over PIMP_TESTING
+        env={k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+        | {"PIMP_TESTING": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.stdout == "cancelled\n", result.stderr
+    assert "never retrieved" not in result.stderr

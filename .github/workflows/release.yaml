@@ -129,7 +129,8 @@ jobs:
           NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
           response=$(curl -sf "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}")
-          echo "$response" | jq -e 'type == "object"' > /dev/null
+          # exactly one JSON object; jq alone accepts a blank body or a stream
+          echo "$response" | jq -e -s 'length == 1 and (.[0] | type == "object")' > /dev/null
           latest_aur_version=$(echo "$response" | jq -r 'if .resultcount > 0 then (.results[0].Version // error("aur result has no version")) elif .resultcount == 0 then empty else error("unexpected aur response") end')
           echo "Latest version on AUR: ${latest_aur_version:-none}"
           python3 packaging/version_is_newer.py "$NEW_VERSION" ${latest_aur_version:+"$latest_aur_version"}
