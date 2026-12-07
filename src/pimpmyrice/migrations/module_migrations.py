@@ -89,6 +89,8 @@ def _upper_path_variables(text: str) -> str:
     if "{" not in text or not any(name in text for name in _PATH_VARIABLES):
         return text
     try:
+        # the lexer alone accepts an unclosed "{{ config_dir"
+        _lexer_env.parse(text)
         tokens = list(_lexer_env.lex(text))
     except jinja2.TemplateSyntaxError:
         return text

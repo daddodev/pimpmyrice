@@ -218,6 +218,7 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
         ("{{ '/tmp/config_dir/x' }}", None),
         ("{# {{ config_dir }} #}{% raw %}{{ config_dir }}{% endraw %}", None),
         ("config_dir", None),
+        ("scripts/{{ config_dir", None),
         ("{{ CONFIG_DIR }}", None),
     ],
 )
