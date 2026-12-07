@@ -5,7 +5,6 @@ import contextvars
 import hashlib
 import logging
 import os
-import shutil
 import sys
 import time
 from copy import deepcopy
@@ -443,29 +442,3 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     log.debug(f'thumbnail generated for "{image_path}"')
 
     return thumb_path
-
-
-def move_thumbnails(old_theme_name: str, new_theme_name: str) -> None:
-    """
-    Move a theme's cached thumbnails after a rename.
-
-    Thumbnails are a cache: a stale target is removed, and on failure the old
-    thumbnails are dropped and regenerate on demand.
-
-    Args:
-        old_theme_name (str): Previous theme name.
-        new_theme_name (str): New theme name.
-
-    Returns:
-        None
-    """
-    old_dir = THUMBNAILS_DIR / old_theme_name
-    new_dir = THUMBNAILS_DIR / new_theme_name
-    try:
-        if new_dir.exists():
-            shutil.rmtree(new_dir)
-        if old_dir.exists():
-            old_dir.rename(new_dir)
-    except OSError as e:
-        log.debug(f"failed to move thumbnails to {new_dir}: {e!r}")
-        shutil.rmtree(old_dir, ignore_errors=True)

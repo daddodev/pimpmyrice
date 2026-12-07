@@ -6,10 +6,11 @@ from typing import Any
 
 import pytest
 
-import pimpmyrice.theme as theme_module
+from pimpmyrice import theme_store
 from pimpmyrice.files import load_yaml
 from pimpmyrice.theme import ThemeManager
-from pimpmyrice.theme_utils import Theme, Wallpaper, dump_theme_for_file, import_image
+from pimpmyrice.theme_store import dump_theme, import_image
+from pimpmyrice.theme_utils import Theme, Wallpaper
 from pimpmyrice.utils import thumbnail_path
 
 
@@ -106,7 +107,7 @@ def test_dump_keeps_the_subfolder_with_a_relative_theme_path(
         path=Path("themes/foo"), name="foo", wallpaper=Wallpaper(path=wallpaper)
     )
 
-    assert dump_theme_for_file(theme)["wallpaper"]["path"] == "sub/wall.png"
+    assert dump_theme(theme)["wallpaper"]["path"] == "sub/wall.png"
 
 
 THEME_FILE = "theme.yaml"
@@ -130,7 +131,7 @@ async def rename_old_to_new(
     old_dir = themes_dir / "old"
     write_theme_file(old_dir, {"wallpaper": wallpaper, "modes": modes or {}})
     tm = ThemeManager()
-    monkeypatch.setattr(theme_module, "THEMES_DIR", themes_dir)
+    monkeypatch.setattr(theme_store, "THEMES_DIR", themes_dir)
     tm.themes = {"old": tm.parse_theme(old_dir)}
 
     await tm.rename_theme("old", "new")

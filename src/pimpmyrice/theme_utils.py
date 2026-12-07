@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import filecmp
 import logging
-import shutil
 import string
 import unicodedata
 from collections import Counter
@@ -240,62 +238,6 @@ class Theme(BaseModel):
         if isinstance(value, list):
             return set(value)
         return value
-
-
-def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
-    """
-    Serialize a theme for file storage (prune defaults and derived fields).
-
-    Args:
-        theme (Theme): Theme to serialize.
-
-    Returns:
-        dict[str, Any]: Cleaned theme representation suitable for file output.
-    """
-    dump = theme.model_dump(
-        mode="json",
-        exclude={
-            "name": True,
-            "path": True,
-            "wallpaper": {"thumb"},
-            "modes": {"__all__": {"wallpaper": {"thumb"}}},
-        },
-    )
-
-    def file_path(path: str) -> str:
-        relative = path_in_dir(Path(path), theme.path)
-        return relative.as_posix() if relative is not None else Path(path).name
-
-    for mode in dump["modes"].values():
-        if not mode["style"]:
-            mode.pop("style")
-
-        # a mode without a wallpaper inherits the theme's
-        if mode["wallpaper"] is None or mode["wallpaper"] == dump["wallpaper"]:
-            mode.pop("wallpaper")
-        else:
-            mode["wallpaper"]["path"] = file_path(mode["wallpaper"]["path"])
-            if mode["wallpaper"]["mode"] == "fill":
-                mode["wallpaper"].pop("mode")
-            if mode["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
-                mode["wallpaper"].pop("focus")
-
-    if not dump["style"]:
-        dump.pop("style")
-
-    dump["wallpaper"]["path"] = file_path(dump["wallpaper"]["path"])
-
-    if dump["wallpaper"]["mode"] == "fill":
-        dump["wallpaper"].pop("mode")
-    if dump["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
-        dump["wallpaper"].pop("focus")
-
-    if not dump["tags"]:
-        dump.pop("tags")
-
-    dump.pop("last_modified")
-
-    return dump
 
 
 async def gen_from_img(
@@ -621,70 +563,3 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
         suffix = f"_{tries}"
         n = f"{name[: char_limit - len(suffix)]}{suffix}"
     return n
-
-
-def path_in_dir(path: Path, directory: Path) -> Path | None:
-    """
-    Return `path` relative to `directory` when it lies inside it.
-
-    The paths are read as written, made absolute but not resolved, so a
-    symlinked themes folder or wallpaper counts where the theme points. A
-    path with `..` counts as outside: after a symlink, `..` can lead anywhere.
-
-    Args:
-        path (Path): Path to check.
-        directory (Path): Directory it may be in.
-
-    Returns:
-        Path | None: The relative path, or None when `path` is outside.
-    """
-    path, directory = path.absolute(), directory.absolute()
-    if not path.is_relative_to(directory):
-        return None
-    relative = path.relative_to(directory)
-    return None if ".." in relative.parts else relative
-
-
-def import_image(wallpaper: Path, theme_dir: Path) -> Path:
-    """
-    Ensure a wallpaper image resides in the theme directory.
-
-    An image already inside `theme_dir`, subdirectories included, stays where
-    it is. A file with the same name, or the same name with a `_N` suffix,
-    and the same content is reused. Otherwise the image is copied under a
-    free name.
-
-    "Inside" is decided by `path_in_dir`: symlinks are not followed, and a
-    path with `..` counts as outside, so it is copied in or reused.
-
-    Args:
-        wallpaper (Path): Path to the wallpaper image.
-        theme_dir (Path): Theme directory where the image should live.
-
-    Returns:
-        Path: Path to the wallpaper inside `theme_dir`.
-    """
-    if not wallpaper.is_file():
-        raise FileNotFoundError(f'file not found at "{wallpaper}"')
-
-    if path_in_dir(wallpaper, theme_dir) is not None:
-        return wallpaper
-
-    dest = theme_dir / wallpaper.name
-    n = 1
-    # a dangling symlink does not exist, but copying to it would write its
-    # target
-    while dest.exists() or dest.is_symlink():
-        # a symlink is not reused: it may point into a directory that moves
-        if dest.is_file() and not dest.is_symlink():
-            # cmp caches results by size and mtime, which a rewritten file
-            # can keep
-            filecmp.clear_cache()
-            if filecmp.cmp(wallpaper, dest, shallow=False):
-                return dest
-        n += 1
-        dest = theme_dir / f"{wallpaper.stem}_{n}{wallpaper.suffix}"
-
-    shutil.copy(wallpaper, dest)
-    log.debug(f'image "{wallpaper}" copied to "{dest}"')
-    return dest
