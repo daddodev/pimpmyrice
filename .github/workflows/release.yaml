@@ -90,6 +90,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
           status=$(curl -s -o pypi.json -w '%{http_code}' "https://pypi.org/pypi/${{ env.PACKAGE_NAME }}/json")
           case "$status" in
@@ -101,7 +103,8 @@ jobs:
             *) echo "PyPI returned HTTP $status"; exit 1 ;;
           esac
           echo "Published on PyPI: $(echo $published)"
-          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $published
+          # unquoted on purpose: one argument per published version
+          python3 packaging/version_is_newer.py "$NEW_VERSION" $published
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -122,12 +125,14 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
           response=$(curl -sf "https://aur.archlinux.org/rpc/v5/info?arg[]=${{ env.PACKAGE_NAME }}")
-          test -n "$response"
+          echo "$response" | jq -e 'type == "object"' > /dev/null
           latest_aur_version=$(echo "$response" | jq -r 'if .resultcount > 0 then (.results[0].Version // error("aur result has no version")) elif .resultcount == 0 then empty else error("unexpected aur response") end')
           echo "Latest version on AUR: ${latest_aur_version:-none}"
-          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_aur_version
+          python3 packaging/version_is_newer.py "$NEW_VERSION" ${latest_aur_version:+"$latest_aur_version"}
 
       - name: Generate PKGBUILD
         run: |
@@ -255,7 +260,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          dnf install -y nodejs su jq
+          dnf install -y nodejs su jq python3
           echo "Installed build dependencies"
 
       - name: Download python builds
@@ -302,8 +307,10 @@ jobs:
           echo "latest_copr_version=$latest_copr_version" >> $GITHUB_ENV
 
       - name: Compare versions and exit if not newer
+        env:
+          NEW_VERSION: ${{ needs.details.outputs.new_version }}
         run: |
-          python3 packaging/version_is_newer.py "${{ needs.details.outputs.new_version }}" $latest_copr_version
+          python3 packaging/version_is_newer.py "$NEW_VERSION" ${latest_copr_version:+"$latest_copr_version"}
 
       - name: Publish to COPR
         env:
@@ -321,7 +328,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -349,7 +356,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -373,10 +380,11 @@ jobs:
   build_macos_binary:
     name: build macOS binary
     runs-on: macos-latest
+    needs: [details]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
