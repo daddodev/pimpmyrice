@@ -1,0 +1,92 @@
+# Themes
+
+Code: `theme.py` (`ThemeManager`), `theme_utils.py` (models, `gen_theme_dict`, `resolve_refs`, `valid_theme_name`, `dump_theme_for_file`), `template.py` (the style sandbox), `parsers.py` (`parse_theme`). User docs in the website repository: `content/docs/config/theme.mdx`, `style.mdx` and `theme_dict.mdx`.
+
+## Theme files
+
+A theme is a directory `themes/<name>/` that holds `theme.yaml` and its wallpaper images. The directory name is the theme name, and `theme.yaml` does not store it. A `theme.json` is migrated on load (`config.md`).
+
+An excerpt, which does not load as written: the `dark` palette's groups are empty here, while a loadable palette sets `color0` to `color15` under `term` and a `bg` and `fg` under each of `normal`, `primary` and `secondary`. It also assumes a global style `rounded` and a global palette `nord`.
+
+```yaml
+wallpaper: {path: forest.png, mode: fit, focus: {x: 30%, y: 120px}}
+tags: [nature]
+style: {from_global: rounded}
+modes:
+    dark:
+        palette: {term: {}, normal: {}, primary: {}, secondary: {}}
+    light:
+        palette: {from_global: nord}
+        wallpaper: forest_light.png
+        style: {gaps: {inner: 0}}
+```
+
+- `wallpaper` is a file name relative to the theme directory, or a dict with `path`, `mode` (`fill` by default, or `fit`) and `focus`. `focus` takes `x` and `y` in `%` of the image or `px` of the original file, `50%` by default.
+- A mode without `wallpaper` uses the theme's.
+- A mode `palette` is a full palette or `{from_global: <palette name>}` (`colors.md`).
+- Mode names usually match palette generator names (`dark`, `light`), because `pimp gen` creates one mode per generator.
+
+## Loading and saving
+
+- `parse_theme` migrates the file and old syntax (`config.md`), resolves wallpaper paths against the theme directory, parses colors in the theme and mode styles and sets `last_modified` from the file's mtime, in milliseconds.
+- `save_theme(theme, old_name)` first checks that every wallpaper exists. Without `old_name` it creates a directory under a free name. With an `old_name` that differs from `theme.name` it first copies outside images into the old directory, then renames the theme directory and its thumbnail directory. Otherwise it overwrites in place.
+- It then copies any wallpaper outside the theme directory into it, reusing a file there only when its contents match. `path_in_dir` decides "outside" on the absolute path as written, without following symlinks, and any `..` counts as outside, since after a symlink it can lead anywhere. An image in a theme subfolder stays in place, and `../shared/wall.png` or `sub/../wall.png` is copied in, or reused when the content matches. `save_theme` then writes the output of `dump_theme_for_file`, re-parses the theme from disk into `tm.themes` and, after a rename, drops the old entry and moves `config.theme` along.
+- Nothing is rolled back. Only the wallpaper check runs before the disk changes, and `rename_theme` saves a deep copy, so a failed rename leaves the loaded theme as it was. A rename that fails while copying images in, before the move, leaves the copies already made in the old directory, unreferenced. A failure after the directory was created or renamed, while copying a wallpaper, writing `theme.yaml` or re-parsing, leaves the directory and thumbnails on disk under the new name, while `tm.themes` and `config.theme` keep the old name until the next load.
+- `dump_theme_for_file` drops `name`, `path`, `thumb`, `last_modified`, an empty `style` or `tags`, the default wallpaper `mode` and `focus`, and any mode wallpaper equal to the theme's. Colors serialize as `#rrggbb`, or `#rrggbbaa` when translucent (`colors.md`). Update it with every field you add to `Theme`, `Mode` or `Wallpaper`.
+- `valid_theme_name` turns any string into a directory-safe name. It keeps ASCII letters, digits and `-_.() `, cuts to 30 characters, lowercases and turns spaces into `_`. It prefixes a Windows reserved name such as `con` with `_` and cuts again, then strips trailing dots, which Windows drops. An empty result becomes `theme`, and a collision gets a `_2`, `_3` suffix.
+- `tm.tags` is computed from the loaded themes on each access.
+
+## Styles
+
+A style is a nested dict of keywords. Four kinds feed the theme_dict:
+
+- `base_style.yaml` in the config root, with a default for every keyword. The first run copies it from `assets/default_base_style.yaml`.
+- global styles, one per `styles/<name>.yaml`
+- `style` in `theme.yaml`, for the whole theme or for one mode
+- `--style=a,b` on the CLI, global styles applied on top of everything
+
+A theme or mode style with `from_global: <name>` merges its own keys over that global style. The `from_global` key does not reach the theme_dict.
+
+Loading any of these turns every string that starts with `#`, `rgb`, `hsl` or `hsv` and holds no `{{` or `{%` into a `Color`, except the top-level `from_global` of a theme or mode style, which names a style. A string that fails to parse stays a string and logs a warning.
+
+## Style expressions
+
+`resolve_refs` evaluates every string value in the merged dict that contains `{{` or `{%`. List items stay literal.
+
+- Values resolve in dependency order, so a key can read another key that is itself an expression. A reference to a missing key, or a cycle, fails the apply with an error that names the keys.
+- `keyword_references` finds the paths a value reads. A non-constant subscript ends a path, so `font[size]` reads all of `font`, and a method call reads the object it is called on, so `group.items()` reads all of `group`. A value never waits on itself: `font.selected: "{{ font[choice].size }}"` waits for the other values in `font`, and a value that does read itself sees it undefined.
+- A value that is exactly one `{{ expr }}` keeps the result's Python type, so `"{{primary.bg.adjusted(val='+10')}}"` becomes a `Color`. A plain reference to a model, path or enum, such as `"{{ wallpaper }}"`, returns the original object. Any other value, `"{{a}} {{b}}"` included, renders to a string.
+- Theme and style files are shared, so expressions run in `_KeywordSandbox`, an immutable Jinja sandbox. Conditions, loops, filters, `{% set %}` and calls to `Color` methods such as `adjusted()` and `contrasting()` work. Expressions read `keyword_data(theme_dict)`, a plain-data copy: models become dicts of their fields, without computed fields, and paths become `PurePath`s. They cannot do file or path I/O or reach Python modules or classes.
+- `wallpaper.thumb` is a computed field, because computing it writes a thumbnail, so it is not available in style expressions. Module templates can read it.
+- A result must be plain data: strings, numbers, `None`, colors and paths, alone or in dicts, lists and tuples. A function or a Jinja helper object raises.
+- The size limits count expression results only, as items plus characters: 100,000 for one style key and 1,000,000 summed over every expression in one theme_dict. A result that returns an original model, such as `"{{ wallpaper }}"`, counts as its plain-data copy. Literal values and the rest of the merged theme_dict do not count. `*`, `+` and `**` refuse oversized strings, lists and integers before building them.
+- Known gaps: nested loops in one value can keep pimp busy until the apply is cancelled, filters such as `center` are not size-capped, and keys that start with `_` cannot be read with dot access.
+
+Module templates and commands are not sandboxed (`modules.md`).
+
+## The theme_dict
+
+`gen_theme_dict(tm, theme_name, mode_name, palette_name, styles_names)` builds the `AttrDict` that every module receives. Later layers override earlier ones, and nested dicts merge key by key (`AttrDict.__add__`):
+
+1. the mode palette, or the global palette named by `--palette`, giving `term`, `normal`, `primary` and `secondary`
+2. `theme_name`, `mode`, and `wallpaper`, the mode's `Wallpaper` object
+3. `base_style.yaml`
+4. the theme style's `from_global` style, then the theme style
+5. the mode style's `from_global` style, then the mode style
+6. each `--style`, in order
+
+Then `resolve_refs` evaluates the expressions, and each top-level key named `wallpaper_*` whose value is a dict with `path` becomes a `Wallpaper` object, with a relative path resolved against the theme directory.
+
+If the theme lacks the requested mode, `resolve_mode_name` picks its first mode, with a warning. Each module in stages 2 and 3 then layers `modules_styles.<module name>` over its own copy (`modules.md`). `--print-theme-dict` logs the finished dict before the modules run.
+
+## Applying
+
+- `apply_theme` defaults to `config.theme` and `config.mode`, builds the theme_dict and runs the modules. When a module failed and none completed, it raises and leaves `config.yaml` unchanged. Otherwise it saves the theme and the requested mode, so a theme without that mode does not change `config.mode` for the next one.
+- `set_random_theme` filters by name substring and tags, leaves out the current theme and applies a random match.
+- `toggle_mode` switches between `dark` and `light`. `set_mode` applies any mode name.
+- `export_theme` writes the modules' `file` actions into `<out_dir>/<theme>_<mode>/`, using the mode it applied, then copies the wallpaper and writes a README there, refusing files a module already wrote (`modules.md`, export).
+- `rewrite_themes(regen_colors=True)` reruns each palette generator on the wallpaper of the mode with its name and adds a mode for every generator the theme lacks. Modes with other names keep their palettes.
+
+## Thumbnails
+
+`Wallpaper.thumb` calls `get_thumbnail`, which writes a 512 px copy under `thumbnails/<theme>/`, or under `thumbnails/_external/` keyed by a hash of the path for images outside the themes directory. A thumbnail carries its image's mtime and is regenerated when the image changes. Renaming a theme moves its thumbnails, and deleting it deletes them.

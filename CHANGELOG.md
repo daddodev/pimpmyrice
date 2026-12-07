@@ -17,12 +17,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wallpapers take a `focus` point to keep in view when cropping, with `x` and `y` in `%` of the image or `px` of the original file (default `50%`)
 - Style keywords named `wallpaper_*` that hold a wallpaper object (for example `wallpaper_portrait`) reach modules as wallpapers, with paths relative to the theme directory
 - `TEMP_DOWNLOADS_DIR` and `THUMBNAILS_DIR` config paths
+- `after:` in `module.yaml` orders modules: a module starts a stage once the modules it lists have finished that same stage, never waiting for a later one. Stages 1 and 3 follow that order, ties broken by name, and a cycle fails the apply before any module runs
+- Style values can use full Jinja logic (`{% if %}`, loops, filters), and a value can reference another value that is itself an expression
+- `#rgb` and `#rgba` shorthand colors
+- The default base style sets `style` and `weight` for `font.normal` and `font.mono`, which the starter templates read
 
 ### Changed
 
 - Modules list their actions under `on_events` (`module_install`, `before_theme_apply`, `theme_apply`, `after_theme_apply`, `theme_applied`, `themes_changed`) and their commands under `scripts`. `module.yaml` files that use `init`, `pre_run`, `run` or `commands` are rewritten on load
-- `theme.json` files that use `$var` references are rewritten to `{{var}}` on load
-- `on_events` rejects unknown keys, so a misspelled event fails to load instead of being ignored
+- Theme files that use `$var` references are rewritten to `{{var}}` on load
+- Config files are YAML: `config.yaml`, `base_style.yaml`, `theme.yaml`, `styles/*.yaml`, `palettes/*.yaml` and `module.yaml`. pimp converts each JSON file the first time it reads it and renames the JSON to `<name>.json.bak`. A JSON file that reappears next to its migrated YAML (any `.json.bak` or `.json.bak.N` next to it counts as migrated), for example from a dotfiles manager, is ignored with a warning. A `module.json` that differs from an existing `module.yaml` is warned about and left in place. Saves keep the comments in YAML files, except when the updated file would not read back as the saved data: then pimp writes a fresh file without comments and logs a warning
+- Restart pimp-daemon after upgrading: an old daemon keeps watching `theme.json` and writes `config.json`
+- Disabled modules are listed in `config.yaml` as `disabled_modules`. On load, `enabled: false` in `module.yaml` adds the module to that list and `enabled: true` is just removed
+- Modules installed or cloned into the modules directory from outside the `pimpmyrice-modules` GitHub organization start disabled, without init or apply. pimp prints the commands to review, init and enable them. `module clone --out` to another directory only clones
+- `module install` and `module clone` take git sources only. To install a local folder, copy it into the modules directory and run `pimp module init NAME`
+- `after:` replaces the `wait_for` action. A `wait_for` at the start of a stage moves to `after:` on load, and one that follows another action fails to load with a message
+- Style expressions run in a Jinja sandbox against a plain-data copy of the theme_dict, so they cannot touch files or reach Python modules or classes. Color methods such as `adjusted()` still work. A result must be plain data (text, numbers, `None`, colors, paths, and lists, tuples or dicts of those). Expression results are capped at 100,000 items and characters per style key and 1,000,000 summed over one theme; literal values do not count. `{{ wallpaper.thumb }}` is not available in styles. Module templates and commands are not sandboxed
+- A style value with several expressions, such as `"{{primary.bg}} {{secondary.bg}}"`, renders to a string, and a reference to a missing key fails the apply with an error naming the style key
+- `str()` of a translucent color prints `#rrggbbaa`, so `{{ panel.bg }}` in a template keeps the alpha. Opaque colors still print `#rrggbb`. Use `.hex` to drop the alpha
+- `.rgba` prints alpha from 0 to 1, as CSS expects
+- The alpha of a 4-int color tuple is read as 0-255 like the other channels, so `(255, 0, 0, 128)` is half transparent
+- 5- and 7-digit hex colors are refused instead of parsed into wrong colors
+- Unknown keys in `module.yaml`, `on_events` and actions fail to load with an error naming the key, and every action needs an `action:` key
+- `pimp` exits with status 1 when a command logs an error or raises, including errors replayed from the daemon
+- When the daemon holds its lock but cannot be reached, `pimp` reports an error instead of running the command a second time locally
+- `core.pid` and `server.pid` use OS advisory locks, which the OS releases when the holder dies, so a stale or reused PID no longer blocks `pimp`
+- Cancelling an apply kills running shell commands with their child processes (detached commands keep running) and waits for synchronous Python actions before releasing the lock. Module commands keep the terminal, so `sudo` and `ssh` can prompt
+- `theme export` runs only file actions, in every stage, and writes every file under the output directory: home paths relative to it, other paths under `_root/`. A mode name with a path separator is refused, and the wallpaper copy and README never overwrite a file a module exported
+- An apply in which modules failed and none completed raises and leaves the config unchanged
+- A theme without the requested mode applies its first mode with a warning, and the config keeps the requested mode for the next theme
+- `pimp gen` fails when no palette generator succeeds, instead of saving a theme with no modes
+- The font list for the theme schema is cached for a day instead of running `fc-list` on every command
+- Downloaded wallpapers get names made of letters, digits, `.`, `_` and `-`, a `_2` suffix instead of overwriting a file, and a 30 s timeout
+- Theme names avoid Windows reserved names such as `con` and never end in a dot
+- Config files are written through a temporary file and a rename, and saves write through symlinks to their targets
+- YAML files load with the safe loader, so a `module.yaml` cannot run Python
+- `edit` runs `$EDITOR` without a shell and accepts only plain names
+- `if_running` matches Nix wrappers (`.NAME-wrapped`), the executable name and argv[0]
 - Config, cache and runtime files follow the OS conventions: on Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`; on Windows the config moves to `%APPDATA%\pimpmyrice`; on macOS to `~/Library/Application Support/pimpmyrice`
 - Colors in styles are parsed and validated as `Color`
 - Theme names can be up to 30 characters, up from 20
@@ -37,6 +68,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
 - Migration of `commands` that hold a list of actions
 - Merging a style dict over a keyword that holds a non-dict value no longer crashes
+- `pimp theme gen`, `pimp theme regen`, `pimp mode list` and `pimp rewrite themes|modules` logged "not implemented"
+- `pimp theme rewrite`, `theme regen` and `module rewrite` with names acted on every item; they act on the named ones, and an unknown name is an error
+- Log records from the daemon that arrived split across chunks, or joined in one, were lost
+- `--out` was forwarded to the daemon as a relative path
+- Zsh completion values are escaped, so a tag or name cannot run code on Tab
+- `module init` overwrote an existing `.bkp` copy of the original config
+- `module enable`, `disable`, `rewrite` and `create` saved default values, and could save a module skipped for its `os` list as disabled
+- Installing a module without apply actions reported "no modules to run!"
+- A base style without a dict under `modules_styles` made every module fail
+- Python actions could not read or set `theme_dict.wallpaper` in every stage
+- A failed clone left temporary and partial directories behind
+- Removing `wait_for` fixes its bugs: it stopped waiting when the other module finished stage 2 even with stage 3 work left, waited out its timeout for modules without stage 2 work, and crashed on an unknown module name
+- Colors in theme and mode styles were not parsed as colors
+- Saving a theme dropped the alpha of translucent colors. Alpha is saved with 8 bits, so a value that rounds to 255 saves as opaque
+- `adjusted()` with no arguments changed the color, and HSV math truncated to integers
+- Palette generation computed k-means distances in integers, so dark pixels landed in light clusters
+- Importing a wallpaper reused a file in the theme folder with the same name but different contents
+- Renaming a theme checks its wallpapers before moving the folder, and a failed rename leaves the loaded theme unchanged. A failure after the move still leaves the folder renamed
+- Added or removed tags showed up only after a restart
+- Theme names could be empty, `.` or `..`, or pass 30 characters with a collision suffix
+- The theme_dict gained a `from_global` key, and styles merged twice
+- Thumbnails could land outside the cache folder, did not follow a renamed theme, stayed after the theme was deleted, and kept the old image when a wallpaper changed
+- One failing schema or completion step skipped the others
+- `theme export` failed when the output folder did not exist before the wallpaper was copied
+- The release workflow ranked `0.5.0rc1` above `0.5.0` and treated a failed PyPI or AUR lookup as nothing published
 
 ## [0.4.3] - 2025-08-15
 
