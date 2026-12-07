@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import importlib.util
 import inspect
 import logging
@@ -10,7 +9,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -43,7 +41,7 @@ from pimpmyrice.template import (
     parse_string_vars,
     render_template_file,
 )
-from pimpmyrice.utils import AttrDict, Timer, is_process_running
+from pimpmyrice.utils import AttrDict, Timer, is_process_running, run_in_thread
 
 if TYPE_CHECKING:
     from pimpmyrice.theme import ThemeManager
@@ -285,53 +283,8 @@ class PythonAction(BaseAction):
         if inspect.iscoroutinefunction(fn):
             res = await fn(*args, **kwargs)
         else:
-            # A thread cannot be stopped, so on cancellation wait for it to
-            # finish before the caller releases its lock. The thread starts
-            # before the first await and sets `done` itself, so neither a
-            # repeated cancel nor loop teardown can end the wait early.
-            loop = asyncio.get_running_loop()
-            fut: asyncio.Future[Any] = loop.create_future()
-            done = threading.Event()
-            ctx = contextvars.copy_context()
-
-            def deliver(ok: bool, value: Any) -> None:
-                if fut.done():
-                    return
-                if ok:
-                    fut.set_result(value)
-                elif isinstance(value, StopIteration):
-                    # futures refuse StopIteration (Python < 3.12 would hang)
-                    fut.set_exception(RuntimeError(f"function raised {value!r}"))
-                else:
-                    fut.set_exception(value)
-
-            def sync_wrapper() -> None:
-                ok: bool = True
-                value: Any = None
-                try:
-                    value = ctx.run(fn, *args, **kwargs)
-                except BaseException as e:
-                    ok, value = False, e
-                finally:
-                    done.set()
-                try:
-                    loop.call_soon_threadsafe(deliver, ok, value)
-                except RuntimeError:
-                    # The loop closed while the function ran.
-                    pass
-
-            threading.Thread(target=sync_wrapper, name=self.function_name).start()
-            try:
-                res = await asyncio.shield(fut)
-            except asyncio.CancelledError:
-                # Nobody reads the result now; drop it instead of logging it.
-                fut.cancel()
-                while not done.is_set():
-                    try:
-                        await asyncio.shield(asyncio.sleep(0.05))
-                    except asyncio.CancelledError:
-                        pass
-                raise
+            # waits for the function on cancellation, before the lock goes
+            res = await run_in_thread(fn, *args, **kwargs)
 
         log.debug(f"{file_path.name}: {self.function_name} returned:\n{res}")
 

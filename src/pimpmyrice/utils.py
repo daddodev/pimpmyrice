@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import hashlib
 import logging
 import os
@@ -7,8 +9,9 @@ import shutil
 import sys
 import time
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import psutil
 from typing_extensions import TypeVar
@@ -28,6 +31,49 @@ class Timer:
     def elapsed(self) -> float:
         """Seconds elapsed since construction."""
         return time.perf_counter() - self.start
+
+
+T = TypeVar("T")
+
+
+async def run_in_thread(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """
+    Run a blocking function in a thread and return its result.
+
+    A thread cannot be stopped. On cancellation `asyncio.to_thread` raises at
+    once and leaves the function running, so a caller could release a lock
+    while the function still writes files. Here a cancelled caller first
+    waits for the function to return, then gets the CancelledError.
+
+    Args:
+        fn (Callable[..., T]): Blocking function.
+        *args (Any): Positional arguments for `fn`.
+        **kwargs (Any): Keyword arguments for `fn`.
+
+    Returns:
+        T: What `fn` returns.
+    """
+
+    def call() -> T:
+        try:
+            return fn(*args, **kwargs)
+        except StopIteration as e:
+            # futures refuse StopIteration; before Python 3.12 the await hangs
+            raise RuntimeError(f"function raised {e!r}") from e
+
+    # A future, not a task: asyncio.run cancels the tasks left when it ends.
+    future = asyncio.get_running_loop().run_in_executor(
+        None, partial(contextvars.copy_context().run, call)
+    )
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            try:
+                await asyncio.wait([future])
+            except asyncio.CancelledError:
+                pass
+        raise
 
 
 class AttrDict(dict[str, Any]):
