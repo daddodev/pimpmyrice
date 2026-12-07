@@ -9,7 +9,7 @@ Code: `colors.py` (`Color`, palette models, global palettes), `palette_generator
 `base_style.yaml`, user styles and module templates call its public names inside `{{ }}`, so each one is a contract (`AGENTS.md`).
 
 - Formats: the properties `hex`, `hexa`, `nohash`, `nohasha`, `rgb`, `rgba`, `hsl`, `hsla`, `hsv`, `hsva` and `alpha`, and the methods `hex_tuple()`, `rgb_tuple()`, `hsl_tuple()` and `hsv_tuple()`. `rgba`, `hsla` and `hsva` print alpha from 0 to 1, as CSS expects.
-- `str(color)` returns `hex`, so `{{primary.bg}}` renders as `#rrggbb` in a template and drops alpha. A template that needs alpha calls `.rgba`, `.hexa` or `.nohasha`.
+- `str(color)` returns `hexa` when alpha is below 1 and `hex` otherwise, the form theme files save, so `{{primary.bg}}` keeps the alpha in a template. Alpha has 8 bits there, so one that rounds to 255 prints as opaque. A template that needs `#rrggbb` calls `.hex`, and one that needs CSS's 0 to 1 alpha calls `.rgba`.
 - Pydantic validates a `Color` from a string and serializes it as `hexa` when `round(alpha * 255) < 255`, else as `hex`. Saving a theme therefore quantizes alpha to 8 bits, and an alpha that rounds to 255 saves as opaque.
 - `adjusted(hue=, sat=, val=, alpha=, min_*=, max_*=)` returns a new color. An int sets the channel, and a string `"+N"` or `"-N"` shifts it. Hue wraps at 360. Saturation, value and alpha clamp to 0-100. The `min_` and `max_` bounds apply after the change. Channels that do not change keep their exact value, so `adjusted()` with no arguments returns an equal color.
 - `contrasting(base=None, val_delta=75)` moves the HSV value 75 points from its own value, or from `base`'s, toward the farther end of the scale.

@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `after:` replaces the `wait_for` action. A `wait_for` at the start of a stage moves to `after:` on load, and one that follows another action fails to load with a message
 - Style expressions run in a Jinja sandbox against a plain-data copy of the theme_dict, so they cannot touch files or reach Python modules or classes. Color methods such as `adjusted()` still work. A result must be plain data (text, numbers, `None`, colors, paths, and lists, tuples or dicts of those). Expression results are capped at 100,000 items and characters per style key and 1,000,000 summed over one theme; literal values do not count. `{{ wallpaper.thumb }}` is not available in styles. Module templates and commands are not sandboxed
 - A style value with several expressions, such as `"{{primary.bg}} {{secondary.bg}}"`, renders to a string, and a reference to a missing key fails the apply with an error naming the style key
-- `str()` of a translucent color prints `#rrggbb`, so `{{ panel.bg }}` in a template drops the alpha. Use `{{ panel.bg.rgba }}` to keep it
+- `str()` of a translucent color prints `#rrggbbaa`, so `{{ panel.bg }}` in a template keeps the alpha. Opaque colors still print `#rrggbb`. Use `.hex` to drop the alpha
 - `.rgba` prints alpha from 0 to 1, as CSS expects
 - The alpha of a 4-int color tuple is read as 0-255 like the other channels, so `(255, 0, 0, 128)` is half transparent
 - 5- and 7-digit hex colors are refused instead of parsed into wrong colors
