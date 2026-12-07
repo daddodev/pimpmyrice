@@ -1,31 +1,23 @@
-import os
+import asyncio
+import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-# This file sorts before test_theme.py, so it sets the test home first.
-os.environ["PIMP_TESTING"] = "True"
-os.environ.pop("XDG_CONFIG_HOME", None)
-os.environ.pop("XDG_CACHE_HOME", None)
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
-
-import asyncio  # noqa: E402
-import logging  # noqa: E402
-from typing import Any  # noqa: E402
-
-from pimpmyrice.config_paths import CORE_PID_FILE  # noqa: E402
-from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml  # noqa: E402
-from pimpmyrice.module import ModuleManager  # noqa: E402
-from pimpmyrice.module_utils import (  # noqa: E402
+from pimpmyrice.config_paths import CORE_PID_FILE
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.module import ModuleManager
+from pimpmyrice.module_utils import (
     Module,
     ModuleState,
     OnEvents,
     PythonAction,
 )
-from pimpmyrice.parsers import clean_module_dump, parse_module  # noqa: E402
-from pimpmyrice.theme_utils import ThemeConfig  # noqa: E402
-from pimpmyrice.utils import AttrDict, is_locked  # noqa: E402
+from pimpmyrice.parsers import clean_module_dump, parse_module
+from pimpmyrice.theme_utils import ThemeConfig
+from pimpmyrice.utils import AttrDict, is_locked
 
 RECORDER = """
 import asyncio

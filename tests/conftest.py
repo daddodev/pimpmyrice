@@ -6,11 +6,11 @@ import pytest
 
 # pimpmyrice computes its paths once, on first import, and test collection
 # imports test files in any order. This file loads first, so every path lands
-# in tests/files and no test reaches the real config.
+# in tests/files and no test reaches the real config. PIMP_TESTING makes
+# pimpmyrice ignore the XDG variables, so they stay set for git and other
+# programs; XDG_RUNTIME_DIR still moves, away from the running session.
 FILES_DIR = Path(__file__).parent.resolve() / "files"
 os.environ["PIMP_TESTING"] = "1"
-os.environ.pop("XDG_CONFIG_HOME", None)
-os.environ.pop("XDG_CACHE_HOME", None)
 os.environ["XDG_RUNTIME_DIR"] = str(FILES_DIR / ".run")
 
 
