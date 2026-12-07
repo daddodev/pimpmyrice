@@ -134,10 +134,13 @@ def read_theme_file(theme_dir: Path) -> Any:
 
 
 async def rename_old_to_new(
-    themes_dir: Path, wallpaper: str, monkeypatch: pytest.MonkeyPatch
+    themes_dir: Path,
+    wallpaper: str,
+    monkeypatch: pytest.MonkeyPatch,
+    modes: dict[str, Any] | None = None,
 ) -> ThemeManager:
     old_dir = themes_dir / "old"
-    write_theme_file(old_dir, {"wallpaper": wallpaper})
+    write_theme_file(old_dir, {"wallpaper": wallpaper, "modes": modes or {}})
     tm = ThemeManager()
     monkeypatch.setattr(theme_module, "THEMES_DIR", themes_dir)
     tm.themes = {"old": tm.parse_theme(old_dir)}
@@ -220,3 +223,40 @@ async def test_rename_with_a_relative_themes_dir(
     assert tm.themes["new"].wallpaper.path.read_bytes() == b"image"
     saved = read_theme_file(Path("themes/new"))
     assert saved["wallpaper"] == {"path": "sub/wall.png"}
+
+
+@pytest.mark.asyncio
+async def test_rename_with_a_mode_that_inherits_the_wallpaper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    themes_dir = tmp_path / "themes"
+    (themes_dir / "old").mkdir(parents=True)
+    (themes_dir / "old" / "wall.png").write_bytes(b"image")
+    modes = {"dark": {"palette": {"from_global": "base"}}}
+
+    tm = await rename_old_to_new(themes_dir, "wall.png", monkeypatch, modes)
+
+    theme = tm.themes["new"]
+    assert theme.wallpaper.path == themes_dir / "new" / "wall.png"
+    wallpaper = theme.modes["dark"].wallpaper
+    assert wallpaper is not None and wallpaper.path == theme.wallpaper.path
+
+
+@pytest.mark.asyncio
+async def test_rename_does_not_reuse_a_symlink_into_the_theme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    themes_dir = tmp_path / "themes"
+    old_dir = themes_dir / "old"
+    old_dir.mkdir(parents=True)
+    (old_dir / "asset.png").write_bytes(b"image")
+    (old_dir / "wall.png").symlink_to(old_dir / "asset.png")
+    outside = tmp_path / "outside" / "wall.png"
+    outside.parent.mkdir()
+    outside.write_bytes(b"image")
+
+    tm = await rename_old_to_new(themes_dir, str(outside), monkeypatch)
+
+    path = tm.themes["new"].wallpaper.path
+    assert path == themes_dir / "new" / "wall_2.png"
+    assert not path.is_symlink() and path.read_bytes() == b"image"

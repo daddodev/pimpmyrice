@@ -665,7 +665,8 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     # a dangling symlink does not exist, but copying to it would write its
     # target
     while dest.exists() or dest.is_symlink():
-        if dest.is_file():
+        # a symlink is not reused: it may point into a directory that moves
+        if dest.is_file() and not dest.is_symlink():
             # cmp caches results by size and mtime, which a rewritten file
             # can keep
             filecmp.clear_cache()

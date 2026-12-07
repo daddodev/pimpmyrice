@@ -306,11 +306,18 @@ class ThemeManager:
         Returns:
             str: Final theme name saved on disk.
         """
-        wallpapers = [
-            wp
-            for wp in (theme.wallpaper, *(m.wallpaper for m in theme.modes.values()))
-            if wp
-        ]
+        # a mode without its own wallpaper shares the theme's object, so each
+        # object is handled once
+        wallpapers = list(
+            {
+                id(wp): wp
+                for wp in (
+                    theme.wallpaper,
+                    *(m.wallpaper for m in theme.modes.values()),
+                )
+                if wp
+            }.values()
+        )
         # check what can fail before changing anything on disk: every
         # wallpaper must exist, and images from outside the theme directory
         # get copied into it
@@ -321,6 +328,7 @@ class ThemeManager:
         # the theme takes the new name only once the checks pass, so a failed
         # save leaves the passed object unchanged
         # TODO move theme name check
+        renamed = False
         if not old_name:
             new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
             theme_dir = THEMES_DIR / new_name
@@ -336,12 +344,14 @@ class ThemeManager:
             if theme_dir.exists():
                 raise FileExistsError(f'"{theme_dir}" already exists')
 
-            # copy outside images in first: then every wallpaper is a plain
-            # path inside the directory that moves
+            # copy outside images in before the move: nothing about the images
+            # can fail once the directory has moved, and every wallpaper is a
+            # plain path inside it
             for wp in wallpapers:
                 wp.path = tutils.import_image(wp.path, old_dir)
             old_dir.rename(theme_dir)
             theme.name = new_name
+            renamed = True
 
             for wp in wallpapers:
                 wp.path = theme_dir / wp.path.absolute().relative_to(old_dir.absolute())
@@ -351,12 +361,9 @@ class ThemeManager:
             theme_dir = THEMES_DIR / theme.name
 
         theme.path = theme_dir
-        theme.wallpaper.path = tutils.import_image(theme.wallpaper.path, theme_dir)
-        for mode in theme.modes.values():
-            if mode.wallpaper:
-                mode.wallpaper.path = tutils.import_image(
-                    mode.wallpaper.path, theme_dir
-                )
+        if not renamed:
+            for wp in wallpapers:
+                wp.path = tutils.import_image(wp.path, theme_dir)
 
         dump = tutils.dump_theme_for_file(theme)
 
