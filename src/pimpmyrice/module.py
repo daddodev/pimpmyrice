@@ -436,19 +436,15 @@ class ModuleManager:
             on_events=OnEvents(
                 theme_apply=[
                     IfRunningAction(
-                        module_name=module_name,
                         program_name="someprogram",
                     ),
                     FileAction(
-                        module_name=module_name,
                         target="{{module_dir}}/example_output/config",
                     ),
                     ShellAction(
-                        module_name=module_name,
                         command="somecommand",
                     ),
                     PythonAction(
-                        module_name=module_name,
                         py_file_path="apply.py",
                         function_name="main",
                     ),

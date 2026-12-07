@@ -82,9 +82,7 @@ def add(
     def actions(fn: str | None) -> list[Any]:
         if fn is None:
             return []
-        return [
-            PythonAction(module_name=name, py_file_path=str(recorder), function_name=fn)
-        ]
+        return [PythonAction(py_file_path=str(recorder), function_name=fn)]
 
     module = Module.model_validate(
         {

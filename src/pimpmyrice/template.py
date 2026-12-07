@@ -12,12 +12,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import BaseModel
 
 from pimpmyrice.colors import Color
-from pimpmyrice.config_paths import (
-    HOME_DIR,
-    MODULES_DIR,
-    OS_CONFIG_DIR,
-    PIMP_CONFIG_DIR,
-)
+from pimpmyrice.config_paths import HOME_DIR
 from pimpmyrice.exceptions import ReferenceNotFound
 from pimpmyrice.utils import AttrDict
 
@@ -436,40 +431,20 @@ def process_keyword_template(
     return "".join(rendered)
 
 
-def parse_string_vars(
-    string: str,
-    theme_dict: dict[str, Any] | None = None,
-    module_name: str | None = None,
-) -> str:
+def parse_string_vars(string: str, variables: dict[str, Any]) -> str:
     """
-    Expand variables and user paths in a string.
+    Render a string with Jinja, then expand a leading "~".
 
     A leading "~" expands to HOME_DIR, so PIMP_TESTING redirects it too.
 
     Args:
         string (str): Input string possibly containing template vars.
-        theme_dict (dict[str, Any] | None): Extra variables. Defaults to None.
-        module_name (str | None): Module context for dir paths. Defaults to None.
+        variables (dict[str, Any]): Variables to render with.
 
     Returns:
         str: Expanded string.
     """
-    # TODO capitalize
-
-    d = {
-        "home_dir": HOME_DIR,
-        "config_dir": OS_CONFIG_DIR,
-        "pimp_config_dir": PIMP_CONFIG_DIR,
-    }
-    if module_name:
-        d["module_dir"] = MODULES_DIR / module_name
-        d["templates_dir"] = MODULES_DIR / module_name / "templates"
-        d["files_dir"] = MODULES_DIR / module_name / "files"
-    if not theme_dict:
-        theme_dict = d
-    else:
-        theme_dict |= d
-    res = process_template(string, theme_dict)
+    res = process_template(string, variables)
     if res == "~" or res.startswith(("~/", "~" + os.sep)):
         return str(HOME_DIR) + res[1:]
     expanded: str = os.path.expanduser(res)

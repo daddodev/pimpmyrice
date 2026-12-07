@@ -35,9 +35,8 @@ scripts:
 1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
 2. migrates `module.json`, old keys and `wait_for` (`config.md`), and writes the file back
 3. removes a legacy `enabled` key; a false value first adds the module to `disabled_modules` in `config.yaml`
-4. adds `module_name` to every action dict, so actions can find their module's files. Dumps and schemas exclude it.
-5. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
-6. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
+4. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
+5. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
 
 `load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time.
 
@@ -80,7 +79,7 @@ scripts:
 
 ## Actions
 
-`shell`, `file`, `link` and `append` render their paths and text with `parse_string_vars`: Jinja over the theme_dict plus `home_dir`, `config_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and `files_dir`, then `~` expansion. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. `parse_string_vars` merges those path keys into the theme_dict in place, and `file` templates see them only because of that. `link` and `append` run at install time with no theme_dict, so only the path keys exist there.
+Every action runs as `run(ctx)`, where `ctx` is an `ActionContext`: the module name, the theme_dict (None at install and in scripts), the export directory and the arguments a `python` function gets. `ctx.variables` is the theme_dict with `home_dir`, `config_dir`, `pimp_config_dir`, `module_dir`, `templates_dir` and `files_dir` on top. `shell`, `file`, `link` and `append` render their paths and text with `ctx.render` (Jinja over `ctx.variables`, then `~` expansion), and `file` templates render with `ctx.variables`. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. The path variables never enter the theme_dict, so a `python` action and the modules after it do not see them. At install time there is no theme_dict, so only the path variables exist.
 
 Module templates and commands render with plain Jinja and `StrictUndefined`, outside the style sandbox (`themes.md`): a module is code the user chose to install. Values reach a shell command unquoted, so a module quotes its own, as in `swww img "{{ wallpaper.path }}"`.
 
@@ -88,12 +87,12 @@ Module templates and commands render with plain Jinja and `StrictUndefined`, out
 | --- | --- | --- |
 | `shell` | `command`, `detached` | Runs through the shell, in pimp's session, so `sudo` and `ssh` can prompt. A non-zero exit fails the module, and stderr logs a warning. `detached: true` starts the command with `shlex.split` and no shell, so pipes, `&&` and redirects do nothing there. |
 | `file` | `target`, `template` | Renders `templates/<template>` (default `<target file name>.j2`) and writes it to `target`, creating parent directories. The Jinja loader searches the template's directory, so a template can include its siblings. An undefined variable raises. |
-| `python` | `py_file_path`, `function_name` | Executes the file, relative to the module directory, on every run and calls the function with the theme_dict. A sync function runs in a thread. |
+| `python` | `py_file_path`, `function_name` | Executes the file, relative to the module directory, on every run and calls the function with the theme_dict, which has no path variables. A sync function runs in a thread. |
 | `if_running` | `program_name`, `should_be_running` | Skips the rest of the module when the check fails. Matches the psutil process name, the basename of the executable or of argv[0], and the `.NAME-wrapped` name of Nix wrappers. |
 | `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
 | `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |
 
-A new action subclasses `BaseAction` with `action: Literal["<name>"]`, `module_name: SkipJsonSchema[str] = Field(exclude=True)` and the `json_schema_extra` that `add_action_type_to_schema` provides. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. The stage methods call `run(theme_dict)` on every lifecycle action. `execute_init` and `execute_script` dispatch by type, so a new install or script action needs a branch there too.
+A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json_schema_extra` that `add_action_type_to_schema` provides and `async def run(self, ctx: ActionContext)`. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
 
 ## Install, clone, init and delete
 
@@ -113,6 +112,6 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, `module_n
 
 ## Export
 
-With `out_dir` set, as `pimp theme export` does, every stage runs only `file` actions and logs a warning for each other action. Stage 1 `python` actions do not run, so they cannot change the theme_dict. A target under the home directory keeps its path relative to it under `out_dir`; any other goes under `out_dir/_root/`, with the drive letter on Windows. A target that resolves outside `out_dir` raises, and so does a second write to the same output file.
+With `out_dir` set, as `pimp theme export` does, every stage runs only the actions with `runs_on_export` (`file`) and logs a warning for each other action. `ctx.output_path` maps a `file` target into `out_dir`. Stage 1 `python` actions do not run, so they cannot change the theme_dict. A target under the home directory keeps its path relative to it under `out_dir`; any other goes under `out_dir/_root/`, with the drive letter on Windows. A target that resolves outside `out_dir` raises, and so does a second write to the same output file.
 
 `export_theme` writes into `<out_dir>/<theme>_<mode>/`, which must not exist and must be a single path component, so a mode name with a separator raises. After the modules run it copies the wallpaper and writes `README.md` there; either one raises if a file action already wrote that file.

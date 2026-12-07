@@ -93,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One failing schema or completion step skipped the others
 - `theme export` failed when the output folder did not exist before the wallpaper was copied
 - The release workflow ranked `0.5.0rc1` above `0.5.0` and treated a failed PyPI or AUR lookup as nothing published
+- A `python` action could see another module's `module_dir`, `templates_dir` and `files_dir`, left in the theme_dict by a stage 1 module. Python actions now get the theme_dict without the path variables; templates and action strings still render with them
 
 ## [0.4.3] - 2025-08-15
 
