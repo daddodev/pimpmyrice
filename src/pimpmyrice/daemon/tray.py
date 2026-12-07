@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from PIL import Image
+
     from pimpmyrice.colors import Color, Palette
 
 log = logging.getLogger(__name__)
@@ -92,19 +93,15 @@ class TrayIcon:
         logging.getLogger("pystray").addFilter(_PystrayDockNoiseFilter())
         logging.getLogger("pystray._xorg").addFilter(_PystrayDockNoiseFilter())
 
-        if (
-            os.environ.get("XDG_SESSION_TYPE") == "wayland"
-            and find_spec("gi") is None
-        ):
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland" and find_spec("gi") is None:
             log.warning(
                 "Wayland tray support is limited without GI/AppIndicator; "
                 "install system tray libs for reliable tray docking."
             )
 
-        if (
-            os.environ.get("XDG_SESSION_TYPE") == "wayland"
-            and pystray.Icon.__module__.endswith("._xorg")
-        ):
+        if os.environ.get(
+            "XDG_SESSION_TYPE"
+        ) == "wayland" and pystray.Icon.__module__.endswith("._xorg"):
             raise RuntimeError(
                 "pystray is using Xorg backend on Wayland; AppIndicator backend is required"
             )

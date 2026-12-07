@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import signal
@@ -8,7 +7,7 @@ import subprocess
 import sys
 import warnings
 from contextlib import nullcontext
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import version
 
 # Python 3.13 surfaces SyntaxWarning in docopt's legacy regex strings.
 warnings.filterwarnings(
@@ -19,11 +18,11 @@ warnings.filterwarnings(
 )
 
 from docopt import DocoptExit, docopt
-from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
-from pimpmyrice.utils import is_locked
 
-from pimpmyrice_daemon.app import run_server
-from pimpmyrice_daemon.tray import TrayIcon
+from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
+from pimpmyrice.daemon.app import run_server
+from pimpmyrice.daemon.tray import TrayIcon
+from pimpmyrice.utils import is_locked
 
 log = logging.getLogger(__name__)
 
@@ -43,10 +42,7 @@ Options:
 
 
 def _pkg_version() -> str:
-    try:
-        return version("pimpmyrice_daemon")
-    except PackageNotFoundError:
-        return "0.1.0"
+    return version("pimpmyrice")
 
 
 def _spawn_background() -> None:
@@ -80,7 +76,7 @@ async def cli() -> None:
     server_running, server_pid = is_locked(SERVER_PID_FILE)
 
     if args["info"]:
-        log.info("pimpmyrice_daemon %s", _pkg_version())
+        log.info("pimpmyrice daemon %s", _pkg_version())
         if server_running:
             log.info("running (pid=%s)", server_pid)
         else:

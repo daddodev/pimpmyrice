@@ -31,6 +31,14 @@ dependencies = [
     "ruamel.yaml>=0.17.21",
 ]
 
+[project.optional-dependencies]
+daemon = [
+    "fastapi",
+    "uvicorn[standard]",
+    "watchdog",
+    "pystray",
+]
+
 [project.urls]
 Homepage = "https://github.com/daddodev/pimpmyrice"
 "Bug Tracker" = "https://github.com/daddodev/pimpmyrice/issues"
@@ -102,4 +110,5 @@ dev = [
   "pytest-asyncio",
   "types-requests",
   "types-PyYAML",
+  "httpx",
 ]

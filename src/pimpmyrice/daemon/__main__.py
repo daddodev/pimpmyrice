@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from pimpmyrice_daemon.cli import cli
+from pimpmyrice.daemon.cli import cli
 
 log = logging.getLogger(__name__)
 

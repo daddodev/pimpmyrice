@@ -7,10 +7,10 @@ from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
+
+from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.logger import request_id, serialize_logrecord
 from pimpmyrice.theme_utils import dump_style
-
-from pimpmyrice_daemon.context import DaemonContext
 
 log = logging.getLogger(__name__)
 

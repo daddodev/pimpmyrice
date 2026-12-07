@@ -8,12 +8,19 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pimpmyrice.config_paths import MODULES_DIR, PALETTES_DIR, PIMP_CONFIG_DIR, STYLES_DIR, THEMES_DIR
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from pimpmyrice.config_paths import (
+    MODULES_DIR,
+    PALETTES_DIR,
+    PIMP_CONFIG_DIR,
+    STYLES_DIR,
+    THEMES_DIR,
+)
+
 if TYPE_CHECKING:
-    from pimpmyrice_daemon.context import DaemonContext
+    from pimpmyrice.daemon.context import DaemonContext
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +41,13 @@ class ConfigDirWatchdog(FileSystemEventHandler):
 
         logging.getLogger("watchdog.observers.inotify_buffer").setLevel(logging.WARNING)
 
-        for directory in (PIMP_CONFIG_DIR, PALETTES_DIR, THEMES_DIR, STYLES_DIR, MODULES_DIR):
+        for directory in (
+            PIMP_CONFIG_DIR,
+            PALETTES_DIR,
+            THEMES_DIR,
+            STYLES_DIR,
+            MODULES_DIR,
+        ):
             if directory.exists():
                 self._observer.schedule(self, str(directory), recursive=True)
 

@@ -6,11 +6,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pimpmyrice.colors import LinkPalette, Palette
 
-from pimpmyrice_daemon import context as context_module
-from pimpmyrice_daemon.context import DaemonContext, _ApplyReportingThemeManager
-from pimpmyrice_daemon.tray import DEFAULT_COLORS, TrayIcon, logo_colors, render_logo
+from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.daemon.context import DaemonContext, _ApplyReportingThemeManager
+from pimpmyrice.daemon.tray import DEFAULT_COLORS, TrayIcon, logo_colors, render_logo
+from pimpmyrice.theme import ThemeManager
 
 
 def make_palette(primary: tuple[str, str], secondary: tuple[str, str]) -> Palette:
@@ -50,7 +50,8 @@ def test_luminance_linearizes_srgb() -> None:
 def test_render_logo_recolors_the_vector() -> None:
     img = render_logo({"rice": "#e89a40", "ink": "#281a0b", "blush": "#fcc66f"})
     assert img.size == (256, 256)
-    assert img.getpixel((0, 0))[3] == 0
+    corner = img.getpixel((0, 0))
+    assert isinstance(corner, tuple) and corner[3] == 0
     # onigiri.svg units map to pixels as (unit - 44 or 45) * 256 / 424
     assert img.getpixel((128, 63)) == (0xE8, 0x9A, 0x40, 255)  # rice at (256, 150)
     assert img.getpixel((128, 30)) == (0x28, 0x1A, 0x0B, 255)  # outline at (256, 95)
@@ -111,7 +112,7 @@ def test_apply_reports_its_palette_only_after_a_full_success(
             "t": SimpleNamespace(modes={"dark": SimpleNamespace(palette=PAPER)})
         }
 
-    monkeypatch.setattr(context_module.ThemeManager, "apply_theme", fake_apply)
+    monkeypatch.setattr(ThemeManager, "apply_theme", fake_apply)
 
     asyncio.run(tm.apply_theme("t", palette_name="paper"))
     tm.themes = fake.themes
@@ -169,7 +170,7 @@ def test_setup_shows_an_image_set_while_the_icon_was_hidden() -> None:
     tray._colors = DEFAULT_COLORS
     tray._image = render_logo(DEFAULT_COLORS)
     icon = FakeIcon()
-    tray._icon = icon  # type: ignore[assignment]
+    tray._icon = icon
 
     tray.set_palette(make_palette(("#e89a40", "#281a0b"), ("#fcc66f", "#3d2f1a")))
     hidden_visible, new_image = icon.published[-1]

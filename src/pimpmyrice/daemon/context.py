@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+
 from pimpmyrice.args import process_args
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
@@ -16,15 +17,14 @@ from pimpmyrice.config_paths import (
     PIMP_CONFIG_DIR,
     THEMES_DIR,
 )
+from pimpmyrice.daemon.events import WebSocketHub
+from pimpmyrice.daemon.watcher import ConfigDirWatchdog
 from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
 from pimpmyrice.theme import ThemeManager
 
-from pimpmyrice_daemon.events import WebSocketHub
-from pimpmyrice_daemon.watcher import ConfigDirWatchdog
-
 if TYPE_CHECKING:
-    from pimpmyrice_daemon.tray import TrayIcon
+    from pimpmyrice.daemon.tray import TrayIcon
 
 log = logging.getLogger(__name__)
 

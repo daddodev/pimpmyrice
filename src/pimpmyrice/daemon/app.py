@@ -2,25 +2,25 @@ from __future__ import annotations
 
 import ipaddress
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable
 
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
-from pimpmyrice.config_paths import SERVER_PID_FILE
-from pimpmyrice.logger import request_id
-from pimpmyrice.utils import Lock
 from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from pimpmyrice_daemon.api import build_v1_router
-from pimpmyrice_daemon.context import DaemonContext
+from pimpmyrice.config_paths import SERVER_PID_FILE
+from pimpmyrice.daemon.api import build_v1_router
+from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.logger import request_id
+from pimpmyrice.utils import Lock
 
 if TYPE_CHECKING:
-    from pimpmyrice_daemon.tray import TrayIcon
+    from pimpmyrice.daemon.tray import TrayIcon
 
 
 # Origins of the Tauri app (desktop and Android) and its Vite dev server.
@@ -120,7 +120,7 @@ def _route_id(route: APIRoute) -> str:
 
 def create_app(ctx: DaemonContext) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await ctx.start()
         try:
             yield
