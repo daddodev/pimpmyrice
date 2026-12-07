@@ -218,10 +218,15 @@ def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
         return None
 
     def walk(node: nodes.Node) -> None:
-        if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr):
+        # group.items() and group["items"]() call the same method
+        if isinstance(node, nodes.Call) and isinstance(
+            node.node, (nodes.Getattr, nodes.Getitem)
+        ):
             base = path_of(node.node.node)
             if base is not None:
                 refs.add(base)
+                if isinstance(node.node, nodes.Getitem):
+                    walk(node.node.arg)
                 for child in node.iter_child_nodes(exclude=("node",)):
                     walk(child)
                 return

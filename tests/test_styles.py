@@ -90,3 +90,11 @@ def test_dump_style_converts_paths() -> None:
 
     assert dumped == {"image": "/a/b.png", "list": ["c.png"]}
     json.dumps(dumped)
+
+
+def test_bracket_method_call_references_its_object() -> None:
+    ast = parse_keyword_template('{{ group["items"]() | list }}')
+    assert keyword_references(ast) == {("group",)}
+
+    ast = parse_keyword_template("{{ group[name]() }}")
+    assert keyword_references(ast) == {("group",), ("name",)}
