@@ -228,10 +228,19 @@ class ActionContext:
 def _drop_path_variables(
     theme_dict: AttrDict, paths: dict[str, Path], shadowed: dict[str, Any]
 ) -> None:
-    """Remove the path variables from a theme_dict and restore what they shadowed."""
+    """
+    Take the path variables out of a theme_dict.
+
+    A key the dict still holds gets back the theme value it shadowed, or
+    goes. Keys the dict lacks stay out, so an empty result stays empty.
+    """
     for k in paths:
-        theme_dict.pop(k, None)
-    theme_dict.update(shadowed)
+        if k not in theme_dict:
+            continue
+        if k in shadowed:
+            theme_dict[k] = shadowed[k]
+        else:
+            del theme_dict[k]
 
 
 def add_action_type_to_schema(

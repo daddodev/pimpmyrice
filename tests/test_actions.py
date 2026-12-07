@@ -135,6 +135,17 @@ async def test_path_variables_leave_the_theme_dict_when_a_python_action_fails() 
 
 
 @pytest.mark.asyncio
+async def test_an_empty_python_action_result_stays_empty() -> None:
+    theme_dict = AttrDict(HOME_DIR="from the theme")
+
+    res = await ActionContext.apply("act_unit", theme_dict).call(lambda _: AttrDict())
+
+    # stage 1 ignores an empty result; a restored HOME_DIR would replace the theme
+    assert res == {}
+    assert theme_dict == {"HOME_DIR": "from the theme"}
+
+
+@pytest.mark.asyncio
 async def test_template_name_renders_inside_templates(
     mm: ModuleManager, tmp_path: Path
 ) -> None:
@@ -211,6 +222,15 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
         (
             "{%- if files_dir -%}\n  x {%+ endif %}",
             "{%- if FILES_DIR -%}\n  x {%+ endif %}",
+        ),
+        (
+            "a\r\n{{ files_dir }}\r{{ home_dir }}",
+            "a\r\n{{ FILES_DIR }}\r{{ HOME_DIR }}",
+        ),
+        ("{{ f(config_dir=config_dir) }}", "{{ f(config_dir=CONFIG_DIR) }}"),
+        (
+            "{% set config_dir = 1 %}{{ config_dir }}",
+            "{% set CONFIG_DIR = 1 %}{{ CONFIG_DIR }}",
         ),
         # attributes, longer names, strings, comments, raw blocks and plain text
         ("{{ theme . config_dir }}", None),

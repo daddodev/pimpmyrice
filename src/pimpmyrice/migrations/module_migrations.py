@@ -95,21 +95,48 @@ def _upper_path_variables(text: str) -> str:
     except jinja2.TemplateSyntaxError:
         return text
 
-    # Token values appear in order in the text. The lexer only drops the
+    # Jinja reads "\r\n" and "\r" as "\n". `source` is the text as the lexer
+    # sees it, and `origin[i]` is where source[i] sits in `text`.
+    source_chars: list[str] = []
+    origin: list[int] = []
+    i = 0
+    while i < len(text):
+        origin.append(i)
+        if text[i] == "\r":
+            source_chars.append("\n")
+            i += 2 if text.startswith("\r\n", i) else 1
+        else:
+            source_chars.append(text[i])
+            i += 1
+    source = "".join(source_chars)
+
+    # Token values appear in order in the source. The lexer only drops the
     # whitespace that `{%-` and `-%}` strip, so each value is found after
     # the previous one with nothing but whitespace in between.
-    names: list[tuple[int, str]] = []
+    located: list[tuple[str, str, int]] = []
     cursor = 0
-    previous = ""
     for _, kind, value in tokens:
-        index = text.find(value, cursor)
-        if index < 0 or text[cursor:index].strip():
+        index = source.find(value, cursor)
+        if index < 0 or source[cursor:index].strip():
             return text
-        if kind == "name" and value in _PATH_VARIABLES and previous != ".":
-            names.append((index, value))
         cursor = index + len(value)
         if kind != "whitespace":
-            previous = value if kind == "operator" else ""
+            located.append((kind, value, index))
+
+    names: list[tuple[int, str]] = []
+    depth = 0
+    for n, (kind, value, index) in enumerate(located):
+        if kind == "operator" and value in "()":
+            depth += 1 if value == "(" else -1
+        if kind != "name" or value not in _PATH_VARIABLES:
+            continue
+        before = located[n - 1][1] if n else ""
+        after = located[n + 1][1] if n + 1 < len(located) else ""
+        # skip attributes (`theme.config_dir`) and keyword argument labels
+        # (`helper(config_dir=...)`)
+        if before == "." or (depth and after == "="):
+            continue
+        names.append((origin[index], value))
 
     for index, name in reversed(names):
         text = text[:index] + name.upper() + text[index + len(name) :]
