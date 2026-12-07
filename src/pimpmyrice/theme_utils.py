@@ -310,10 +310,14 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         },
     )
 
+    # absolute and normalized, without following symlinks, so a relative
+    # theme path and an absolute wallpaper path still compare
+    theme_dir = os.path.abspath(theme.path)
+
     def file_path(path: str) -> str:
-        p = Path(path)
-        if p.is_relative_to(theme.path):
-            return p.relative_to(theme.path).as_posix()
+        p = Path(os.path.abspath(path))
+        if p.is_relative_to(theme_dir):
+            return p.relative_to(theme_dir).as_posix()
         return p.name
 
     for mode in dump["modes"].values():
@@ -688,7 +692,9 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
 
     dest = theme_dir / wallpaper.name
     n = 1
-    while dest.exists():
+    # a dangling symlink does not exist, but copying to it would write its
+    # target
+    while dest.exists() or dest.is_symlink():
         if dest.is_file():
             # cmp caches results by size and mtime, which a rewritten file
             # can keep
