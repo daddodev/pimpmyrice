@@ -194,6 +194,8 @@ def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
 
     `primary.bg.hex` gives ("primary", "bg", "hex") and `term["color0"]` gives
     ("term", "color0"). A subscript that is not a constant ends the path.
+    A method call records the object it is called on, so `group.items()`
+    gives ("group",): the method can read every value inside it.
     Names the value binds itself, with {% for %} or {% set %}, are left out.
 
     Args:
@@ -216,6 +218,13 @@ def keyword_references(ast: nodes.Template) -> set[KeywordPath]:
         return None
 
     def walk(node: nodes.Node) -> None:
+        if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr):
+            base = path_of(node.node.node)
+            if base is not None:
+                refs.add(base)
+                for child in node.iter_child_nodes(exclude=("node",)):
+                    walk(child)
+                return
         path = path_of(node)
         if path is not None:
             refs.add(path)

@@ -1,19 +1,12 @@
-import os
 import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-# TODO
-
-# Keep every pimpmyrice path in tests/files: XDG variables take precedence
-# over PIMP_TESTING, and XDG_RUNTIME_DIR would reach a running daemon.
-os.environ["PIMP_TESTING"] = "True"
-os.environ.pop("XDG_CONFIG_HOME", None)
-os.environ.pop("XDG_CACHE_HOME", None)
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.theme import ThemeManager
+
+# TODO
 
 
 @pytest.fixture(scope="session", autouse=True)
