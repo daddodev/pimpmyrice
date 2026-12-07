@@ -458,7 +458,11 @@ class ThemeManager:
 
         thumb_dir = THUMBNAILS_DIR / theme_name
         if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
-            shutil.rmtree(thumb_dir)
+            # thumbnails are a cache, so a failure must not stop the delete
+            try:
+                shutil.rmtree(thumb_dir)
+            except OSError as e:
+                log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
 
         if theme_name == self.config.theme:
             self.config.theme = None

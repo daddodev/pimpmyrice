@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 
@@ -15,6 +16,7 @@ _xdg = {
 os.environ["PIMP_TESTING"] = "True"
 os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.theme_utils import import_image
+from pimpmyrice.utils import thumbnail_path
 
 os.environ.update(_xdg)
 
@@ -69,3 +71,20 @@ def test_rewritten_image_with_same_size_and_mtime_is_not_reused(
 
     assert result == theme_dir / "wall_2.png"
     assert result.read_bytes() == b"aaaa"
+
+
+def test_external_thumbnail_name_ignores_the_stem(tmp_path: Path) -> None:
+    image = tmp_path / ("a" * 220 + ".png")
+
+    thumb = thumbnail_path(image)
+
+    digest = hashlib.sha1(os.fsencode(image.resolve())).hexdigest()
+    assert thumb.parent.name == "_external"
+    assert thumb.name == f".{digest}_512.png"
+    assert len(os.fsencode(thumb.name)) <= 255
+
+
+def test_external_thumbnail_of_undecodable_name(tmp_path: Path) -> None:
+    image = tmp_path / os.fsdecode(b"wall\xff.png")
+
+    assert thumbnail_path(image).suffix == ".png"

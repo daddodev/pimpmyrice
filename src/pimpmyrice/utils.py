@@ -311,18 +311,50 @@ class Lock:
             os.close(fd)
 
 
+def thumbnail_path(image_path: Path, max_px: int = 512) -> Path:
+    """
+    Return where the thumbnail of an image is cached.
+
+    Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
+    image's subdirectory inside the theme. Images outside THEMES_DIR live in
+    `thumbnails/_external/`, named by a hash of their resolved path so that
+    different files with the same name do not share a thumbnail, and so a
+    long file name cannot exceed the file system's limit. Paths are resolved
+    first, so `..` in a wallpaper path cannot place a thumbnail outside
+    THUMBNAILS_DIR.
+
+    Args:
+        image_path (Path): Source image path.
+        max_px (int): Max width/height of the thumbnail. Defaults to 512.
+
+    Returns:
+        Path: Thumbnail path, which may not exist yet.
+    """
+    resolved = image_path.resolve()
+    themes_dir = THEMES_DIR.resolve()
+    thumbs_dir = THUMBNAILS_DIR.resolve()
+    if resolved.is_relative_to(themes_dir):
+        thumb_path = (
+            thumbs_dir
+            / resolved.parent.relative_to(themes_dir)
+            / f".{resolved.stem}_{max_px}{resolved.suffix}"
+        )
+    else:
+        digest = hashlib.sha1(os.fsencode(resolved)).hexdigest()
+        thumb_path = thumbs_dir / "_external" / f".{digest}_{max_px}{resolved.suffix}"
+
+    if not thumb_path.resolve().is_relative_to(thumbs_dir):
+        raise ValueError(f'thumbnail path "{thumb_path}" is outside "{thumbs_dir}"')
+    return thumb_path
+
+
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
     Create a square-bounded thumbnail, or reuse a cached one.
 
-    Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
-    image's subdirectory inside the theme. Images outside THEMES_DIR live in
-    `thumbnails/_external/`, keyed by a hash of their resolved path so that
-    different files with the same name do not share a thumbnail. Paths are
-    resolved first, so `..` in a wallpaper path cannot place a thumbnail
-    outside THUMBNAILS_DIR. A thumbnail carries its image's
-    mtime and is regenerated when the two differ. If the image is gone, the
-    cached thumbnail is returned.
+    The thumbnail lives at `thumbnail_path(image_path, max_px)`. It carries
+    its image's mtime and is regenerated when the two differ. If the image
+    is gone, the cached thumbnail is returned.
 
     Args:
         image_path (Path): Source image path.
@@ -333,20 +365,7 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
     from PIL import Image
 
-    resolved = image_path.resolve()
-    themes_dir = THEMES_DIR.resolve()
-    thumbs_dir = THUMBNAILS_DIR.resolve()
-    thumb_name = f"{resolved.stem}_{max_px}{resolved.suffix}"
-    if resolved.is_relative_to(themes_dir):
-        thumb_path = (
-            thumbs_dir / resolved.parent.relative_to(themes_dir) / f".{thumb_name}"
-        )
-    else:
-        digest = hashlib.sha1(str(resolved).encode()).hexdigest()
-        thumb_path = thumbs_dir / "_external" / f".{digest}_{thumb_name}"
-
-    if not thumb_path.resolve().is_relative_to(thumbs_dir):
-        raise ValueError(f'thumbnail path "{thumb_path}" is outside "{thumbs_dir}"')
+    thumb_path = thumbnail_path(image_path, max_px)
 
     try:
         image_stat = image_path.stat()
