@@ -2,9 +2,41 @@ from pathlib import Path
 from typing import Any
 
 from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.files import save_yaml
 from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
 
 EXAMPLE = Path(__file__).parent / "example.jpg"
+
+APPLY_PY = """
+def ok(theme_dict):
+    pass
+
+
+def boom(theme_dict):
+    raise RuntimeError("boom")
+"""
+
+
+def write_module(name: str, function_name: str = "ok", **fields: Any) -> Path:
+    """
+    A module in the test home whose apply runs one function from APPLY_PY.
+
+    Its actions stay inside the test home.
+    """
+    module_dir = MODULES_DIR / name
+    module_dir.mkdir(parents=True)
+    (module_dir / "apply.py").write_text(APPLY_PY)
+    action = {
+        "action": "python",
+        "py_file_path": "apply.py",
+        "function_name": function_name,
+    }
+    save_yaml(
+        module_dir / "module.yaml",
+        {"on_events": {"theme_apply": [action]}, **fields},
+    )
+    return module_dir
 
 
 def palette(bg: str = "#000000") -> Palette:

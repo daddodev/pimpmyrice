@@ -2,62 +2,93 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 
+from pimpmyrice.commands import Command
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.logger import request_id, serialize_logrecord
+from pimpmyrice.logger import ContextFilter, logrecord_to_dict, request_id
+from pimpmyrice.protocol import (
+    ErrorEvent,
+    Event,
+    Hello,
+    LogEvent,
+    ProgressEvent,
+    ResultEvent,
+    encode,
+)
 from pimpmyrice.theme_utils import dump_style
 
 log = logging.getLogger(__name__)
 
+CORE_VERSION = version("pimpmyrice")
 
-class QueueHandler(logging.Handler):
-    """Push request-bound logs into an asyncio queue.
 
-    None in the queue marks the end of the stream. Only end_stream puts it
-    there, so no log message can end the stream early.
+class CommandRequest(BaseModel):
+    """A command from `pimp`, with the core version `pimp` runs."""
+
+    version: str
+    command: Command
+
+
+class EventStream(logging.Handler):
+    """Queue a command's events: its log records, progress and result.
+
+    The handler takes the records logged in its request's context, from any
+    thread. None in the queue ends the stream, and only `end` puts it there,
+    so no log message can end the stream early.
     """
 
-    def __init__(
-        self, req_id: str, queue: asyncio.Queue[logging.LogRecord | None]
-    ) -> None:
+    def __init__(self, req_id: str) -> None:
         super().__init__()
-        self._queue = queue
+        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._request_id = req_id
         self._loop = asyncio.get_running_loop()
+        self.addFilter(ContextFilter())
 
     def emit(self, record: logging.LogRecord) -> None:
         if getattr(record, "request_id", None) == self._request_id:
-            # Thread-safe, and keeps records in order ahead of the end marker.
-            self._put(record)
+            self.put(LogEvent(record=logrecord_to_dict(record)))
 
-    def end_stream(self) -> None:
+    def put(self, event: Event) -> None:
+        self._put(encode(event))
+
+    def end(self) -> None:
         self._put(None)
 
-    def _put(self, item: logging.LogRecord | None) -> None:
+    def _put(self, item: bytes | None) -> None:
         try:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
+            # thread-safe, and keeps events in order ahead of the end marker
+            self._loop.call_soon_threadsafe(self.queue.put_nowait, item)
         except RuntimeError:
             # the event loop closed; nobody reads the stream anymore
             pass
 
 
-async def _with_end_log(fn: Any, log_handler: QueueHandler) -> None:
+async def _run_command(
+    ctx: DaemonContext, command: Command, stream: EventStream
+) -> None:
     try:
-        await fn
+        result = await ctx.run_command(
+            command, lambda event: stream.put(ProgressEvent(progress=event))
+        )
+        stream.put(ResultEvent(result=result))
     except Exception as exc:
         log.debug("exception:", exc_info=exc)
-        log.error(str(exc))
+        stream.put(ErrorEvent(message=str(exc)))
     finally:
-        log_handler.end_stream()
+        stream.end()
 
 
 def build_v1_router(ctx: DaemonContext) -> APIRouter:
     router = APIRouter()
+    # commands keep running when their client disconnects
+    running: set[asyncio.Task[None]] = set()
 
     @router.websocket("/ws/{client_id}")
     async def websocket_endpoint(websocket: WebSocket, client_id: int) -> None:
@@ -145,29 +176,33 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
     async def get_gui_config() -> dict[str, Any]:
         return ctx.get_gui_config()
 
-    @router.post("/cli_command")
-    async def cli_command(req: Request) -> StreamingResponse:
-        req_json = await req.json()
-        queue: asyncio.Queue[logging.LogRecord | None] = asyncio.Queue()
-        req_ctx_id = request_id.get()
+    @router.post("/command")
+    async def run_command(request: CommandRequest) -> StreamingResponse:
+        stream = EventStream(request_id.get())
+        stream.put(Hello(version=CORE_VERSION))
+        if request.version != CORE_VERSION:
+            # a command from another core version could mean something else
+            stream.put(
+                ErrorEvent(
+                    message=f"the daemon runs pimpmyrice {CORE_VERSION} and this "
+                    f"pimp {request.version}: run `pimp daemon restart`"
+                )
+            )
+            stream.end()
+        else:
+            logging.getLogger().addHandler(stream)
+            task = asyncio.create_task(_run_command(ctx, request.command, stream))
+            running.add(task)
+            task.add_done_callback(running.discard)
 
-        log_handler = QueueHandler(req_ctx_id, queue)
-        logging.getLogger().addHandler(log_handler)
-
-        async def log_generator() -> AsyncGenerator[str, None]:
+        async def events() -> AsyncGenerator[bytes, None]:
             try:
-                while True:
-                    record = await queue.get()
-                    if record is None:
-                        break
-                    yield serialize_logrecord(record)
-            except asyncio.CancelledError:
-                pass
+                while (item := await stream.queue.get()) is not None:
+                    yield item
             finally:
-                logging.getLogger().removeHandler(log_handler)
+                logging.getLogger().removeHandler(stream)
 
-        asyncio.create_task(_with_end_log(ctx.run_cli_command(req_json), log_handler))
-        return StreamingResponse(log_generator(), media_type="application/json")
+        return StreamingResponse(events(), media_type="application/x-ndjson")
 
     @router.get("/modules")
     async def get_modules() -> dict[str, Any]:

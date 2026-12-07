@@ -11,7 +11,6 @@ import rich.pretty
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
 from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette, get_palettes
-from pimpmyrice.completions import generate_shell_suggestions
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
@@ -121,7 +120,6 @@ class ThemeManager:
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
             ("module schema", schemas.generate_module_json_schema),
-            ("shell completions", lambda: generate_shell_suggestions(self)),
         ]
         for task, generate in generators:
             try:

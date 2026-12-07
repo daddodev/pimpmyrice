@@ -1,8 +1,8 @@
-import json
 import logging
 from contextvars import ContextVar
 from typing import Any
 
+from rich.console import Console
 from rich.logging import RichHandler
 
 request_id: ContextVar[str] = ContextVar("request_id", default="request-none")
@@ -30,15 +30,15 @@ class ModuleFormatter(logging.Formatter):
         return formatter.format(record)
 
 
-def serialize_logrecord(log_record: logging.LogRecord) -> str:
+def logrecord_to_dict(log_record: logging.LogRecord) -> dict[str, Any]:
     """
-    Serialize a LogRecord to JSON for transport.
+    Turn a LogRecord into JSON-safe data for transport.
 
     Args:
         log_record (logging.LogRecord): Record to serialize.
 
     Returns:
-        str: JSON string.
+        dict[str, Any]: The record's fields, for `logrecord_from_dict`.
     """
     msg = log_record.getMessage()
     if log_record.exc_info:
@@ -57,12 +57,12 @@ def serialize_logrecord(log_record: logging.LogRecord) -> str:
         else None,
     }
 
-    return json.dumps(log_dict)
+    return log_dict
 
 
 def logrecord_from_dict(log_dict: dict[str, Any]) -> logging.LogRecord:
     """
-    Build a LogRecord from a dict made by `serialize_logrecord`.
+    Build a LogRecord from a dict made by `logrecord_to_dict`.
 
     Args:
         log_dict (dict[str, Any]): Decoded LogRecord data.
@@ -87,30 +87,38 @@ def logrecord_from_dict(log_dict: dict[str, Any]) -> logging.LogRecord:
     return log_record
 
 
-def set_up_logging() -> None:
+def set_up_logging(
+    console: Console | None = None, level: int = logging.INFO
+) -> RichHandler:
     """
-    Configure global logging with Rich handler and context filters.
+    Log to stderr through Rich, with the request and module context.
+
+    `pimp` and the daemon call this once at start. Importing pimpmyrice
+    configures nothing.
+
+    Args:
+        console (Console | None): Console to log to. Defaults to a new one on
+            stderr.
+        level (int): Root logger level. Defaults to INFO.
 
     Returns:
-        None
+        RichHandler: The installed handler.
     """
-    handler: logging.Handler = RichHandler(
+    handler = RichHandler(
+        console=console or Console(stderr=True),
         rich_tracebacks=True,
         tracebacks_show_locals=False,
         show_path=False,
         show_time=False,
     )
     handler.setFormatter(ModuleFormatter())
+    handler.addFilter(ContextFilter())
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(message)s",
-        handlers=[handler],
-    )
-
-    log = logging.getLogger()
-
-    context_filter = ContextFilter()
-    for handler in log.handlers:
-        handler.addFilter(context_filter)
-    log.addFilter(context_filter)
+    root = logging.getLogger()
+    # a second call replaces the first one's handler and keeps any other
+    for old in root.handlers[:]:
+        if isinstance(old, RichHandler):
+            root.removeHandler(old)
+    root.addHandler(handler)
+    root.setLevel(level)
+    return handler

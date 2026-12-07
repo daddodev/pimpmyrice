@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from pimpmyrice.config_paths import SERVER_PID_FILE
 from pimpmyrice.daemon.api import build_v1_router
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon_control import remove_address, write_address
 from pimpmyrice.logger import request_id
 from pimpmyrice.utils import Lock
 
@@ -148,8 +149,13 @@ async def run_server(
     ctx = DaemonContext(tray=tray)
     app = create_app(ctx)
 
-    config = uvicorn.Config(app, host=host, port=port)
+    # without a timeout, an open websocket would hold up `pimp daemon stop`
+    config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
     server = uvicorn.Server(config)
 
     with Lock(SERVER_PID_FILE):
-        await server.serve()
+        write_address(host, port, tray is not None)
+        try:
+            await server.serve()
+        finally:
+            remove_address()

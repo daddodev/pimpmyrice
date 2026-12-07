@@ -1,0 +1,1016 @@
+"""
+The `pimp` command line: argv to a command, nothing more.
+
+Each command function returns what to run (typed `object`, because cyclopts
+evaluates the annotations at import, before the lazy imports): a model from
+`pimpmyrice.commands`, which the dispatcher runs on a ThemeManager, or a
+local action from `pimpmyrice.cli.local`. `pimpmyrice.cli.run` runs it and
+renders the result.
+
+The shell runs `pimp __complete` for values that need a completer, so this
+module imports only cyclopts and `completion_data` at the top. Every other
+import happens inside a function.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal
+
+from cyclopts import App, Group, Parameter
+from cyclopts.completion._engine import CompletionContext
+
+from pimpmyrice import completion_data as data
+
+Shell = Literal["bash", "zsh", "fish"]
+Candidates = list[tuple[str, str]]
+
+
+# --- completers ---
+
+
+def _marked(names: list[str], current: str | None) -> Candidates:
+    return [(name, "current" if name == current else "") for name in names]
+
+
+def _raw(ctx: CompletionContext, name: str) -> str | None:
+    argument = ctx.get(name)
+    return argument.raw if argument is not None else None
+
+
+def complete_theme(_: CompletionContext) -> Candidates:
+    return _marked(data.themes(), data.current_theme())
+
+
+def complete_more_themes(ctx: CompletionContext) -> Candidates:
+    """Themes not typed yet for this argument."""
+    typed = {token.value for token in ctx.argument.tokens}
+    return [c for c in complete_theme(ctx) if c[0] not in typed]
+
+
+def complete_mode(ctx: CompletionContext) -> Candidates:
+    """The modes of the theme typed before, or of the applied theme."""
+    config = data.config()
+    theme = _raw(ctx, "theme") or config.get("theme")
+    current = config.get("mode") if theme == config.get("theme") else None
+    return _marked(data.modes(theme if isinstance(theme, str) else None), current)
+
+
+def complete_current_mode(_: CompletionContext) -> Candidates:
+    config = data.config()
+    mode = config.get("mode")
+    return _marked(data.modes(None), mode if isinstance(mode, str) else None)
+
+
+def complete_module(_: CompletionContext) -> list[str]:
+    return data.modules()
+
+
+def complete_more_modules(ctx: CompletionContext) -> list[str]:
+    """Modules not typed yet for this argument."""
+    typed = {token.value for token in ctx.argument.tokens}
+    return [name for name in data.modules() if name not in typed]
+
+
+def complete_enabled_module(_: CompletionContext) -> list[str]:
+    disabled = data.disabled_modules()
+    return [name for name in data.modules() if name not in disabled]
+
+
+def complete_disabled_module(_: CompletionContext) -> list[str]:
+    disabled = data.disabled_modules()
+    return [name for name in data.modules() if name in disabled]
+
+
+def complete_script(ctx: CompletionContext) -> list[str]:
+    module = _raw(ctx, "module")
+    return data.scripts(module) if module else []
+
+
+def complete_style(_: CompletionContext) -> list[str]:
+    return data.styles()
+
+
+def complete_palette(_: CompletionContext) -> list[str]:
+    return data.palettes()
+
+
+def complete_tag(_: CompletionContext) -> list[str]:
+    return data.tags()
+
+
+# --- parameter types ---
+
+GLOBAL = Group("Global options", sort_key=100)
+
+ThemeName = Annotated[str, Parameter(completer=complete_theme)]
+ThemeNames = Annotated[list[str], Parameter(completer=complete_more_themes)]
+ModeName = Annotated[str, Parameter(completer=complete_mode)]
+ModuleName = Annotated[str, Parameter(completer=complete_module)]
+ModuleNames = Annotated[list[str], Parameter(completer=complete_more_modules)]
+
+MODE_OPTION = Parameter(completer=complete_mode, help="Mode to apply.")
+PALETTE_OPTION = Parameter(
+    completer=complete_palette, help="Global palette to use instead of the mode's."
+)
+STYLE_OPTION = Parameter(
+    name="--style",
+    completer=complete_style,
+    help="Global style to merge over the theme's. Repeat for more.",
+)
+MODULE_OPTION = Parameter(
+    name="--module",
+    completer=complete_module,
+    help="Run only this module. Repeat for more.",
+)
+EXCLUDE_MODULE_OPTION = Parameter(
+    name="--exclude-module",
+    completer=complete_module,
+    help="Skip this module. Repeat for more.",
+)
+TAG_OPTION = Parameter(
+    name="--tag", completer=complete_tag, help="A tag. Repeat for more."
+)
+EXCLUDE_TAG_OPTION = Parameter(
+    name="--exclude-tag",
+    completer=complete_tag,
+    help="Skip themes with this tag. Repeat for more.",
+)
+PRINT_OPTION = Parameter(help="Log the theme_dict the modules get.")
+IMAGE_ARGUMENTS = Parameter(help="Image files or http(s) URLs.")
+
+
+def _version() -> str:
+    from importlib.metadata import version
+
+    return version("pimpmyrice")
+
+
+app = App(
+    name="pimp",
+    help="""The overkill theme manager.
+
+A theme holds a wallpaper, tags and modes, and each mode has a palette.
+Applying a theme renders it into the config of every enabled module.
+
+Results go to stdout and logs to stderr. Add --json to any command to get
+its result as JSON. See https://pimpmyrice.vercel.app/docs for more.""",
+    version=_version,
+    help_format="plaintext",
+    default_parameter=Parameter(negative=(), show_default=False),
+    exit_on_error=False,
+    print_error=False,
+    result_action="return_value",
+)
+
+theme_app = App(name="theme", help="Apply, generate and manage themes.")
+mode_app = App(name="mode", help="Switch the mode of the current theme.")
+style_app = App(name="style", help="List and edit global styles.")
+palette_app = App(name="palette", help="List and edit global palettes.")
+tags_app = App(name="tags", help="Tag themes.")
+module_app = App(name="module", help="Install and manage modules.")
+daemon_app = App(name="daemon", help="Start, stop and inspect the daemon.")
+completions_app = App(name="completions", help="Shell completion scripts.")
+
+for sub_app in (
+    theme_app,
+    mode_app,
+    style_app,
+    palette_app,
+    tags_app,
+    module_app,
+    daemon_app,
+    completions_app,
+):
+    app.command(sub_app)
+
+
+# --- theme ---
+
+
+@theme_app.command(name="set")
+def theme_set(
+    theme: ThemeName,
+    mode: ModeName | None = None,
+    /,
+    *,
+    palette: Annotated[str | None, PALETTE_OPTION] = None,
+    styles: Annotated[list[str] | None, STYLE_OPTION] = None,
+    modules: Annotated[list[str] | None, MODULE_OPTION] = None,
+    exclude_modules: Annotated[list[str] | None, EXCLUDE_MODULE_OPTION] = None,
+    print_theme_dict: Annotated[bool, PRINT_OPTION] = False,
+) -> object:
+    """Apply a theme.
+
+    Applies THEME to every enabled module, in MODE or in the current mode.
+
+    Examples:
+
+        pimp theme set nord
+        pimp theme set nord light
+        pimp theme set nord --module kitty --module waybar
+
+    Parameters
+    ----------
+    theme
+        Theme to apply.
+    mode
+        Mode to apply. Defaults to the current mode.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeSet(
+        theme=theme,
+        mode=mode,
+        palette=palette,
+        styles=styles or [],
+        modules=modules or [],
+        exclude_modules=exclude_modules or [],
+        print_theme_dict=print_theme_dict,
+    )
+
+
+@theme_app.command(name="show")
+def theme_show(
+    theme: ThemeName | None = None, mode: ModeName | None = None, /
+) -> object:
+    """Show a theme's wallpaper, palette, tags, modes and styles.
+
+    Draws the wallpaper with the kitty graphics protocol or sixel when the
+    terminal supports one, and with half blocks otherwise.
+
+    Examples:
+
+        pimp theme show
+        pimp theme show nord light --no-image
+
+    Parameters
+    ----------
+    theme
+        Theme to show. Defaults to the current theme.
+    mode
+        Mode to show. Defaults to the current mode.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeShow(theme=theme, mode=mode)
+
+
+@theme_app.command(name="list")
+def theme_list() -> object:
+    """List the themes with their modes and tags.
+
+    Prints one name per line when stdout is not a terminal.
+
+    Examples:
+
+        pimp theme list
+        pimp theme list | fzf --preview 'pimp theme show {}'
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeList()
+
+
+@theme_app.command(name="rename")
+def theme_rename(theme: ThemeName, new_name: str, /) -> object:
+    """Rename a theme.
+
+    Parameters
+    ----------
+    theme
+        Theme to rename.
+    new_name
+        New name.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeRename(theme=theme, new_name=new_name)
+
+
+@theme_app.command(name="delete")
+def theme_delete(theme: ThemeName, /) -> object:
+    """Delete a theme and its wallpapers.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    Parameters
+    ----------
+    theme
+        Theme to delete.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeDelete(theme=theme)
+
+
+@theme_app.command(name="edit")
+def theme_edit(theme: ThemeName | None = None, /) -> object:
+    """Open a theme's theme.yaml in $EDITOR.
+
+    Parameters
+    ----------
+    theme
+        Theme to edit. Defaults to the current theme.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Edit(kind="theme", name=theme)
+
+
+@theme_app.command(name="regen")
+def theme_regen(themes: ThemeNames | None = None, /) -> object:
+    """Generate the palettes of themes again from their wallpapers.
+
+    Parameters
+    ----------
+    themes
+        Themes to regenerate. Defaults to every theme.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeRegen(themes=themes or [])
+
+
+@theme_app.command(name="rewrite")
+def theme_rewrite(
+    themes: ThemeNames | None = None,
+    /,
+    *,
+    name: Annotated[
+        str | None, Parameter(help="Only themes whose name contains this.")
+    ] = None,
+) -> object:
+    """Save themes again in the current file format.
+
+    Parameters
+    ----------
+    themes
+        Themes to rewrite. Defaults to every theme.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeRewrite(themes=themes or [], name=name)
+
+
+@theme_app.command(name="export")
+def theme_export(
+    theme: ThemeName,
+    out_dir: str | Path,
+    /,
+    *,
+    mode: Annotated[str | None, MODE_OPTION] = None,
+    palette: Annotated[str | None, PALETTE_OPTION] = None,
+    styles: Annotated[list[str] | None, STYLE_OPTION] = None,
+    modules: Annotated[list[str] | None, MODULE_OPTION] = None,
+    exclude_modules: Annotated[list[str] | None, EXCLUDE_MODULE_OPTION] = None,
+    print_theme_dict: Annotated[bool, PRINT_OPTION] = False,
+) -> object:
+    """Write the files a theme renders into a new folder, without applying it.
+
+    Examples:
+
+        pimp theme export nord ~/dotfiles --mode light
+
+    Parameters
+    ----------
+    theme
+        Theme to export.
+    out_dir
+        Folder to create THEME_MODE in.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeExport(
+        theme=theme,
+        out_dir=str(out_dir),
+        mode=mode,
+        palette=palette,
+        styles=styles or [],
+        modules=modules or [],
+        exclude_modules=exclude_modules or [],
+        print_theme_dict=print_theme_dict,
+    )
+
+
+def gen(
+    images: Annotated[list[str | Path], IMAGE_ARGUMENTS],
+    /,
+    *,
+    apply: Annotated[bool, Parameter(help="Apply the last generated theme.")] = False,
+    name: Annotated[str | None, Parameter(help="Name for the new theme.")] = None,
+    tags: Annotated[list[str] | None, TAG_OPTION] = None,
+) -> object:
+    """Generate themes from images.
+
+    Examples:
+
+        pimp gen ~/Pictures/wall.jpg --apply
+        pimp gen https://example.com/wall.png --name sunset --tag warm
+
+    Parameters
+    ----------
+    images
+        Image files or http(s) URLs.
+    """
+    from pimpmyrice import commands as c
+
+    return c.Gen(
+        images=[str(image) for image in images],
+        apply=apply,
+        name=name,
+        tags=tags or [],
+    )
+
+
+def random(
+    *,
+    mode: Annotated[str | None, Parameter(completer=complete_current_mode)] = None,
+    name: Annotated[
+        str | None, Parameter(help="Only themes whose name contains this.")
+    ] = None,
+    tags: Annotated[
+        list[str] | None,
+        Parameter(
+            name="--tag",
+            completer=complete_tag,
+            help="Only themes with this tag. Repeat for more.",
+        ),
+    ] = None,
+    exclude_tags: Annotated[list[str] | None, EXCLUDE_TAG_OPTION] = None,
+    palette: Annotated[str | None, PALETTE_OPTION] = None,
+    styles: Annotated[list[str] | None, STYLE_OPTION] = None,
+    modules: Annotated[list[str] | None, MODULE_OPTION] = None,
+    exclude_modules: Annotated[list[str] | None, EXCLUDE_MODULE_OPTION] = None,
+    print_theme_dict: Annotated[bool, PRINT_OPTION] = False,
+) -> object:
+    """Apply a random theme other than the current one.
+
+    Examples:
+
+        pimp random
+        pimp random --tag dark --exclude-tag minimal
+
+    Parameters
+    ----------
+    mode
+        Mode to apply. Defaults to the current mode.
+    """
+    from pimpmyrice import commands as c
+
+    return c.Random(
+        mode=mode,
+        name=name,
+        tags=tags or [],
+        exclude_tags=exclude_tags or [],
+        palette=palette,
+        styles=styles or [],
+        modules=modules or [],
+        exclude_modules=exclude_modules or [],
+        print_theme_dict=print_theme_dict,
+    )
+
+
+def refresh(
+    *,
+    mode: Annotated[str | None, Parameter(completer=complete_current_mode)] = None,
+    palette: Annotated[str | None, PALETTE_OPTION] = None,
+    styles: Annotated[list[str] | None, STYLE_OPTION] = None,
+    modules: Annotated[list[str] | None, MODULE_OPTION] = None,
+    exclude_modules: Annotated[list[str] | None, EXCLUDE_MODULE_OPTION] = None,
+    print_theme_dict: Annotated[bool, PRINT_OPTION] = False,
+) -> object:
+    """Apply the current theme again.
+
+    Examples:
+
+        pimp refresh
+        pimp refresh --module kitty
+
+    Parameters
+    ----------
+    mode
+        Mode to apply. Defaults to the current mode.
+    """
+    from pimpmyrice import commands as c
+
+    return c.Refresh(
+        mode=mode,
+        palette=palette,
+        styles=styles or [],
+        modules=modules or [],
+        exclude_modules=exclude_modules or [],
+        print_theme_dict=print_theme_dict,
+    )
+
+
+# gen, random and refresh work at the top level and under theme
+for command in (gen, random, refresh):
+    app.command(command)
+    theme_app.command(command)
+
+
+# --- mode ---
+
+
+@mode_app.command(name="set")
+def mode_set(
+    mode: Annotated[str, Parameter(completer=complete_current_mode)], /
+) -> object:
+    """Apply the current theme in another mode.
+
+    Parameters
+    ----------
+    mode
+        Mode to apply.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModeSet(mode=mode)
+
+
+@mode_app.command(name="toggle")
+def mode_toggle() -> object:
+    """Switch the current theme between dark and light."""
+    from pimpmyrice import commands as c
+
+    return c.ModeToggle()
+
+
+@mode_app.command(name="list")
+def mode_list() -> object:
+    """List the modes of the current theme."""
+    from pimpmyrice import commands as c
+
+    return c.ModeList()
+
+
+# --- style and palette ---
+
+
+@style_app.command(name="list")
+def style_list() -> object:
+    """List the global styles."""
+    from pimpmyrice import commands as c
+
+    return c.StyleList()
+
+
+@style_app.command(name="edit")
+def style_edit(
+    style: Annotated[str | None, Parameter(completer=complete_style)] = None, /
+) -> object:
+    """Open a global style, or the base style, in $EDITOR.
+
+    Parameters
+    ----------
+    style
+        Style to edit. Defaults to the base style.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Edit(kind="style", name=style)
+
+
+@palette_app.command(name="list")
+def palette_list() -> object:
+    """List the global palettes."""
+    from pimpmyrice import commands as c
+
+    return c.PaletteList()
+
+
+@palette_app.command(name="edit")
+def palette_edit(
+    palette: Annotated[str, Parameter(completer=complete_palette)], /
+) -> object:
+    """Open a global palette in $EDITOR.
+
+    Parameters
+    ----------
+    palette
+        Palette to edit.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Edit(kind="palette", name=palette)
+
+
+# --- tags ---
+
+
+@tags_app.command(name="add")
+def tags_add(
+    themes: ThemeNames, /, *, tags: Annotated[list[str], TAG_OPTION]
+) -> object:
+    """Add tags to themes.
+
+    Examples:
+
+        pimp tags add nord gruvbox --tag dark --tag cozy
+
+    Parameters
+    ----------
+    themes
+        Themes to tag.
+    """
+    from pimpmyrice import commands as c
+
+    return c.TagsAdd(themes=themes, tags=tags)
+
+
+@tags_app.command(name="remove")
+def tags_remove(
+    themes: ThemeNames | None = None,
+    /,
+    *,
+    tags: Annotated[list[str], TAG_OPTION],
+) -> object:
+    """Remove tags from themes.
+
+    Parameters
+    ----------
+    themes
+        Themes to untag. Defaults to every theme.
+    """
+    from pimpmyrice import commands as c
+
+    return c.TagsRemove(themes=themes or [], tags=tags)
+
+
+@tags_app.command(name="list")
+def tags_list() -> object:
+    """List the tags the themes use."""
+    from pimpmyrice import commands as c
+
+    return c.TagsList()
+
+
+# --- module ---
+
+
+@module_app.command(name="install")
+def module_install(sources: list[str], /) -> object:
+    """Install modules and apply the current theme to them.
+
+    A short name installs from the pimpmyrice-modules organization. A module
+    from another repository is cloned disabled, for you to review it.
+
+    Examples:
+
+        pimp module install kitty waybar
+        pimp module install https://github.com/someone/module
+
+    Parameters
+    ----------
+    sources
+        Module names or git URLs.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleInstall(sources=sources)
+
+
+@module_app.command(name="clone")
+def module_clone(
+    sources: list[str],
+    /,
+    *,
+    out: Annotated[
+        str | Path | None,
+        Parameter(help="Folder to clone into. Defaults to the modules folder."),
+    ] = None,
+) -> object:
+    """Clone modules without running their install actions.
+
+    Parameters
+    ----------
+    sources
+        Module names or git URLs.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleClone(sources=sources, out=str(out) if out else None)
+
+
+@module_app.command(name="init")
+def module_init(module: ModuleName, /) -> object:
+    """Run a module's install actions.
+
+    Parameters
+    ----------
+    module
+        Module to initialize.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleInit(module=module)
+
+
+@module_app.command(name="script")
+def module_script(
+    module: ModuleName,
+    script: Annotated[str, Parameter(completer=complete_script)],
+    /,
+    *args: Annotated[str, Parameter(allow_leading_hyphen=True)],
+) -> object:
+    """Run a script a module provides.
+
+    Parameters
+    ----------
+    module
+        Module that provides the script.
+    script
+        Script to run.
+    args
+        Arguments for the script.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleScript(module=module, script=script, args=list(args))
+
+
+@module_app.command(name="create")
+def module_create(name: str, /) -> object:
+    """Create a disabled module with example actions.
+
+    Parameters
+    ----------
+    name
+        Name of the new module.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleCreate(module=name)
+
+
+@module_app.command(name="delete")
+def module_delete(modules: ModuleNames, /) -> object:
+    """Delete modules.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    Parameters
+    ----------
+    modules
+        Modules to delete.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleDelete(modules=modules)
+
+
+@module_app.command(name="enable")
+def module_enable(
+    modules: Annotated[list[str], Parameter(completer=complete_disabled_module)], /
+) -> object:
+    """Enable modules, so that applying a theme runs them.
+
+    Parameters
+    ----------
+    modules
+        Modules to enable.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleEnable(modules=modules)
+
+
+@module_app.command(name="disable")
+def module_disable(
+    modules: Annotated[list[str], Parameter(completer=complete_enabled_module)], /
+) -> object:
+    """Disable modules, so that applying a theme skips them.
+
+    Parameters
+    ----------
+    modules
+        Modules to disable.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleDisable(modules=modules)
+
+
+@module_app.command(name="list")
+def module_list() -> object:
+    """List the modules, whether each is enabled, and where it came from."""
+    from pimpmyrice import commands as c
+
+    return c.ModuleList()
+
+
+@module_app.command(name="edit")
+def module_edit(module: ModuleName, /) -> object:
+    """Open a module's folder in $EDITOR.
+
+    Parameters
+    ----------
+    module
+        Module to edit.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Edit(kind="module", name=module)
+
+
+@module_app.command(name="rewrite")
+def module_rewrite(
+    modules: ModuleNames | None = None,
+    /,
+    *,
+    name: Annotated[
+        str | None, Parameter(help="Only modules whose name contains this.")
+    ] = None,
+) -> object:
+    """Save modules' module.yaml again in the current format.
+
+    Parameters
+    ----------
+    modules
+        Modules to rewrite. Defaults to every module.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ModuleRewrite(modules=modules or [], name=name)
+
+
+# --- info ---
+
+
+@app.command(name="info")
+def info() -> object:
+    """Show the current theme and mode, its palette, counts and the daemon."""
+    from pimpmyrice import commands as c
+
+    return c.Info()
+
+
+# --- daemon ---
+
+HOST_OPTION = Parameter(help="Address to listen on. Defaults to 127.0.0.1.")
+PORT_OPTION = Parameter(help="Port to listen on. Defaults to 5000.")
+NO_TRAY_OPTION = Parameter(help="Run without the tray icon.")
+
+
+@daemon_app.command(name="start")
+def daemon_start(
+    *,
+    host: Annotated[str | None, HOST_OPTION] = None,
+    port: Annotated[int | None, PORT_OPTION] = None,
+    no_tray: Annotated[bool, NO_TRAY_OPTION] = False,
+    foreground: Annotated[
+        bool, Parameter(help="Run in this terminal instead of the background.")
+    ] = False,
+) -> object:
+    """Start the daemon, which keeps themes loaded and serves the app.
+
+    The daemon installs with the daemon extra. Once it runs, pimp sends every
+    command to it. Its log is in the cache folder, logs/daemon.log.
+
+    Examples:
+
+        pimp daemon start
+        pimp daemon start --foreground -v
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(
+        action="start", host=host, port=port, tray=not no_tray, foreground=foreground
+    )
+
+
+@daemon_app.command(name="stop")
+def daemon_stop() -> object:
+    """Stop the daemon."""
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="stop")
+
+
+@daemon_app.command(name="restart")
+def daemon_restart(
+    *,
+    host: Annotated[str | None, HOST_OPTION] = None,
+    port: Annotated[int | None, PORT_OPTION] = None,
+    no_tray: Annotated[bool, NO_TRAY_OPTION] = False,
+) -> object:
+    """Stop the daemon and start it again, with the code installed now.
+
+    Keeps the address and tray setting it ran with unless you pass others.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(
+        action="restart", host=host, port=port, tray=False if no_tray else None
+    )
+
+
+@daemon_app.command(name="status")
+def daemon_status() -> object:
+    """Show whether the daemon runs, with its PID, address, uptime and version."""
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="status")
+
+
+# --- completions ---
+
+
+@completions_app.command(name="print")
+def completions_print(shell: Shell, /) -> object:
+    """Print the completion script for a shell.
+
+    Examples:
+
+        pimp completions print fish > ~/.config/fish/completions/pimp.fish
+
+    Parameters
+    ----------
+    shell
+        Shell to print the script for.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Completions(action="print", shell=shell)
+
+
+@completions_app.command(name="install")
+def completions_install(shell: Shell | None = None, /) -> object:
+    """Write the completion script where the shell loads it from.
+
+    Edits no rc file: prints the line to add when the shell needs one. Also
+    removes the zsh script older versions wrote to the oh-my-zsh cache.
+
+    Parameters
+    ----------
+    shell
+        Shell to install for. Defaults to the shell in $SHELL.
+    """
+    from pimpmyrice.cli import local
+
+    return local.Completions(action="install", shell=shell)
+
+
+# --- global options ---
+
+
+@app.meta.default
+def launcher(
+    *tokens: Annotated[str, Parameter(show=False, allow_leading_hyphen=True)],
+    json: Annotated[
+        bool, Parameter(group=GLOBAL, help="Print the result as JSON on stdout.")
+    ] = False,
+    verbose: Annotated[
+        bool,
+        Parameter(
+            name=["--verbose", "-v"], group=GLOBAL, help="Log debug messages too."
+        ),
+    ] = False,
+    no_image: Annotated[
+        bool, Parameter(group=GLOBAL, help="Draw no images in the terminal.")
+    ] = False,
+    yes: Annotated[
+        bool,
+        Parameter(name=["--yes", "-y"], group=GLOBAL, help="Delete without asking."),
+    ] = False,
+) -> int:
+    from rich.console import Console
+
+    from pimpmyrice.cli.render import Output
+    from pimpmyrice.cli.run import launch
+
+    output = Output(
+        json=json,
+        verbose=verbose,
+        images=not no_image,
+        yes=yes,
+        out=Console(),
+        err=Console(stderr=True),
+    )
+    return launch(app, tokens, output)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """
+    Run `pimp` with these arguments.
+
+    Args:
+        argv (list[str] | None): Arguments after the program name. Defaults
+            to `sys.argv[1:]`.
+
+    Returns:
+        int: The exit code.
+    """
+    import sys
+
+    from cyclopts.exceptions import CycloptsError
+
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        code = app.meta(args)
+    except CycloptsError as e:
+        from pimpmyrice.cli.run import usage_error
+
+        return usage_error(e, "--json" in args)
+    return code if isinstance(code, int) else 0

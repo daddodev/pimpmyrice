@@ -1,18 +1,13 @@
-import asyncio
-import logging
 import sys
-
-from pimpmyrice.cli import cli
-
-log = logging.getLogger(__name__)
 
 
 def main() -> None:
     """Entrypoint for the `pimp` CLI."""
+    from pimpmyrice.cli.app import main as run
+
     try:
-        sys.exit(asyncio.run(cli()))
+        sys.exit(run())
     except KeyboardInterrupt:
-        log.info("stopped")
         sys.exit(130)
 
 

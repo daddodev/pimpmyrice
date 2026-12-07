@@ -1,7 +1,10 @@
-from importlib.metadata import version
+from typing import Any
 
-from pimpmyrice.logger import set_up_logging
 
-__version__ = version("pimpmyrice")
+def __getattr__(name: str) -> Any:
+    # computed on first use, so that importing pimpmyrice does no work
+    if name == "__version__":
+        from importlib.metadata import version
 
-set_up_logging()
+        return version("pimpmyrice")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

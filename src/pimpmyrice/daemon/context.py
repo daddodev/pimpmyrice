@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
-from pimpmyrice.args import process_args
 from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.commands import Command
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     MODULES_DIR,
@@ -19,9 +19,11 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.daemon.events import WebSocketHub
 from pimpmyrice.daemon.watcher import ConfigDirWatchdog
+from pimpmyrice.execute import execute
 from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
-from pimpmyrice.results import ApplyResult
+from pimpmyrice.progress import ProgressSink
+from pimpmyrice.results import ApplyResult, Result
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -201,11 +203,15 @@ class DaemonContext:
         await self.emit_theme_applied()
         return {"status": "success", "message": "Base style updated successfully"}
 
-    async def run_cli_command(self, args: dict[str, Any]) -> None:
-        await process_args(self.tm, args)
-        # applies recolor the tray themselves; this catches `theme delete`
-        self.refresh_tray()
-        await self.emit_config()
+    async def run_command(
+        self, command: Command, progress: ProgressSink
+    ) -> Result | None:
+        try:
+            return await execute(self.tm, command, progress)
+        finally:
+            # applies recolor the tray themselves; this catches `theme delete`
+            self.refresh_tray()
+            await self.emit_config()
 
     async def on_filesystem_event(self, path: Path, event_type: str) -> None:
         try:

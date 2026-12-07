@@ -1,9 +1,7 @@
-import logging
 import os
 import shlex
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
@@ -15,8 +13,7 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
-
-log = logging.getLogger(__name__)
+from pimpmyrice.utils import not_found
 
 
 def child_path(root: Path, name: str, suffix: str = "") -> Path:
@@ -72,72 +69,69 @@ def open_editor(path: Path) -> None:
         raise Exception(f"editor exited with status {result.returncode}")
 
 
-async def process_edit_args(args: dict[str, Any]) -> None:
+def edit(kind: str, name: str | None) -> None:
     """
-    Open configured resources (theme/style/palette/module) in $EDITOR.
+    Open a theme, style, palette or module in $EDITOR.
+
+    Runs without a ThemeManager, whether or not the daemon runs. A JSON file
+    is migrated to YAML first, so the editor opens the YAML.
 
     Args:
-        args (dict[str, Any]): Parsed docopt arguments.
+        kind (str): "theme", "style", "palette" or "module".
+        name (str | None): What to edit. A theme defaults to the current
+            one, a style to the base style.
 
     Returns:
         None
     """
-    if not args["edit"]:
-        return
+    from pimpmyrice import completion_data
 
-    elif args["theme"]:
-        theme = args["THEME"]
+    match kind:
+        case "theme":
+            if not name:
+                migrate_json_to_yaml(CONFIG_FILE)
+                found = (
+                    load_yaml(CONFIG_FILE).get("theme")
+                    if CONFIG_FILE.exists()
+                    else None
+                )
+                if not isinstance(found, str) or not found:
+                    raise Exception("no theme set")
+                name = found
+            path = child_path(THEMES_DIR, name) / "theme.yaml"
+            migrate_json_to_yaml(path)
+            if not path.is_file():
+                raise not_found("theme", name, completion_data.themes())
+            open_editor(path)
 
-        if not theme:
-            migrate_json_to_yaml(CONFIG_FILE)
-            theme = (
-                load_yaml(CONFIG_FILE).get("theme") if CONFIG_FILE.exists() else None
-            )
-            if not theme:
-                raise Exception("no theme set")
+        case "style":
+            if not name:
+                migrate_json_to_yaml(BASE_STYLE_FILE)
+                open_editor(BASE_STYLE_FILE)
+                return
+            path = child_path(STYLES_DIR, name, ".yaml")
+            migrate_json_to_yaml(path)
+            if not path.is_file():
+                raise not_found("style", name, completion_data.styles())
+            open_editor(path)
 
-        theme_path = child_path(THEMES_DIR, theme) / "theme.yaml"
-        migrate_json_to_yaml(theme_path)
-        if not theme_path.is_file():
-            log.error(f'theme "{theme}" not found')
-            return
+        case "palette":
+            if not name:
+                raise Exception("no palette given")
+            path = child_path(PALETTES_DIR, name, ".yaml")
+            migrate_json_to_yaml(path)
+            if not path.is_file():
+                raise not_found("palette", name, completion_data.palettes())
+            open_editor(path)
 
-        open_editor(theme_path)
+        case "module":
+            if not name:
+                raise Exception("no module given")
+            module_path = child_path(MODULES_DIR, name)
+            migrate_json_to_yaml(module_path / "module.yaml", json_wins=False)
+            if not (module_path / "module.yaml").is_file():
+                raise not_found("module", name, completion_data.modules())
+            open_editor(module_path)
 
-    elif args["style"]:
-        style = args["STYLE"]
-
-        if not style:
-            migrate_json_to_yaml(BASE_STYLE_FILE)
-            open_editor(BASE_STYLE_FILE)
-            return
-
-        style_path = child_path(STYLES_DIR, style, ".yaml")
-        migrate_json_to_yaml(style_path)
-        if not style_path.is_file():
-            log.error(f'style "{style}" not found')
-            return
-
-        open_editor(style_path)
-
-    elif args["palette"]:
-        palette = args["PALETTE"]
-
-        palette_path = child_path(PALETTES_DIR, palette, ".yaml")
-        migrate_json_to_yaml(palette_path)
-        if not palette_path.is_file():
-            log.error(f'palette "{palette}" not found')
-            return
-
-        open_editor(palette_path)
-
-    elif args["module"]:
-        module = args["MODULE"]
-
-        module_path = child_path(MODULES_DIR, module)
-        migrate_json_to_yaml(module_path / "module.yaml", json_wins=False)
-        if not (module_path / "module.yaml").is_file():
-            log.error(f'module "{module}" not found')
-            return
-
-        open_editor(module_path)
+        case _:
+            raise Exception(f'cannot edit "{kind}"')

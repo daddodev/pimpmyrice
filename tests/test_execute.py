@@ -7,7 +7,7 @@ import pytest
 from pimpmyrice import commands as c
 from pimpmyrice.config_paths import MODULES_DIR
 from pimpmyrice.execute import execute
-from pimpmyrice.files import create_config_dirs, save_yaml
+from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
@@ -17,16 +17,7 @@ from pimpmyrice.results import (
     ThemeShowResult,
 )
 from pimpmyrice.theme import ThemeManager
-from tests.helpers import example_theme
-
-APPLY_PY = """
-def ok(theme_dict):
-    pass
-
-
-def boom(theme_dict):
-    raise RuntimeError("boom")
-"""
+from tests.helpers import example_theme, write_module
 
 
 @pytest.fixture
@@ -44,17 +35,7 @@ def tm() -> Iterator[ThemeManager]:
 
 
 def add_module(tm: ThemeManager, name: str, function_name: str) -> None:
-    """A module whose apply runs one python function from APPLY_PY."""
-    module_dir = MODULES_DIR / name
-    module_dir.mkdir(parents=True)
-    (module_dir / "apply.py").write_text(APPLY_PY)
-    action = {
-        "action": "python",
-        "py_file_path": "apply.py",
-        "function_name": function_name,
-    }
-    save_yaml(module_dir / "module.yaml", {"on_events": {"theme_apply": [action]}})
-    tm.mm.load_module(module_dir)
+    tm.mm.load_module(write_module(name, function_name))
 
 
 @pytest.mark.asyncio
