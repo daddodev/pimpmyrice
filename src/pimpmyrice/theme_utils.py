@@ -8,7 +8,7 @@ import unicodedata
 from collections import Counter
 from copy import deepcopy
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable
 
 from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
@@ -101,7 +101,7 @@ def dump_style(style: Style) -> dict[str, Any]:
     Return a JSON-safe copy of a style.
 
     Colors become the strings the pydantic serializer writes: hexa when the
-    alpha is below 1, else hex.
+    alpha is below 1, else hex. Paths become strings.
 
     Args:
         style (Style): Style with Color objects.
@@ -120,6 +120,8 @@ def _json_safe(value: Any) -> Any:
         return [_json_safe(v) for v in value]
     if isinstance(value, Color):
         return Color._serialize(value)
+    if isinstance(value, PurePath):
+        return str(value)
     return value
 
 
@@ -388,10 +390,14 @@ def resolve_refs(data: DictOrAttrDict) -> list[str]:
     # how many pending values sit at or inside each path
     pending_prefixes = Counter(p[:i] for p in pending for i in range(1, len(p) + 1))
 
-    def waits(ref: KeywordPath) -> bool:
-        # a reference waits on a pending value at, inside or above its path
-        return pending_prefixes[ref] > 0 or any(
-            ref[:i] in pending for i in range(1, len(ref))
+    def waits(ref: KeywordPath, own: KeywordPath) -> bool:
+        # A reference waits on a pending value at, inside or above its path,
+        # other than the value it belongs to. "font.selected: {{ font[k] }}"
+        # reads ("font",) and must not wait on itself. A value that does read
+        # itself still sees Undefined there, fails and stays unresolved.
+        inside = pending_prefixes[ref] - (own[: len(ref)] == ref)
+        return inside > 0 or any(
+            ref[:i] in pending and ref[:i] != own for i in range(1, len(ref))
         )
 
     # built once and updated as each value resolves
@@ -403,7 +409,7 @@ def resolve_refs(data: DictOrAttrDict) -> list[str]:
         ready = [
             path
             for path, (_, _, refs) in pending.items()
-            if path not in failed and not any(waits(r) for r in refs)
+            if path not in failed and not any(waits(r, path) for r in refs)
         ]
         if not ready:
             break

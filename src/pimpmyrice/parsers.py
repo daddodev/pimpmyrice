@@ -25,6 +25,16 @@ def parse_wallpaper(
             raise Exception("wallpaper must be a string or a dict")
 
 
+def parse_theme_style(style: dict[str, Any]) -> dict[str, Any]:
+    """Parse the colors in a theme or mode style, except its from_global."""
+    parsed = parse_colors_in_style(style)
+    # from_global names a global style and is looked up as a dict key, so a
+    # name that looks like a color, such as "#abc", must stay a string
+    if "from_global" in style:
+        parsed["from_global"] = style["from_global"]
+    return parsed
+
+
 def parse_theme(path: Path) -> Theme:
     """
     Parse a theme directory (theme.json + assets) into a Theme model.
@@ -53,7 +63,7 @@ def parse_theme(path: Path) -> Theme:
     data["wallpaper"] = parse_wallpaper(data["wallpaper"], path)
 
     if isinstance(data.get("style"), dict):
-        data["style"] = parse_colors_in_style(data["style"])
+        data["style"] = parse_theme_style(data["style"])
 
     modes = data.get("modes")
     if isinstance(modes, dict):
@@ -61,7 +71,7 @@ def parse_theme(path: Path) -> Theme:
             mode["name"] = mode_name
             if isinstance(mode, dict):
                 if isinstance(mode.get("style"), dict):
-                    mode["style"] = parse_colors_in_style(mode["style"])
+                    mode["style"] = parse_theme_style(mode["style"])
                 if "wallpaper" not in mode:
                     mode["wallpaper"] = data.get("wallpaper")
                 else:
