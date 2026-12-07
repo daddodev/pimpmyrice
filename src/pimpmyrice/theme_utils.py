@@ -1,25 +1,44 @@
 from __future__ import annotations
 
+import filecmp
 import logging
+import shutil
 import string
 import unicodedata
+from collections import Counter
 from copy import deepcopy
 from enum import Enum
-from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Tuple
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable
 
-from jinja2 import UndefinedError
-from pydantic import BaseModel, Field, computed_field, field_validator, validator
+from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError
+from jinja2 import nodes as jinja_nodes
+from jinja2.exceptions import SecurityError
+from pydantic import (
+    BaseModel,
+    Field,
+    computed_field,
+    field_serializer,
+    field_validator,
+    validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
-from pimpmyrice import files
 from pimpmyrice.colors import Color, LinkPalette, Palette
 from pimpmyrice.config_paths import PALETTE_GENERATORS_DIR
 from pimpmyrice.exceptions import ReferenceNotFound
 from pimpmyrice.module_utils import get_func_from_py_file
 from pimpmyrice.palette_generators.dark import gen_palette as dark_generator
 from pimpmyrice.palette_generators.light import gen_palette as light_generator
-from pimpmyrice.template import process_keyword_template
+from pimpmyrice.template import (
+    MAX_TOTAL_RESULT_SIZE,
+    KeywordPath,
+    check_result,
+    keyword_data,
+    keyword_references,
+    parse_keyword_template,
+    process_keyword_template,
+)
 from pimpmyrice.utils import AttrDict, DictOrAttrDict, get_thumbnail
 
 if TYPE_CHECKING:
@@ -45,7 +64,7 @@ def parse_colors_in_style(style: dict[str, Any]) -> dict[str, Any]:
             return False
 
         value = value.strip()
-        if value.startswith("{{") and value.endswith("}}"):
+        if _has_template(value):
             return False
         return (
             value.startswith("#")
@@ -76,6 +95,36 @@ def parse_colors_in_style(style: dict[str, Any]) -> dict[str, Any]:
 
 Style = dict[str, Any]
 
+
+def dump_style(style: Style) -> dict[str, Any]:
+    """
+    Return a JSON-safe copy of a style.
+
+    Colors become the strings the pydantic serializer writes: hexa when the
+    alpha is below 1, else hex. Paths become strings.
+
+    Args:
+        style (Style): Style with Color objects.
+
+    Returns:
+        dict[str, Any]: Copy with only JSON types.
+    """
+    dumped: dict[str, Any] = _json_safe(style)
+    return dumped
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, Color):
+        return Color._serialize(value)
+    if isinstance(value, PurePath):
+        return str(value)
+    return value
+
+
 PaletteGeneratorType = Callable[[Path], Awaitable[Palette]]
 
 
@@ -96,8 +145,8 @@ def get_palette_generators() -> dict[str, PaletteGeneratorType]:
             try:
                 gen_fn = get_func_from_py_file(gen_path, "gen_palette")
             except Exception as e:
-                log.error(e, f'error loading palette generator at "{gen_path}"')
-                log.exception(e)
+                log.debug("exception:", exc_info=e)
+                log.error(f'error loading palette generator at "{gen_path}": {e}')
                 continue
 
             generators[gen_path.stem] = gen_fn
@@ -119,6 +168,10 @@ class Mode(BaseModel):
     palette: LinkPalette | Palette
     wallpaper: Wallpaper | None = None
     style: Style = {}
+
+    @field_serializer("style", when_used="json")
+    def _style_to_json(self, style: Style) -> Style:
+        return dump_style(style)
 
 
 class WallpaperMode(str, Enum):
@@ -186,6 +239,10 @@ class Theme(BaseModel):
     tags: set[str] = set()
     last_modified: float = 0
 
+    @field_serializer("style", when_used="json")
+    def _style_to_json(self, style: Style) -> Style:
+        return dump_style(style)
+
     @validator("tags", pre=True)
     def coerce_to_set(cls, value: Any) -> Any:  # pylint: disable=no-self-argument
         """Ensure tags are stored as a set when parsing from JSON/YAML."""
@@ -214,14 +271,19 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
         },
     )
 
+    def file_path(path: str) -> str:
+        relative = path_in_dir(Path(path), theme.path)
+        return relative.as_posix() if relative is not None else Path(path).name
+
     for mode in dump["modes"].values():
         if not mode["style"]:
             mode.pop("style")
 
-        if mode["wallpaper"] == dump["wallpaper"]:
+        # a mode without a wallpaper inherits the theme's
+        if mode["wallpaper"] is None or mode["wallpaper"] == dump["wallpaper"]:
             mode.pop("wallpaper")
         else:
-            mode["wallpaper"]["path"] = str(Path(mode["wallpaper"]["path"]).name)
+            mode["wallpaper"]["path"] = file_path(mode["wallpaper"]["path"])
             if mode["wallpaper"]["mode"] == "fill":
                 mode["wallpaper"].pop("mode")
             if mode["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
@@ -230,7 +292,7 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
     if not dump["style"]:
         dump.pop("style")
 
-    dump["wallpaper"]["path"] = str(Path(dump["wallpaper"]["path"]).name)
+    dump["wallpaper"]["path"] = file_path(dump["wallpaper"]["path"])
 
     if dump["wallpaper"]["mode"] == "fill":
         dump["wallpaper"].pop("mode")
@@ -242,7 +304,6 @@ def dump_theme_for_file(theme: Theme) -> dict[str, Any]:
 
     dump.pop("last_modified")
 
-    # print("dump for file:", json.dumps(dump, indent=4))
     return dump
 
 
@@ -272,11 +333,15 @@ async def gen_from_img(
         try:
             palette = await gen_fn(image)
         except Exception as e:
-            log.exception(e, f'error generating palette for "{gen_name}" mode')
+            log.debug("exception:", exc_info=e)
+            log.error(f'error generating palette for "{gen_name}" mode: {e}')
             continue
 
         mode = Mode(name=gen_name, wallpaper=Wallpaper(path=image), palette=palette)
         theme_modes[gen_name] = mode
+
+    if not theme_modes:
+        raise Exception(f'no palette generator succeeded for "{image}"')
 
     theme_name = valid_theme_name(name or image.stem, themes)
     theme = Theme(
@@ -286,37 +351,124 @@ async def gen_from_img(
     return theme
 
 
-def resolve_refs(
-    data: DictOrAttrDict, theme_dict: DictOrAttrDict | None = None
-) -> Tuple[DictOrAttrDict, list[str]]:
+def resolve_refs(data: DictOrAttrDict) -> list[str]:
     """
-    Resolve template references recursively in a dict-like structure.
+    Evaluate, in place, every string in the dict tree that holds Jinja2 syntax.
+
+    A value is evaluated once every path its expression reads is resolved,
+    including every value inside a referenced dict. Its result is final, even
+    if it contains Jinja2 syntax. List items stay as they are.
 
     Args:
-        data (DictOrAttrDict): Data with potential "{{...}}" references.
-        theme_dict (DictOrAttrDict | None): Context for resolving references.
+        data (DictOrAttrDict): Data with "{{...}}" references.
 
     Returns:
-        tuple[DictOrAttrDict, list[str]]: Resolved data and list of unresolved keys.
+        list[str]: "key.path: value" for each value left unresolved, because
+        it is part of a cycle or uses an undefined name.
     """
-    if not theme_dict:
-        theme_dict = deepcopy(data)
+    pending: dict[KeywordPath, tuple[str, jinja_nodes.Template, set[KeywordPath]]]
+    pending = {}
 
-    unresolved = []
+    def collect(d: dict[str, Any], prefix: KeywordPath) -> None:
+        for key, value in d.items():
+            path = (*prefix, key)
+            if isinstance(value, dict):
+                collect(value, path)
+            elif _has_template(value):
+                try:
+                    ast = parse_keyword_template(value)
+                except TemplateSyntaxError as e:
+                    raise Exception(
+                        f'invalid expression in "{_dotted(path)}: {value}": {e.message}'
+                    )
+                pending[path] = (value, ast, keyword_references(ast))
 
-    for key, value in data.items():
-        if isinstance(value, dict):
-            data[key], pending = resolve_refs(value, theme_dict)
-            for p in pending:
-                unresolved.append(f"{key}.{p}")
-        elif isinstance(value, str) and value.startswith("{{") and value.endswith("}}"):
+    collect(data, ())
+
+    # how many pending values sit at or inside each path
+    pending_prefixes = Counter(p[:i] for p in pending for i in range(1, len(p) + 1))
+
+    def waits(ref: KeywordPath, own: KeywordPath) -> bool:
+        # A reference waits on a pending value at, inside or above its path,
+        # other than the value it belongs to. "font.selected: {{ font[k] }}"
+        # reads ("font",) and must not wait on itself. A value that does read
+        # itself still sees Undefined there, fails and stays unresolved.
+        inside = pending_prefixes[ref] - (own[: len(ref)] == ref)
+        return inside > 0 or any(
+            ref[:i] in pending and ref[:i] != own for i in range(1, len(ref))
+        )
+
+    # built once and updated as each value resolves
+    context = _pending_as_undefined(data, pending)
+    context_data = keyword_data(context)
+    total_size = 0
+    failed: set[KeywordPath] = set()
+    while True:
+        ready = [
+            path
+            for path, (_, _, refs) in pending.items()
+            if path not in failed and not any(waits(r, path) for r in refs)
+        ]
+        if not ready:
+            break
+
+        for path in ready:
+            _, ast, _ = pending[path]
             try:
-                processed = process_keyword_template(value, theme_dict)
-                data[key] = processed
+                result = process_keyword_template(ast, context, context_data)
+                # the original objects "{{ wallpaper }}" returns count as data
+                plain = keyword_data(result)
+                total_size += check_result(plain)
+                if total_size > MAX_TOTAL_RESULT_SIZE:
+                    raise SecurityError("the style values are too large in total")
+                result = deepcopy(result)
             except (ReferenceNotFound, UndefinedError):
-                unresolved.append(f"{key}: {value}")
+                failed.add(path)
+                continue
+            except Exception as e:
+                raise Exception(f'error in style key "{_dotted(path)}": {e}') from e
 
-    return data, unresolved
+            for tree, value in (
+                (data, result),
+                (context, result),
+                (context_data, plain),
+            ):
+                for key in path[:-1]:
+                    tree = tree[key]
+                tree[path[-1]] = value
+            del pending[path]
+            pending_prefixes.subtract(path[:i] for i in range(1, len(path) + 1))
+
+    return [f"{_dotted(path)}: {value}" for path, (value, _, _) in pending.items()]
+
+
+def _dotted(path: KeywordPath) -> str:
+    return ".".join(str(k) for k in path)
+
+
+def _has_template(value: Any) -> bool:
+    return isinstance(value, str) and ("{{" in value or "{%" in value)
+
+
+def _pending_as_undefined(
+    data: DictOrAttrDict, pending: dict[KeywordPath, Any], prefix: KeywordPath = ()
+) -> DictOrAttrDict:
+    """
+    Copy the dict tree, replacing pending values with StrictUndefined.
+
+    An expression that reads a pending value its references did not reveal
+    then fails instead of using the raw template text.
+    """
+    copy: dict[str, Any] = {}
+    for key, value in data.items():
+        path = (*prefix, key)
+        if path in pending:
+            copy[key] = StrictUndefined(hint=f'"{_dotted(path)}" is not resolved')
+        elif isinstance(value, dict):
+            copy[key] = _pending_as_undefined(value, pending, path)
+        else:
+            copy[key] = value
+    return type(data)(copy)
 
 
 def gen_theme_dict(
@@ -340,42 +492,23 @@ def gen_theme_dict(
         AttrDict: Theme data including palette, wallpaper, mode, and styles.
     """
     theme = tm.themes[theme_name]
+    mode_name = resolve_mode_name(theme, mode_name)
 
-    if mode_name not in theme.modes:
-        new_mode = [*theme.modes.keys()][0]
-        log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
-        mode_name = new_mode
+    def global_style(name: str) -> Style:
+        if name not in tm.styles:
+            raise Exception(f'global style "{name}" not found in {list(tm.styles)}')
+        return tm.styles[name]
 
+    # merged in this order: theme from_global, theme style, mode from_global,
+    # mode style, then each --style
     styles: list[Style] = []
+    for style in (theme.style, theme.modes[mode_name].style):
+        if from_global := style.get("from_global"):
+            styles.append(global_style(from_global))
+        styles.append({k: v for k, v in style.items() if k != "from_global"})
 
-    if theme.style:
-        if from_global := theme.style.get("from_global"):
-            if from_global not in tm.styles:
-                raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.styles)}'
-                )
-            theme_style = AttrDict(**tm.styles[from_global]) + theme.style
-            styles.append(theme_style)
-        else:
-            styles.append(theme.style)
-
-    if mode_style := theme.modes[mode_name].style:
-        if from_global := mode_style.get("from_global"):
-            if from_global not in tm.styles:
-                raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.styles)}'
-                )
-            mode_style = AttrDict(**tm.styles[from_global]) + mode_style
-
-        styles.append(mode_style)
-
-    if styles_names:
-        for style in styles_names:
-            if style not in tm.styles:
-                raise Exception(
-                    f'global style "{style}" not found in {list(tm.styles)}'
-                )
-            styles.append(tm.styles[style])
+    for name in styles_names or []:
+        styles.append(global_style(name))
 
     palette: Palette
     if palette_name:
@@ -390,7 +523,7 @@ def gen_theme_dict(
 
             if from_global not in tm.palettes:
                 raise Exception(
-                    f'global style "{from_global}" not found in {list(tm.palettes)}'
+                    f'global palette "{from_global}" not found in {list(tm.palettes)}'
                 )
 
             palette = tm.palettes[from_global]
@@ -399,7 +532,7 @@ def gen_theme_dict(
 
     theme = deepcopy(theme)
     styles = deepcopy(styles)
-    palette = palette.copy()
+    palette = palette.model_copy()
     base_style = deepcopy(tm.base_style)
 
     theme_dict = AttrDict(palette.model_dump())
@@ -410,23 +543,10 @@ def gen_theme_dict(
 
     theme_dict += base_style
 
-    if theme.style:
-        theme_dict += theme.style
+    for s in styles:
+        theme_dict += s
 
-    if theme.modes[mode_name].style:
-        theme_dict += theme.modes[mode_name].style
-
-    if styles:
-        for s in styles:
-            theme_dict += s
-
-    theme_dict, pending = resolve_refs(theme_dict)
-    while len(pending) > 0:
-        c = len(pending)
-        theme_dict, pending = resolve_refs(theme_dict)
-        if len(pending) == c:
-            break
-
+    pending = resolve_refs(theme_dict)
     if pending:
         p_string = ", ".join(f'"{p}"' for p in pending)
         raise Exception(f"keyword reference for {p_string} not found")
@@ -441,6 +561,26 @@ def gen_theme_dict(
             theme_dict[key] = Wallpaper(**{**dict(value), "path": path})
 
     return theme_dict
+
+
+def resolve_mode_name(theme: Theme, mode_name: str) -> str:
+    """
+    Return the mode to apply: `mode_name`, or the theme's first mode.
+
+    Args:
+        theme (Theme): Theme to look in.
+        mode_name (str): Requested mode.
+
+    Returns:
+        str: A mode present in the theme.
+    """
+    if mode_name in theme.modes:
+        return mode_name
+    if not theme.modes:
+        raise Exception(f'theme "{theme.name}" has no modes')
+    new_mode = next(iter(theme.modes))
+    log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
+    return new_mode
 
 
 def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
@@ -461,18 +601,51 @@ def valid_theme_name(name: str, themes: dict[str, Theme]) -> str:
     )
     cleaned_filename = "".join(c for c in cleaned_filename if c in whitelist)
     name = cleaned_filename[:char_limit].replace(" ", "_").lower().strip()
+    if name in ("", ".", ".."):
+        name = "theme"
 
     tries = 1
     n = name
     while n in themes:
-        n = f"{name}_{tries + 1}"
         tries += 1
+        suffix = f"_{tries}"
+        n = f"{name[: char_limit - len(suffix)]}{suffix}"
     return n
+
+
+def path_in_dir(path: Path, directory: Path) -> Path | None:
+    """
+    Return `path` relative to `directory` when it lies inside it.
+
+    The paths are read as written, made absolute but not resolved, so a
+    symlinked themes folder or wallpaper counts where the theme points. A
+    path with `..` counts as outside: after a symlink, `..` can lead anywhere.
+
+    Args:
+        path (Path): Path to check.
+        directory (Path): Directory it may be in.
+
+    Returns:
+        Path | None: The relative path, or None when `path` is outside.
+    """
+    path, directory = path.absolute(), directory.absolute()
+    if not path.is_relative_to(directory):
+        return None
+    relative = path.relative_to(directory)
+    return None if ".." in relative.parts else relative
 
 
 def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     """
     Ensure a wallpaper image resides in the theme directory.
+
+    An image already inside `theme_dir`, subdirectories included, stays where
+    it is. A file with the same name, or the same name with a `_N` suffix,
+    and the same content is reused. Otherwise the image is copied under a
+    free name.
+
+    "Inside" is decided by `path_in_dir`: symlinks are not followed, and a
+    path with `..` counts as outside, so it is copied in or reused.
 
     Args:
         wallpaper (Path): Path to the wallpaper image.
@@ -481,6 +654,27 @@ def import_image(wallpaper: Path, theme_dir: Path) -> Path:
     Returns:
         Path: Path to the wallpaper inside `theme_dir`.
     """
-    if wallpaper.parent != theme_dir and not (theme_dir / wallpaper.name).exists():
-        wallpaper = files.import_image(wallpaper, theme_dir)
-    return theme_dir / wallpaper.name
+    if not wallpaper.is_file():
+        raise FileNotFoundError(f'file not found at "{wallpaper}"')
+
+    if path_in_dir(wallpaper, theme_dir) is not None:
+        return wallpaper
+
+    dest = theme_dir / wallpaper.name
+    n = 1
+    # a dangling symlink does not exist, but copying to it would write its
+    # target
+    while dest.exists() or dest.is_symlink():
+        # a symlink is not reused: it may point into a directory that moves
+        if dest.is_file() and not dest.is_symlink():
+            # cmp caches results by size and mtime, which a rewritten file
+            # can keep
+            filecmp.clear_cache()
+            if filecmp.cmp(wallpaper, dest, shallow=False):
+                return dest
+        n += 1
+        dest = theme_dir / f"{wallpaper.stem}_{n}{wallpaper.suffix}"
+
+    shutil.copy(wallpaper, dest)
+    log.debug(f'image "{wallpaper}" copied to "{dest}"')
+    return dest

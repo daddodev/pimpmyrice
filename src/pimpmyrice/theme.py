@@ -3,7 +3,7 @@ import logging
 import random
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import rich.pretty
 
@@ -21,6 +21,7 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.files import create_config_dirs, download_file, load_json, save_json
 from pimpmyrice.migrations import migrate_style_dict
 from pimpmyrice.module import ModuleManager
+from pimpmyrice.module_utils import ModuleState
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
@@ -30,7 +31,7 @@ from pimpmyrice.theme_utils import (
     get_palette_generators,
     parse_colors_in_style,
 )
-from pimpmyrice.utils import Timer
+from pimpmyrice.utils import Timer, move_thumbnails
 
 log = logging.getLogger(__name__)
 
@@ -50,21 +51,33 @@ class ThemeManager:
         self.styles = self.get_styles()
         self.palettes = self.get_palettes()
         self.palette_generators = self.get_palette_generators()
-        self.tags: set[str] = set()
         self.themes = self.get_themes()
         self.config = self.get_config()
         self.mm = ModuleManager()
 
-        # TODO move
-        try:
-            schemas.generate_theme_json_schema(self)
-            schemas.generate_module_json_schema()
-            generate_shell_suggestions(self)
-        except Exception as e:
-            log.exception(e)
-            log.error("failed to generate suggestions")
+        generators: list[tuple[str, Callable[[], None]]] = [
+            ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
+            ("module schema", schemas.generate_module_json_schema),
+            ("shell completions", lambda: generate_shell_suggestions(self)),
+        ]
+        for task, generate in generators:
+            try:
+                generate()
+            except Exception as e:
+                log.debug("exception:", exc_info=e)
+                log.error(f"failed to generate the {task}: {e}")
 
         log.debug(f"ThemeManager initialized in {timer.elapsed:.4f} sec")
+
+    @property
+    def tags(self) -> set[str]:
+        """
+        Tags used by the loaded themes.
+
+        Returns:
+            set[str]: Union of all themes' tags.
+        """
+        return {tag for theme in self.themes.values() for tag in theme.tags}
 
     def get_config(self) -> ThemeConfig:
         """
@@ -113,8 +126,12 @@ class ThemeManager:
             None
         """
         save_json(BASE_STYLE_FILE, base_style)
-        self.base_style = base_style
-        schemas.generate_theme_json_schema(self)
+        self.base_style = parse_colors_in_style(base_style)
+        try:
+            schemas.generate_theme_json_schema(self)
+        except Exception as e:
+            log.debug("exception:", exc_info=e)
+            log.error(f"failed to generate the theme schema: {e}")
 
     @staticmethod
     def get_styles() -> dict[str, Style]:
@@ -201,9 +218,6 @@ class ThemeManager:
 
             themes[directory.name] = theme
 
-            for tag in theme.tags:
-                self.tags.add(tag)
-
         log.debug(f"{len(themes)} themes loaded in {timer.elapsed:.4f} sec")
 
         return themes
@@ -268,13 +282,14 @@ class ThemeManager:
         if theme_name not in self.themes:
             raise Exception(f'theme "{theme_name}" not found')
 
-        theme = self.themes[theme_name]
+        # a copy, so a failed save leaves the loaded theme as it was
+        theme = self.themes[theme_name].model_copy(deep=True)
         old_name = theme.name
         theme.name = new_name
 
-        await self.save_theme(theme, old_name=old_name)
+        saved_name = await self.save_theme(theme, old_name=old_name)
 
-        log.info(f'renamed theme "{theme_name}" to "{new_name}"')
+        log.info(f'renamed theme "{theme_name}" to "{saved_name}"')
 
     async def save_theme(
         self,
@@ -291,32 +306,64 @@ class ThemeManager:
         Returns:
             str: Final theme name saved on disk.
         """
+        # a mode without its own wallpaper shares the theme's object, so each
+        # object is handled once
+        wallpapers = list(
+            {
+                id(wp): wp
+                for wp in (
+                    theme.wallpaper,
+                    *(m.wallpaper for m in theme.modes.values()),
+                )
+                if wp
+            }.values()
+        )
+        # check what can fail before changing anything on disk: every
+        # wallpaper must exist, and images from outside the theme directory
+        # get copied into it
+        for wp in wallpapers:
+            if not wp.path.is_file():
+                raise FileNotFoundError(f'wallpaper not found at "{wp.path}"')
+
+        # the theme takes the new name only once the checks pass, so a failed
+        # save leaves the passed object unchanged
         # TODO move theme name check
+        renamed = False
         if not old_name:
-            theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / theme.name
+            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
+            theme_dir = THEMES_DIR / new_name
             theme_dir.mkdir()
+            theme.name = new_name
 
         elif old_name != theme.name:
-            theme.name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
-            theme_dir = THEMES_DIR / theme.name
-            (THEMES_DIR / old_name).rename(theme_dir)
+            new_name = tutils.valid_theme_name(name=theme.name, themes=self.themes)
+            theme_dir = THEMES_DIR / new_name
+            old_dir = THEMES_DIR / old_name
+            if not old_dir.is_dir():
+                raise FileNotFoundError(f'theme directory "{old_dir}" not found')
+            if theme_dir.exists():
+                raise FileExistsError(f'"{theme_dir}" already exists')
 
-            old_thumb_dir = THUMBNAILS_DIR / old_name
-            if old_thumb_dir.exists():
-                new_thumb_dir = THUMBNAILS_DIR / theme.name
-                old_thumb_dir.rename(new_thumb_dir)
+            # copy outside images in before the move: nothing about the images
+            # can fail once the directory has moved, and every wallpaper is a
+            # plain path inside it
+            for wp in wallpapers:
+                wp.path = tutils.import_image(wp.path, old_dir)
+            old_dir.rename(theme_dir)
+            theme.name = new_name
+            renamed = True
+
+            for wp in wallpapers:
+                wp.path = theme_dir / wp.path.absolute().relative_to(old_dir.absolute())
+
+            move_thumbnails(old_name, theme.name)
         else:
             theme_dir = THEMES_DIR / theme.name
 
-        # NOTE full path update on rename is handled by dump_theme
-        #      as it leaves only the filename
-        theme.wallpaper.path = tutils.import_image(theme.wallpaper.path, theme_dir)
-        for mode in theme.modes.values():
-            if mode.wallpaper:
-                mode.wallpaper.path = tutils.import_image(
-                    mode.wallpaper.path, theme_dir
-                )
+        theme.path = theme_dir
+        if not renamed:
+            for wp in wallpapers:
+                wp.path = tutils.import_image(wp.path, theme_dir)
 
         dump = tutils.dump_theme_for_file(theme)
 
@@ -419,6 +466,14 @@ class ThemeManager:
         shutil.rmtree(theme.path)
         self.themes.pop(theme_name)
 
+        thumb_dir = THUMBNAILS_DIR / theme_name
+        # thumbnails are a cache, so a failure must not stop the delete
+        try:
+            if thumb_dir.is_dir() and thumb_dir != THUMBNAILS_DIR:
+                shutil.rmtree(thumb_dir)
+        except OSError as e:
+            log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
+
         if theme_name == self.config.theme:
             self.config.theme = None
             self.save_config()
@@ -457,8 +512,9 @@ class ThemeManager:
         elif theme_name not in self.themes:
             raise Exception(f'theme "{theme_name}" not found')
 
-        if not mode_name:
-            mode_name = self.config.mode
+        # config.mode keeps the requested mode when the theme lacks it
+        requested_mode = mode_name or self.config.mode
+        mode_name = tutils.resolve_mode_name(self.themes[theme_name], requested_mode)
 
         log.info(f'applying theme "{theme_name}" {mode_name}...')
 
@@ -478,13 +534,24 @@ class ThemeManager:
             pretty = rich.pretty.pretty_repr(theme_dict)
             log.info("generated theme_dict:\r\n" + pretty)
 
-        await self.mm.run_modules(theme_dict, include_modules, exclude_modules)
+        states = await self.mm.run_modules(theme_dict, include_modules, exclude_modules)
+        completed = sum(s == ModuleState.COMPLETED for s in states.values())
+        failed = sum(s == ModuleState.FAILED for s in states.values())
+
+        if failed and not completed:
+            raise Exception(f'theme "{theme_name}" not applied: every module failed')
 
         self.config.theme = theme_name
-        self.config.mode = mode_name
+        self.config.mode = requested_mode
         self.save_config()
 
-        log.info(f'theme "{theme_name}" {mode_name} applied')
+        if failed:
+            plural = "module" if failed == 1 else "modules"
+            log.warning(
+                f'theme "{theme_name}" {mode_name} applied, {failed} {plural} failed'
+            )
+        else:
+            log.info(f'theme "{theme_name}" {mode_name} applied')
 
     async def set_random_theme(
         self,
@@ -588,7 +655,7 @@ class ThemeManager:
         """
         for theme_name in themes_names:
             if theme_name not in self.themes:
-                log.error('theme "{theme_name}" not found')
+                log.error(f'theme "{theme_name}" not found')
                 continue
 
             theme = self.themes[theme_name]
@@ -614,7 +681,7 @@ class ThemeManager:
 
         for theme_name in themes_names:
             if theme_name not in self.themes:
-                log.error('theme "{theme_name}" not found')
+                log.error(f'theme "{theme_name}" not found')
                 continue
 
             theme = self.themes[theme_name]
@@ -711,8 +778,9 @@ class ThemeManager:
         if theme_name not in self.themes:
             raise Exception(f'theme "{theme_name}" not found')
 
-        if not mode_name:
-            mode_name = self.config.mode
+        mode_name = tutils.resolve_mode_name(
+            self.themes[theme_name], mode_name or self.config.mode
+        )
 
         dump_dir = out_dir / f"{theme_name}_{mode_name}"
 
@@ -740,10 +808,6 @@ class ThemeManager:
             theme_dict, include_modules, exclude_modules, dump_dir
         )
 
-        # res += modules_res
-        # if not modules_res.value:
-        #     return res.error(f'error exporting theme "{theme_name}"')
-
         theme = self.themes[theme_name]
 
         wp = theme.modes[mode_name].wallpaper
@@ -751,6 +815,7 @@ class ThemeManager:
             # should not happen
             raise Exception("wallpaper not found")
 
+        dump_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(wp.path, dump_dir)
 
         readme = f"""# "{theme_name}" {mode_name} theme dotfiles
@@ -760,9 +825,6 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
 ## Requirements:
 
 """
-
-        # for module_name in modules_res.value:
-        #     readme += f"- {module_name}\n"
 
         with open(dump_dir / "README.md", "w", encoding="utf-8") as f:
             f.write(readme)

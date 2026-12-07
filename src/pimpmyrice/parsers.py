@@ -7,7 +7,7 @@ from pimpmyrice.config_paths import CLIENT_OS
 from pimpmyrice.files import load_json, load_yaml, save_json, save_yaml
 from pimpmyrice.migrations import migrate_module_dict, migrate_theme_dict
 from pimpmyrice.module_utils import Module
-from pimpmyrice.theme_utils import Theme, Wallpaper
+from pimpmyrice.theme_utils import Theme, Wallpaper, parse_colors_in_style
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,16 @@ def parse_wallpaper(
             return Wallpaper(**{**wallpaper, "path": theme_path / wallpaper["path"]})
         case _:
             raise Exception("wallpaper must be a string or a dict")
+
+
+def parse_theme_style(style: dict[str, Any]) -> dict[str, Any]:
+    """Parse the colors in a theme or mode style, except its from_global."""
+    parsed = parse_colors_in_style(style)
+    # from_global names a global style and is looked up as a dict key, so a
+    # name that looks like a color, such as "#abc", must stay a string
+    if "from_global" in style:
+        parsed["from_global"] = style["from_global"]
+    return parsed
 
 
 def parse_theme(path: Path) -> Theme:
@@ -52,11 +62,16 @@ def parse_theme(path: Path) -> Theme:
 
     data["wallpaper"] = parse_wallpaper(data["wallpaper"], path)
 
+    if isinstance(data.get("style"), dict):
+        data["style"] = parse_theme_style(data["style"])
+
     modes = data.get("modes")
     if isinstance(modes, dict):
         for mode_name, mode in modes.items():
             mode["name"] = mode_name
             if isinstance(mode, dict):
+                if isinstance(mode.get("style"), dict):
+                    mode["style"] = parse_theme_style(mode["style"])
                 if "wallpaper" not in mode:
                     mode["wallpaper"] = data.get("wallpaper")
                 else:

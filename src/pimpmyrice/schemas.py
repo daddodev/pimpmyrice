@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
+import time
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from pydantic import BaseModel, create_model
 
-from pimpmyrice.config_paths import CLIENT_OS, JSON_SCHEMA_DIR, Os
+from pimpmyrice.config_paths import CLIENT_OS, JSON_SCHEMA_DIR, PIMP_CACHE_DIR, Os
 from pimpmyrice.files import save_json
 from pimpmyrice.module_utils import Module
 from pimpmyrice.theme_utils import Theme
@@ -42,7 +44,47 @@ def create_dynamic_model(name: str, source: dict[str, Any]) -> BaseModel:
     return model
 
 
+FONTS_CACHE_FILE = PIMP_CACHE_DIR / "fonts.json"
+FONTS_CACHE_MAX_AGE = 24 * 60 * 60
+
+
+def _is_str_list(value: Any) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def get_fonts() -> tuple[list[str], list[str]]:
+    """
+    Return installed font families and monospaced families.
+
+    The lists are cached in PIMP_CACHE_DIR for a day.
+
+    Returns:
+        tuple[list[str], list[str]]: (all families, monospace families).
+    """
+    try:
+        if time.time() - FONTS_CACHE_FILE.stat().st_mtime < FONTS_CACHE_MAX_AGE:
+            cached = json.loads(FONTS_CACHE_FILE.read_text(encoding="utf-8"))
+            all_cached = cached["all"]
+            mono_cached = cached["mono"]
+            if _is_str_list(all_cached) and _is_str_list(mono_cached):
+                return all_cached, mono_cached
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    all_families, mono_families = list_fonts()
+    if all_families:
+        try:
+            FONTS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            FONTS_CACHE_FILE.write_text(
+                json.dumps({"all": all_families, "mono": mono_families}),
+                encoding="utf-8",
+            )
+        except OSError as e:
+            log.debug(f"failed to cache fonts: {e!r}")
+    return all_families, mono_families
+
+
+def list_fonts() -> tuple[list[str], list[str]]:
     """
     Enumerate installed font families and monospaced families.
 
@@ -124,9 +166,10 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
     """
     base_style = deepcopy(tm.base_style)
 
-    for module in tm.mm.modules:
-        if module not in base_style["modules_styles"]:
-            base_style["modules_styles"][module] = {}
+    modules_styles = base_style.get("modules_styles")
+    if isinstance(modules_styles, dict):
+        for module in tm.mm.modules:
+            modules_styles.setdefault(module, {})
 
     style_model = create_dynamic_model("Style", base_style)
     style_schema = style_model.model_json_schema()
@@ -150,37 +193,9 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
         "uniqueItems": True,
     }
 
-    sans_fonts, mono_fonts = get_fonts()
-    normal_font_schema = {
-        "anyOf": [
-            {"type": "string"},
-            {
-                "const": "",
-                "enum": sans_fonts,
-                "type": "string",
-            },
-        ],
-        "title": "Normal font",
-        "default": "",
-    }
-
-    mono_font_schema = {
-        "anyOf": [
-            {"type": "string"},
-            {
-                "const": "",
-                "enum": mono_fonts,
-                "type": "string",
-            },
-        ],
-        "title": "Mono font",
-        "default": "",
-    }
-
     theme_schema["properties"]["tags"] = tags_schema
 
-    theme_schema["$defs"] = {**theme_schema["$defs"], **style_schema["$defs"]}
-    style_schema.pop("$defs")
+    theme_schema["$defs"] = {**theme_schema["$defs"], **style_schema.pop("$defs", {})}
     style_schema["required"] = []
 
     theme_schema["$defs"]["Style"] = style_schema
@@ -189,10 +204,26 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
 
     theme_schema["properties"]["style"] = {"$ref": "#/$defs/Style"}
 
-    theme_schema["$defs"]["Style_font_normal"]["properties"]["family"] = (
-        normal_font_schema
-    )
-    theme_schema["$defs"]["Style_font_mono"]["properties"]["family"] = mono_font_schema
+    # font.normal and font.mono are present only if the base style has them
+    font_defs = {
+        "Style_font_normal": "Normal font",
+        "Style_font_mono": "Mono font",
+    }
+    if any(name in theme_schema["$defs"] for name in font_defs):
+        sans_fonts, mono_fonts = get_fonts()
+        fonts = {"Style_font_normal": sans_fonts, "Style_font_mono": mono_fonts}
+        for def_name, title in font_defs.items():
+            font_def = theme_schema["$defs"].get(def_name)
+            if font_def is None:
+                continue
+            font_def.setdefault("properties", {})["family"] = {
+                "anyOf": [
+                    {"type": "string"},
+                    {"const": "", "enum": fonts[def_name], "type": "string"},
+                ],
+                "title": title,
+                "default": "",
+            }
 
     theme_schema["properties"].pop("name")
     theme_schema["properties"].pop("path")

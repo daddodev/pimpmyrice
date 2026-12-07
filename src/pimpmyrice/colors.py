@@ -60,7 +60,7 @@ class Color:
         r = value[0] / 255
         g = value[1] / 255
         b = value[2] / 255
-        a = (value[3]) if len(value) > 3 else 1.0
+        a = value[3] / 255 if len(value) > 3 else 1.0
 
         return r, g, b, a
 
@@ -109,7 +109,7 @@ class Color:
     @staticmethod
     def _parse_hex(value: str) -> tuple[float, float, float, float]:
         """
-        Parse "#RRGGBB" or "#RRGGBBAA".
+        Parse "#RGB", "#RGBA", "#RRGGBB" or "#RRGGBBAA".
 
         Args:
             value (str): Hex string.
@@ -117,15 +117,17 @@ class Color:
         Returns:
             tuple[float, float, float, float]: Normalized RGBA.
         """
-        value = value[1:]
-        parsed = tuple(int(value[i : i + 2], 16) / 255 for i in range(0, len(value), 2))
+        digits = value[1:]
+        if len(digits) in (3, 4):
+            digits = "".join(d * 2 for d in digits)
+        if len(digits) not in (6, 8):
+            raise ValueError(f'invalid hex string format: "{value}"')
 
-        if len(parsed) == 4:
-            return parsed
-        elif len(parsed) == 3:
-            return parsed + (1.0,)
-        else:
-            raise ValueError("Invalid hex string format: {value}")
+        channels = [int(digits[i : i + 2], 16) / 255 for i in range(0, len(digits), 2)]
+        if len(channels) == 3:
+            channels.append(1.0)
+        r, g, b, a = channels
+        return r, g, b, a
 
     @staticmethod
     def _parse_hsl(value: str) -> tuple[float, float, float, float]:
@@ -234,8 +236,7 @@ class Color:
             tuple[str, ...]: ("rr", "gg", "bb"[, "aa"]).
         """
         return tuple(
-            f"{hex(int(x * 255))[2:]:0>2}"
-            for x in (self._rgba if alpha else self._rgba[:3])
+            f"{round(x * 255):02x}" for x in (self._rgba if alpha else self._rgba[:3])
         )
 
     @property
@@ -246,17 +247,19 @@ class Color:
         Returns:
             str: "rgb(r, g, b)".
         """
-        return f"rgb({', '.join([str(int(v * 255)) for v in self._rgba[:3]])})"
+        return f"rgb({', '.join([str(round(v * 255)) for v in self._rgba[:3]])})"
 
     @property
     def rgba(self) -> str:
         """
-        RGBA string with 0–255 components.
+        RGBA string with 0–255 color components and alpha in [0, 1].
 
         Returns:
-            str: "rgba(r, g, b, a)".
+            str: "rgba(r, g, b, a)", alpha rounded to 3 decimals, which
+            keeps every 8-bit alpha distinct, without trailing zeros.
         """
-        return f"rgba({', '.join([str(int(v * 255)) for v in self._rgba])})"
+        rgb = ", ".join(str(round(v * 255)) for v in self._rgba[:3])
+        return f"rgba({rgb}, {round(self._rgba[3], 3):g})"
 
     def rgb_tuple(self, alpha: bool = False) -> tuple[float, ...]:
         """
@@ -366,9 +369,8 @@ class Color:
             else:
                 v = max(v - delta, 0.0)
 
-        return Color(
-            f"hsva({int(h * 360)}, {int(s * 100)}%, {int(v * 100)}%, {round(a, 2)})"
-        )
+        r, g, b = colorsys.hsv_to_rgb(h, s, v)
+        return Color._from_rgba((r, g, b, a))
 
     def adjusted(
         self,
@@ -407,17 +409,17 @@ class Color:
         """
 
         def _adjust(
-            value: int,
+            value: float,
             adjustment: int | str | None,
             min_val: int | None,
             max_val: int | None,
             wrap_basis: int | None = None,
-        ) -> int:
+        ) -> float:
             if isinstance(adjustment, str):
                 if adjustment.startswith("+"):
-                    value += int(adjustment[1:])
+                    value += float(adjustment[1:])
                 elif adjustment.startswith("-"):
-                    value -= int(adjustment[1:])
+                    value -= float(adjustment[1:])
                 else:
                     raise ValueError(f'invalid adjustment format: "{adjustment}"')
             elif isinstance(adjustment, int):
@@ -429,28 +431,45 @@ class Color:
                 value = min(max_val, value)
 
             if wrap_basis:
-                value %= wrap_basis
-                return max(0, min(wrap_basis, value))
-            else:
-                return max(0, min(100, value))
+                return value % wrap_basis
+            return max(0.0, min(100.0, value))
 
+        # Work in floats and keep the original channels when nothing changed,
+        # so that only the adjusted channels move.
         h, s, v, a = self.hsv_tuple(alpha=True)
-        h = _adjust(int(h * 360), hue, min_hue, max_hue, 360)
-        s = _adjust(int(s * 100), sat, min_sat, max_sat)
-        v = _adjust(int(v * 100), val, min_val, max_val)
-        a = _adjust(int(a * 100), alpha, min_alpha, max_alpha) / 100
+        old_hsv = (h * 360, s * 100, v * 100)
+        new_hsv = (
+            _adjust(old_hsv[0], hue, min_hue, max_hue, 360),
+            _adjust(old_hsv[1], sat, min_sat, max_sat),
+            _adjust(old_hsv[2], val, min_val, max_val),
+        )
+        new_a = _adjust(a * 100, alpha, min_alpha, max_alpha)
 
-        clr = Color(f"hsva({h}, {s}%, {v}%, {a})")
-        return clr
+        r, g, b, _ = self._rgba
+        if new_hsv != old_hsv:
+            r, g, b = colorsys.hsv_to_rgb(
+                new_hsv[0] / 360, new_hsv[1] / 100, new_hsv[2] / 100
+            )
+        if new_a != a * 100:
+            a = new_a / 100
+
+        return Color._from_rgba((r, g, b, a))
+
+    @staticmethod
+    def _from_rgba(rgba: tuple[float, float, float, float]) -> "Color":
+        color = Color.__new__(Color)
+        color._rgba = rgba
+        return color
 
     def copy(self) -> "Color":
         return Color(self)
 
     def __str__(self) -> str:
-        return self.hex
+        # the form theme files save: alpha only when the color is translucent
+        return self.hexa if round(self.alpha * 255) < 255 else self.hex
 
     def __repr__(self) -> str:
-        return f"Color({self.hex})"
+        return f"Color({self})"
 
     def __eq__(self, other: Any) -> bool:
         return isinstance(other, Color) and self._rgba == other._rgba
@@ -468,8 +487,16 @@ class Color:
         cls, source: type[Any], handler: Callable[[Any], CoreSchema]
     ) -> core_schema.CoreSchema:
         return core_schema.with_info_plain_validator_function(
-            cls._validate, serialization=core_schema.to_string_ser_schema()
+            cls._validate,
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                cls._serialize, when_used="json-unless-none"
+            ),
         )
+
+    @staticmethod
+    def _serialize(color: Color) -> str:
+        """Hex with alpha only when the color is not opaque."""
+        return str(color)
 
     @classmethod
     def _validate(cls, __input_value: Any, _: Any) -> Color:

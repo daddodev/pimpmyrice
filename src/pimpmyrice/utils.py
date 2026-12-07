@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import logging
 import os
+import shutil
 import sys
 import time
 from copy import deepcopy
@@ -14,7 +16,7 @@ from typing import Any, Callable
 import psutil
 from typing_extensions import TypeVar
 
-from pimpmyrice.config_paths import THUMBNAILS_DIR
+from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
 
 log = logging.getLogger(__name__)
 
@@ -359,9 +361,50 @@ class Lock:
             os.close(fd)
 
 
+def thumbnail_path(image_path: Path, max_px: int = 512) -> Path:
+    """
+    Return where the thumbnail of an image is cached.
+
+    Thumbnails of theme images live in `thumbnails/<theme>/`, keeping the
+    image's subdirectory inside the theme. Images outside THEMES_DIR live in
+    `thumbnails/_external/`, named by a hash of their resolved path so that
+    different files with the same name do not share a thumbnail, and so a
+    long file name cannot exceed the file system's limit. Paths are resolved
+    first, so `..` in a wallpaper path cannot place a thumbnail outside
+    THUMBNAILS_DIR.
+
+    Args:
+        image_path (Path): Source image path.
+        max_px (int): Max width/height of the thumbnail. Defaults to 512.
+
+    Returns:
+        Path: Thumbnail path, which may not exist yet.
+    """
+    resolved = image_path.resolve()
+    themes_dir = THEMES_DIR.resolve()
+    thumbs_dir = THUMBNAILS_DIR.resolve()
+    if resolved.is_relative_to(themes_dir):
+        thumb_path = (
+            thumbs_dir
+            / resolved.parent.relative_to(themes_dir)
+            / f".{resolved.stem}_{max_px}{resolved.suffix}"
+        )
+    else:
+        digest = hashlib.sha1(os.fsencode(resolved)).hexdigest()
+        thumb_path = thumbs_dir / "_external" / f".{digest}_{max_px}{resolved.suffix}"
+
+    if not thumb_path.resolve().is_relative_to(thumbs_dir):
+        raise ValueError(f'thumbnail path "{thumb_path}" is outside "{thumbs_dir}"')
+    return thumb_path
+
+
 def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
-    Create (or reuse) a square-bounded thumbnail next to the image.
+    Create a square-bounded thumbnail, or reuse a cached one.
+
+    The thumbnail lives at `thumbnail_path(image_path, max_px)`. It carries
+    its image's mtime and is regenerated when the two differ. If the image
+    is gone, the cached thumbnail is returned.
 
     Args:
         image_path (Path): Source image path.
@@ -372,13 +415,16 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     """
     from PIL import Image
 
-    thumb_path = (
-        THUMBNAILS_DIR
-        / image_path.parent.name
-        / f".{image_path.stem}_{max_px}{image_path.suffix}"
-    )
+    thumb_path = thumbnail_path(image_path, max_px)
 
-    if thumb_path.is_file():
+    try:
+        image_stat = image_path.stat()
+    except FileNotFoundError:
+        if thumb_path.is_file():
+            return thumb_path
+        raise
+
+    if thumb_path.is_file() and thumb_path.stat().st_mtime_ns == image_stat.st_mtime_ns:
         return thumb_path
 
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
@@ -389,6 +435,34 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
         img.thumbnail((max_px, max_px))
         img.save(thumb_path)
 
+    os.utime(thumb_path, ns=(image_stat.st_atime_ns, image_stat.st_mtime_ns))
+
     log.debug(f'thumbnail generated for "{image_path}"')
 
     return thumb_path
+
+
+def move_thumbnails(old_theme_name: str, new_theme_name: str) -> None:
+    """
+    Move a theme's cached thumbnails after a rename.
+
+    Thumbnails are a cache: a stale target is removed, and on failure the old
+    thumbnails are dropped and regenerate on demand.
+
+    Args:
+        old_theme_name (str): Previous theme name.
+        new_theme_name (str): New theme name.
+
+    Returns:
+        None
+    """
+    old_dir = THUMBNAILS_DIR / old_theme_name
+    new_dir = THUMBNAILS_DIR / new_theme_name
+    try:
+        if new_dir.exists():
+            shutil.rmtree(new_dir)
+        if old_dir.exists():
+            old_dir.rename(new_dir)
+    except OSError as e:
+        log.debug(f"failed to move thumbnails to {new_dir}: {e!r}")
+        shutil.rmtree(old_dir, ignore_errors=True)
