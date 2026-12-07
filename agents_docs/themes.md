@@ -66,7 +66,7 @@ Module templates and commands are not sandboxed (`modules.md`).
 
 ## The theme_dict
 
-`gen_theme_dict(tm, theme_name, mode_name, palette_name, styles_names)` builds the `AttrDict` that every module receives. Later layers override earlier ones, and nested dicts merge key by key (`AttrDict.__add__`):
+`gen_theme_dict(theme, mode_name, base_style, styles, palettes, palette_name, styles_names)` builds the `AttrDict` that every module receives. It takes its sources as arguments, not the `ThemeManager`, so `tests/test_theme_dict.py` checks the layer order without loading anything. Later layers override earlier ones, and nested dicts merge key by key (`AttrDict.__add__`):
 
 1. the mode palette, or the global palette named by `--palette`, giving `term`, `normal`, `primary` and `secondary`
 2. `theme_name`, `mode`, and `wallpaper`, the mode's `Wallpaper` object
@@ -77,9 +77,11 @@ Module templates and commands are not sandboxed (`modules.md`).
 
 Then `resolve_refs` evaluates the expressions, and each top-level key named `wallpaper_*` whose value is a dict with `path` becomes a `Wallpaper` object, with a relative path resolved against the theme directory.
 
-If the theme lacks the requested mode, `resolve_mode_name` picks its first mode, with a warning. Each module in stages 2 and 3 then layers `modules_styles.<module name>` over its own copy (`modules.md`). `--print-theme-dict` logs the finished dict before the modules run.
+`gen_theme_dict` raises on a mode the theme lacks. Callers resolve the mode first: `resolve_mode_name` returns the requested mode or, with a warning, the theme's first mode. Each module in stages 2 and 3 then layers `modules_styles.<module name>` over its own copy (`modules.md`).
 
 ## Applying
+
+`apply_theme`, `export_theme` and `install_module` each resolve the mode once, then call `ThemeManager._run_theme`. It builds the theme_dict, logs it with `--print-theme-dict` and runs the modules. A build error is logged and raised as "error generating the theme_dict for theme ...".
 
 - `apply_theme` defaults to `config.theme` and `config.mode`, builds the theme_dict and runs the modules. When a module failed and none completed, it raises and leaves `config.yaml` unchanged. Otherwise it saves the theme and the requested mode, so a theme without that mode does not change `config.mode` for the next one.
 - `set_random_theme` filters by name substring and tags, leaves out the current theme and applies a random match.

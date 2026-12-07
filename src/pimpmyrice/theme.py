@@ -557,23 +557,15 @@ class ThemeManager:
 
         log.info(f'applying theme "{theme_name}" {mode_name}...')
 
-        try:
-            theme_dict = tutils.gen_theme_dict(
-                self,
-                theme_name=theme_name,
-                mode_name=mode_name,
-                styles_names=styles_names,
-                palette_name=palette_name,
-            )
-        except Exception as e:
-            log.error(str(e))
-            raise Exception(f'error generating the theme_dict for theme "{theme_name}"')
-
-        if print_theme_dict:
-            pretty = rich.pretty.pretty_repr(theme_dict)
-            log.info("generated theme_dict:\r\n" + pretty)
-
-        states = await self.mm.run_modules(theme_dict, include_modules, exclude_modules)
+        states = await self._run_theme(
+            theme_name,
+            mode_name,
+            palette_name=palette_name,
+            styles_names=styles_names,
+            include_modules=include_modules,
+            exclude_modules=exclude_modules,
+            print_theme_dict=print_theme_dict,
+        )
         completed = sum(s == ModuleState.COMPLETED for s in states.values())
         failed = sum(s == ModuleState.FAILED for s in states.values())
 
@@ -591,6 +583,61 @@ class ThemeManager:
             )
         else:
             log.info(f'theme "{theme_name}" {mode_name} applied')
+
+    async def _run_theme(
+        self,
+        theme_name: str,
+        mode_name: str,
+        palette_name: str | None = None,
+        styles_names: list[str] | None = None,
+        include_modules: list[str] | None = None,
+        exclude_modules: list[str] | None = None,
+        out_dir: Path | None = None,
+        print_theme_dict: bool = False,
+    ) -> dict[str, ModuleState]:
+        """
+        Build the theme_dict and run the modules with it.
+
+        Apply, export and install all go through here.
+
+        Args:
+            theme_name (str): A loaded theme.
+            mode_name (str): A mode of that theme, from `resolve_mode_name`.
+            palette_name (str | None): Global palette to use instead of the
+                mode's. Defaults to None.
+            styles_names (list[str] | None): Global styles to merge last.
+            include_modules (list[str] | None): Modules allowlist.
+            exclude_modules (list[str] | None): Modules denylist.
+            out_dir (Path | None): Export directory. Defaults to None.
+            print_theme_dict (bool): Log the theme_dict. Defaults to False.
+
+        Returns:
+            dict[str, ModuleState]: Final state of each module.
+        """
+        try:
+            theme_dict = tutils.gen_theme_dict(
+                self.themes[theme_name],
+                mode_name,
+                self.base_style,
+                self.styles,
+                self.palettes,
+                palette_name=palette_name,
+                styles_names=styles_names,
+            )
+        except Exception as e:
+            log.error(str(e))
+            raise Exception(f'error generating the theme_dict for theme "{theme_name}"')
+
+        if print_theme_dict:
+            pretty = rich.pretty.pretty_repr(theme_dict)
+            log.info("generated theme_dict:\r\n" + pretty)
+
+        return await self.mm.run_modules(
+            theme_dict,
+            include_modules=include_modules,
+            exclude_modules=exclude_modules,
+            out_dir=out_dir,
+        )
 
     async def set_random_theme(
         self,
@@ -827,25 +874,16 @@ class ThemeManager:
         if dump_dir.exists():
             raise Exception(f'directory "{dump_dir}" already exists')
 
-        try:
-            theme_dict = tutils.gen_theme_dict(
-                self,
-                theme_name=theme_name,
-                mode_name=mode_name,
-                styles_names=styles_names,
-                palette_name=palette_name,
-            )
-        except Exception as e:
-            log.error(str(e))
-            raise Exception(f'error generating the theme_dict for theme "{theme_name}"')
-
-        if print_theme_dict:
-            pretty = rich.pretty.pretty_repr(theme_dict)
-            log.info("generated theme_dict:\r\n" + pretty)
-
         # TODO check success
-        await self.mm.run_modules(
-            theme_dict, include_modules, exclude_modules, dump_dir
+        await self._run_theme(
+            theme_name,
+            mode_name,
+            palette_name=palette_name,
+            styles_names=styles_names,
+            include_modules=include_modules,
+            exclude_modules=exclude_modules,
+            out_dir=dump_dir,
+            print_theme_dict=print_theme_dict,
         )
 
         theme = self.themes[theme_name]
@@ -894,12 +932,9 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
             log.info(f'module "{module_name}" is disabled, skipping apply')
         elif theme_name := self.config.theme:
             log.info(f'applying theme "{theme_name}" to "{module_name}"...')
-            theme_dict = tutils.gen_theme_dict(
-                self,
-                theme_name=theme_name,
-                mode_name=self.config.mode,
+            mode_name = tutils.resolve_mode_name(
+                self.themes[theme_name], self.config.mode
             )
-
-            await self.mm.run_modules(theme_dict, include_modules=[module_name])
+            await self._run_theme(theme_name, mode_name, include_modules=[module_name])
 
             log.info(f'theme "{theme_name}" applied to "{module_name}"')

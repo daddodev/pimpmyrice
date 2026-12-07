@@ -7,7 +7,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from pimpmyrice import module_utils, theme_utils
+from pimpmyrice import module_utils
 from pimpmyrice.config_paths import (
     CONFIG_FILE,
     MODULES_DIR,
@@ -17,6 +17,7 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.files import load_yaml
 from pimpmyrice.module_utils import GitCloneError, Module
 from pimpmyrice.theme import ThemeManager
+from tests.helpers import example_theme
 
 
 def disabled_on_disk() -> list[str]:
@@ -59,7 +60,7 @@ def tm(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[ThemeManager, Calls]]:
     monkeypatch.setattr(module_utils, "clone_from_git", fake_clone)
     monkeypatch.setattr(Module, "execute_init", fake_init)
     monkeypatch.setattr(tm.mm, "run_modules", fake_run_modules)
-    monkeypatch.setattr(theme_utils, "gen_theme_dict", lambda *_, **__: {})
+    tm.themes["any"] = example_theme("any")
     tm.config.theme = "any"
 
     before = set(os.listdir(MODULES_DIR))
