@@ -48,7 +48,7 @@ Read and write config files with `files.py`.
 - `load_yaml` reads with PyYAML's safe loader (the C one when available), as YAML 1.1. It rejects a file whose top level is not a mapping and reads an empty file as `{}`.
 - `save_yaml` keeps the comments of the file it replaces: it loads the file with ruamel.yaml round-trip, updates the changed keys and checks that PyYAML reads the result back as the data. When ruamel and PyYAML read the old file differently, or the updated text fails that read-back check, it logs a warning and writes a fresh dump, which drops every comment. A fresh dump that fails the check raises. It prepends a `yaml-language-server` schema comment to `theme.yaml` and `module.yaml` when `.json_schemas/<stem>.json` exists.
 - `write_atomic` writes through a temporary file and a rename, so an interrupted save leaves the old file. A symlink keeps pointing at its target, which gets the new content, so dotfiles links survive. On POSIX the new file keeps the old one's mode; on Windows the mode is not copied.
-- `load_json` strips `$schema`. Core keeps JSON only for the schemas, the font cache and the files it migrates. The daemon's `main` still reads `gui_config.json` with `load_json`; its branch `core-audit-followups` reads `gui_config.yaml` and migrates `gui_config.json`.
+- `load_json` strips `$schema`. Core keeps JSON only for the schemas, the font cache and the files it migrates.
 
 ## config.yaml
 

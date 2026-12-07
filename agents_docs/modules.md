@@ -1,6 +1,6 @@
 # Modules
 
-Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `module_manifest.py` (`load_manifest`, `save_manifest`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org, cloned to `../modules/` in the workspace.
+Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `module_manifest.py` (`load_manifest`, `save_manifest`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org.
 
 ## Module files
 

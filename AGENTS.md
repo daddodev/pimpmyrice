@@ -9,7 +9,7 @@ This repository is `pimpmyrice` on PyPI, the `pimp` CLI and the library behind i
 3. Otherwise `cli()` builds a `ThemeManager` (`theme.py`) and calls `process_args` itself.
 4. Applying a theme calls `gen_theme_dict` (`theme_utils.py`), then `ModuleManager.run_modules` (`module.py`), which hands the modules to `run_stages` (`module_utils.py`) to run their actions.
 
-`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`pimp_daemon`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
+`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`pimp-daemon`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
 
 ## Specifics
 
@@ -29,13 +29,13 @@ Users' config files, module repositories and the daemon depend on these:
 - the CLI usage in `doc.py`
 - the file formats: `config.yaml`, `base_style.yaml`, `theme.yaml`, styles, palettes, `module.yaml`
 - the theme_dict keys, and the `Color` methods and properties that styles and templates call
-- every `pimpmyrice` name the daemon imports, `ThemeManager` and `ModuleManager` methods included. In the workspace, list them with `grep -rn 'pimpmyrice\.\|tm\.' ../pimp_daemon/src`.
+- every `pimpmyrice` name the daemon imports, `ThemeManager` and `ModuleManager` methods included.
 
 When you change a contract:
 
 - Convert old files with a one-way migration on load (`agents_docs/config.md`), so the models describe only the new shape.
 - Add a line to the Added, Changed or Fixed list of the top `CHANGELOG.md` section, the one whose heading says `Unreleased`.
-- In the workspace, update the user docs in `../pimp_website/content/docs`.
+- Update the user docs in the website repository's `content/docs`.
 
 ## Conventions
 
