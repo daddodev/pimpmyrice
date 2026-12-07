@@ -4,21 +4,8 @@ from pathlib import Path
 
 import pytest
 
-# Keep every pimpmyrice path in tests/files: XDG variables take precedence
-# over PIMP_TESTING, and XDG_RUNTIME_DIR would reach a running daemon.
-# pimpmyrice reads them once, on import; the XDG config and cache variables
-# come back afterwards so git keeps its own config.
-_xdg = {
-    k: os.environ.pop(k)
-    for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME")
-    if k in os.environ
-}
-os.environ["PIMP_TESTING"] = "True"
-os.environ["XDG_RUNTIME_DIR"] = str(Path("./tests/files/.run").resolve())
 from pimpmyrice.theme_utils import import_image
 from pimpmyrice.utils import thumbnail_path
-
-os.environ.update(_xdg)
 
 
 @pytest.fixture
