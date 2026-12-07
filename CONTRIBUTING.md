@@ -12,7 +12,7 @@ git clone https://github.com/YOUR_USERNAME/pimpmyrice.git
 cd pimpmyrice
 uv sync --dev
 uv pip install -e .
-pytest
+uv run pytest
 ```
 
 ## Code Standards
@@ -20,19 +20,19 @@ pytest
 All checks run in CI. Set them up in your editor or run them locally before pushing:
 
 ```bash
-ruff check src/pimpmyrice tests
-ruff format --check src/pimpmyrice tests
-isort --check src/pimpmyrice tests
-mypy src/pimpmyrice tests
-pytest
+uv run ruff check src/pimpmyrice tests
+uv run ruff format --check src/pimpmyrice tests
+uv run isort --check src/pimpmyrice tests
+uv run mypy src/pimpmyrice tests
+uv run pytest
 ```
 
 Fix automatically where possible:
 
 ```bash
-ruff check --fix src/pimpmyrice
-ruff format src/pimpmyrice
-isort src/pimpmyrice
+uv run ruff check --fix src/pimpmyrice tests
+uv run ruff format src/pimpmyrice tests
+uv run isort src/pimpmyrice tests
 ```
 
 ### Style
@@ -41,7 +41,7 @@ isort src/pimpmyrice
 - **Type hints**: Strict mode enabled
 - **Imports**: stdlib → third-party → local (use `TYPE_CHECKING` for circular deps)
 - **Docstrings**: Google-style
-- Use `pathlib.Path`, Pydantic models, and `log.exception()` for errors
+- Use `pathlib.Path` and Pydantic models, and raise `Exception` with a short lowercase message for errors
 
 ## Pull Requests
 

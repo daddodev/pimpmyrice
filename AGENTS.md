@@ -70,4 +70,4 @@ rm -rf tests/files    # when done
 
 - `PIMP_TESTING` puts the home directory at `./tests/files` and pimp's own config, cache and runtime directories under it, on every OS. It ignores `XDG_*`, `APPDATA` and `LOCALAPPDATA`. The runtime directory moves too, so `pimp` does not see the user's daemon and runs the command itself.
 - In module paths, only a leading bare `~` or `~/` expands to the test home. `~user`, absolute targets in `file` actions, shell commands and `python` actions still read and write real paths and reach the real desktop: compositor reloads, wallpaper setters, `pkill`.
-- Never apply a real module in the test home. Test module behaviour with a module written for the test, whose actions stay inside `tests/files`. `test_install_module` is the one exception: it clones `alacritty` and runs only its init, which links a template under `{{config_dir}}`.
+- Never apply a real module in the test home. Test module behaviour with a module written for the test, whose actions stay inside `tests/files`. `test_install_module` is the one exception: it clones `alacritty` and runs only its init, which links a template under `{{CONFIG_DIR}}`.

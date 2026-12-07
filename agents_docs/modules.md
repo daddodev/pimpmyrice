@@ -30,7 +30,7 @@ scripts:
 
 ## Loading and saving module.yaml
 
-`module_manifest.py` owns both directions. `load_manifest(module_dir, disable_module)`:
+`module_manifest.py` owns both directions. `load_manifest(module_path, disable_module)`:
 
 1. refuses a `module.yaml` or `module.json` that is a symlink resolving outside the module folder, because migrations write the manifest
 2. migrates `module.json`, old keys, `wait_for` and lowercase path variables (`config.md`), and writes the file back
@@ -74,7 +74,7 @@ scripts:
 `module_utils.run_stages(modules, theme_dict, out_dir)` runs the stages for a plain dict of modules and returns their states, so tests of the stage rules need no `ModuleManager`. Each module runs a stage with `Module.run_stage(stage, theme_dict, out_dir)`.
 
 - Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning a nonempty `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
-- Stages 2 and 3 give each module a copy with `modules_styles.<module name>` layered over it, when the base style has that dict.
+- Stages 2 and 3 give each module a copy with `modules_styles.<module name>` layered over it, when the theme_dict has that dict.
 - A module's actions run in order. An exception marks the module `FAILED`, and a failed `if_running` check raises `IfCheckFailed`, which marks it `SKIPPED`. Either one stops that module's remaining actions and later stages, and the other modules carry on.
 - On cancellation it kills each awaited shell command with its process tree, waits for synchronous `python` actions to return and cancels waiting stage 2 modules before `run_modules` releases the lock. A `detached: true` command is not tracked and keeps running.
 
@@ -82,7 +82,7 @@ scripts:
 
 ## Actions
 
-Every action runs as `run(ctx)`, where `ctx` is an `ActionContext`: the module name, the theme_dict (None at install and in scripts), the export directory and the arguments a `python` function gets. The path variables are `HOME_DIR`, `CONFIG_DIR`, `PIMP_CONFIG_DIR`, `MODULE_DIR`, `TEMPLATES_DIR` and `FILES_DIR`, the last three for the module that runs. `ctx.variables` is the theme_dict with the path variables on top. `shell`, `file`, `link` and `append` render their paths and text with `ctx.render` (Jinja over `ctx.variables`, then `~` expansion), and `file` templates render with `ctx.variables`. A leading `~` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. At install time there is no theme_dict, so only the path variables exist.
+Every action runs as `run(ctx)`, where `ctx` is an `ActionContext`: the module name, the theme_dict (None at install and in scripts), the export directory and the arguments a `python` function gets. The path variables are `HOME_DIR`, `CONFIG_DIR`, `PIMP_CONFIG_DIR`, `MODULE_DIR`, `TEMPLATES_DIR` and `FILES_DIR`, the last three for the module that runs. `ctx.variables` is the theme_dict with the path variables on top. `shell`, `file`, `link` and `append` render their paths and text with `ctx.render` (Jinja over `ctx.variables`, then `~` expansion), and `file` templates render with `ctx.variables`. A leading bare `~` or `~/` expands to `HOME_DIR`, so it follows `PIMP_TESTING`. At install time there is no theme_dict, so only the path variables exist.
 
 `ctx.call` runs a `python` function. During an apply it adds the path variables to the theme_dict for the call, then removes them from the theme_dict and from an `AttrDict` the function returns, and puts back any theme keys they shadowed. The theme_dict stage 1 hands on never holds them, so no module sees another module's paths.
 
@@ -102,7 +102,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 ## Install, clone, init and delete
 
 - `module install` and `module clone` take git sources only. `_resolve_source` reads an `http://`, `https://` or `git@host:path` source as a URL and a single path component as `https://github.com/pimpmyrice-modules/<name>`. Anything that looks like a local path raises, with a hint to copy the folder into `modules/` and run `pimp module init NAME`.
-- `clone_from_git` runs `git clone -- URL <runtime>/<uuid>` without a shell and with `GIT_TERMINAL_PROMPT=0`, then moves the checkout to `modules/<name>`. It refuses a destination that exists and removes the checkout on failure. Logs redact credentials in URLs.
+- `clone_from_git` runs `git clone -- URL <runtime>/<uuid>` without a shell and with `GIT_TERMINAL_PROMPT=0`, then moves the checkout to `<out_dir>/<name>`, `modules/<name>` by default. It refuses a destination that exists and removes the checkout on failure. Logs redact credentials in URLs.
 - A source outside `github.com/pimpmyrice-modules` can run any command. When it is cloned into `modules/`, `clone_module` adds it to `disabled_modules` before the directory appears, `install_module` skips `execute_init` and the apply, and a warning tells the user to review it, then run `module init` and `module enable`.
 - `ModuleManager.install_module` clones, then runs `execute_init` for an official module. `ThemeManager.install_module`, which the CLI calls, then applies the current theme to that module alone when it is enabled, compatible and has apply actions.
 - `clone_module(source, out_dir)`, which `module clone --out` calls, only clones when `out_dir` is not `modules/`: no `disabled_modules` entry, no load, no warning, whatever the source.
@@ -113,7 +113,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 
 ## Scripts
 
-`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [ARGS...]` and the daemon's `/v1/modules/{module}/command/{script}` route run them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first: the CLI calls `fn(tm, script_args=[...])`, and the daemon calls `fn(tm, *args, **kwargs)` with values from the request body.
+`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [SCRIPT_ARGS...]` and the daemon's `/v1/modules/{module}/command/{script}` route run them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first: the CLI calls `fn(tm, script_args=[...])`, and the daemon calls `fn(tm, *args, **kwargs)` with values from the request body.
 
 ## Export
 

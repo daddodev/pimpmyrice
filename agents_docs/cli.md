@@ -19,7 +19,7 @@ The daemon's `/v1/cli_command` route calls `process_args`, so a forwarded comman
 
 ## Local or forwarded
 
-`cli()` runs `edit` itself, whether or not a daemon runs, without building a `ThemeManager`. `process_edit_args` migrates the file from JSON if needed and opens it with `open_editor`, without a shell. On Linux and macOS it splits `$EDITOR` with `shlex`; on Windows it passes `$EDITOR` as written, followed by the quoted path. `pimp module edit` migrates the module's manifest, then opens the module directory, not `module.yaml`. A name must be a single path component (`child_path`).
+`cli()` runs `edit` itself, whether or not a daemon runs, without building a `ThemeManager`. `process_edit_args` migrates the file from JSON if needed and opens it with `open_editor`, without a shell. On Linux and macOS it splits `$EDITOR` with `shlex`; on Windows it passes `$EDITOR` as written, followed by the quoted path. `pimp module edit` converts a `module.json` to `module.yaml` if needed, then opens the module directory, not `module.yaml`. A name must be a single path component (`child_path`).
 
 For every other command, `cli()` asks `is_locked(server.pid)` whether a process holds the daemon's lock (`config.md`, locks).
 
@@ -34,4 +34,4 @@ For every other command, `cli()` asks `is_locked(server.pid)` whether a process 
 
 ## Completions
 
-`generate_shell_suggestions` writes a zsh completion file to `<home>/.cache/oh-my-zsh/completions/_pimp` on every `ThemeManager` start. A failed write logs at DEBUG only. It parses `doc.py` with docopt internals and adds the current theme, module and tag names as candidates, escaped so a name cannot run code when completed.
+`generate_shell_suggestions` writes a zsh completion file to `<home>/.cache/oh-my-zsh/completions/_pimp` on every `ThemeManager` start. A failed write of the file logs at DEBUG only; any other failure, such as creating its directory, reaches the `ThemeManager` constructor, which logs it as an error. It parses `doc.py` with docopt internals and adds the current theme, module and tag names as candidates, escaped so a name cannot run code when completed.

@@ -64,7 +64,7 @@ After each read or save, the copy takes the file's `disabled_modules` and tells 
 
 ## JSON schemas
 
-`schemas.py` regenerates both schemas on every start, and `save_base_style` regenerates the theme schema. The theme schema joins the `Theme` model with a style model built from `base_style.yaml`, plus an entry per installed module under `modules_styles` when the base style has that dict, the known tags, and the font families from `fc-list` (PowerShell on Windows), cached in `fonts.json` for a day. The module schema is `Module.model_json_schema()`. Users' editors validate their files against these, so a model change reaches those editors on the next run.
+`schemas.py` regenerates both schemas on every start, and `save_base_style` regenerates the theme schema. The theme schema joins the `Theme` model with a style model built from `base_style.yaml`, plus an entry per installed module under `modules_styles` when the base style has that dict, the known tags, and, when the base style has `font.normal` or `font.mono`, the font families from `fc-list` (PowerShell on Windows), cached in `fonts.json` for a day. The module schema is `Module.model_json_schema()`. Users' editors validate their files against these, so a model change reaches those editors on the next run.
 
 ## Migrations
 
