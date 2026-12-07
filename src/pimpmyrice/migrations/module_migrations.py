@@ -126,7 +126,7 @@ def _upper_path_variables(text: str) -> str:
     # A macro or call block can take a parameter named like a path variable,
     # which a name alone cannot tell apart from the variable.
     for n, (kind, _, _) in enumerate(located[:-1]):
-        if kind == "block_begin" and located[n + 1][1] in ("macro", "call"):
+        if kind == "block_begin" and _declares_path_parameter(located[n + 1 :]):
             return text
 
     names: list[tuple[int, str]] = []
@@ -147,6 +147,38 @@ def _upper_path_variables(text: str) -> str:
     for index, name in reversed(names):
         text = text[:index] + name.upper() + text[index + len(name) :]
     return text
+
+
+def _declares_path_parameter(block: list[tuple[str, str, int]]) -> bool:
+    """
+    Whether a block, from its first token on, declares a path parameter.
+
+    Looks at `{% macro name(params) %}` and `{% call(params) ... %}`. A
+    parameter is a name right after the opening parenthesis or a comma.
+    """
+    if not block or block[0][1] not in ("macro", "call"):
+        return False
+    start = 2 if block[0][1] == "macro" else 1
+    if len(block) <= start or block[start][1] != "(":
+        return False
+    depth = 0
+    previous = ""
+    for kind, value, _ in block[start:]:
+        if kind == "operator" and value == "(":
+            depth += 1
+        elif kind == "operator" and value == ")":
+            depth -= 1
+            if depth == 0:
+                return False
+        elif (
+            depth == 1
+            and kind == "name"
+            and value in _PATH_VARIABLES
+            and previous in ("(", ",")
+        ):
+            return True
+        previous = value
+    return False
 
 
 def _migrate_path_variables(data: dict[str, Any]) -> dict[str, Any] | None:

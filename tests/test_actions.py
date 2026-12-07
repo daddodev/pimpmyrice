@@ -255,9 +255,24 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
         ("config_dir", None),
         ("scripts/{{ config_dir", None),
         (
+            "{%- macro m() %}/r{% endmacro %}{{ config_dir }}{{ m() }}",
+            "{%- macro m() %}/r{% endmacro %}{{ CONFIG_DIR }}{{ m() }}",
+        ),
+        (
+            "{% call emit(config_dir) %}{{ home_dir }}{% endcall %}",
+            "{% call emit(CONFIG_DIR) %}{{ HOME_DIR }}{% endcall %}",
+        ),
+        (
+            "{% macro m(a, b=config_dir) %}{{ b }}{% endmacro %}",
+            "{% macro m(a, b=CONFIG_DIR) %}{{ b }}{% endmacro %}",
+        ),
+        # a macro or call parameter named like a path variable
+        (
             "{% macro m(config_dir='x') %}{{ config_dir }}{% endmacro %}{{ m() }}",
             None,
         ),
+        ("{% macro m(a, config_dir) %}{% endmacro %}{{ config_dir }}", None),
+        ("{% call(files_dir) emit() %}{{ files_dir }}{% endcall %}", None),
         ("{{ CONFIG_DIR }}", None),
     ],
 )
