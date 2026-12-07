@@ -2,6 +2,8 @@ import json
 from pathlib import Path, PurePath
 from typing import Any
 
+import jinja2
+
 from pimpmyrice.colors import Color
 from pimpmyrice.parsers import parse_theme
 from pimpmyrice.template import keyword_references, parse_keyword_template
@@ -98,3 +100,11 @@ def test_bracket_method_call_references_its_object() -> None:
 
     ast = parse_keyword_template("{{ group[name]() }}")
     assert keyword_references(ast) == {("group",), ("name",)}
+
+
+def test_str_of_a_color_keeps_alpha_only_when_translucent() -> None:
+    assert str(Color("#ff000080")) == "#ff000080"
+    assert str(Color("#ff0000")) == "#ff0000"
+    # alpha is written with 8 bits, so 0.999 is opaque
+    assert str(Color("rgba(255, 0, 0, 0.999)")) == "#ff0000"
+    assert jinja2.Template("{{ c }}").render(c=Color("#00ff0040")) == "#00ff0040"
