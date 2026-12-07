@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 import shutil
@@ -227,7 +228,7 @@ class ThemeManager:
             None
         """
         if image.startswith(("http://", "https://")):
-            file = download_file(image)
+            file = await asyncio.to_thread(download_file, image)
             log.info(f'downloaded "{file.name}"')
         else:
             file = Path(image)
@@ -341,6 +342,7 @@ class ThemeManager:
         name_includes: str | None = None,
         include_tags: set[str] | None = None,
         exclude_tags: set[str] | None = None,
+        names: list[str] | None = None,
     ) -> None:
         """
         Rewrite themes on disk, optionally regenerating palettes and filtering.
@@ -350,11 +352,24 @@ class ThemeManager:
             name_includes (str | None): Name substring filter. Defaults to None.
             include_tags (set[str] | None): Only themes with any of these tags.
             exclude_tags (set[str] | None): Exclude themes with any of these tags.
+            names (list[str] | None): Only themes with exactly these names.
+                Defaults to None, meaning every theme.
 
         Returns:
             None
+
+        Raises:
+            Exception: If a name in `names` is not a theme.
         """
+        if names:
+            for theme_name in names:
+                if theme_name not in self.themes:
+                    raise Exception(f'theme "{theme_name}" not found')
+
         for theme in self.themes.values():
+            if names and theme.name not in names:
+                continue
+
             if name_includes and name_includes not in theme.name:
                 continue
 
@@ -629,6 +644,22 @@ class ThemeManager:
             None
         """
         log.info("\n".join(self.tags))
+
+    async def list_modes(self) -> None:
+        """
+        Log the modes of the current theme.
+
+        Returns:
+            None
+        """
+        if not self.config.theme:
+            raise Exception("no theme set")
+
+        if self.config.theme not in self.themes:
+            raise Exception(f'theme "{self.config.theme}" not found')
+
+        for mode in self.themes[self.config.theme].modes:
+            log.info(mode)
 
     async def list_palettes(self) -> None:
         """

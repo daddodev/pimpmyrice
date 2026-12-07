@@ -448,6 +448,42 @@ class OhMyZshCompletion(ZshCompletion):
 # END FROM infi.docopt_completion
 
 
+def zsh_quote(value: str) -> str:
+    """
+    Quote a value for zsh so that it stays a literal word.
+
+    Args:
+        value (str): Value to quote.
+
+    Returns:
+        str: The value in single quotes, with each "'" written as "'\\''".
+    """
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def zsh_completion_value(value: str, brackets: bool = False) -> str:
+    """
+    Quote a candidate for _describe, or for _values with `brackets`.
+
+    Both parse their arguments as specs: ":" separates the name from a
+    message or action. _values also reads "[" as a description, and a
+    leading "*" or "(...)" as repeat and exclusion markers. Those characters
+    get a backslash before the value is quoted for the shell.
+
+    Args:
+        value (str): Candidate value.
+        brackets (bool): Also escape "[" and "]", for _values.
+
+    Returns:
+        str: The escaped, quoted value.
+    """
+    escaped = value.replace("\\", "\\\\").replace(":", "\\:")
+    if brackets:
+        for char in "[]()*":
+            escaped = escaped.replace(char, f"\\{char}")
+    return zsh_quote(escaped)
+
+
 def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> str:
     """
     Inject custom completion suggestions into a zsh completion file.
@@ -472,7 +508,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
                 found_tags = False
                 line = f"""
     case "$state" in flags)
-        _values -s , 'flags' {" ".join(f'"{x}"' for x in values)}
+        _values -s , 'flags' {" ".join(zsh_completion_value(x, brackets=True) for x in values)}
     esac
 }}
 """
@@ -498,7 +534,7 @@ def add_zsh_suggestions(file_content: str, arg_name: str, values: list[str]) -> 
 """,
             f"""
         local -a available_{arg_name}s
-        available_{arg_name}s=({" ".join(f'"{x}"' for x in values)})
+        available_{arg_name}s=({" ".join(zsh_completion_value(x) for x in values)})
 
         _describe '{arg_name} name' available_{arg_name}s
 """,

@@ -1,6 +1,7 @@
 import json
 import logging
 from contextvars import ContextVar
+from typing import Any
 
 from rich.logging import RichHandler
 
@@ -69,13 +70,25 @@ def deserialize_logrecord(json_str: str) -> logging.LogRecord:
     Returns:
         logging.LogRecord: Reconstructed record.
     """
-    log_dict = json.loads(json_str)
+    log_dict: dict[str, Any] = json.loads(json_str)
+    return logrecord_from_dict(log_dict)
 
+
+def logrecord_from_dict(log_dict: dict[str, Any]) -> logging.LogRecord:
+    """
+    Build a LogRecord from a dict made by `serialize_logrecord`.
+
+    Args:
+        log_dict (dict[str, Any]): Decoded LogRecord data.
+
+    Returns:
+        logging.LogRecord: Reconstructed record.
+    """
     log_record = logging.LogRecord(
-        name=log_dict.get("name"),
-        level=log_dict.get("level"),
-        pathname=log_dict.get("pathname"),
-        lineno=log_dict.get("lineno"),
+        name=str(log_dict.get("name", "")),
+        level=int(log_dict.get("level", logging.INFO)),
+        pathname=str(log_dict.get("pathname", "")),
+        lineno=int(log_dict.get("lineno", 0)),
         msg=log_dict.get("msg"),
         args=(),
         exc_info=None,
