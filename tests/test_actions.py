@@ -7,6 +7,7 @@ import pytest
 
 from pimpmyrice.config_paths import HOME_DIR, MODULES_DIR, OS_CONFIG_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.migrations.module_migrations import migrate_module_dict
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ActionContext, Module, ModuleState
 from pimpmyrice.theme_utils import ThemeConfig
@@ -170,9 +171,9 @@ async def test_script_gets_the_theme_manager_and_its_arguments(
 ) -> None:
     module = add(mm, "act_script", {"scripts": {"go": [python("script")]}})
 
-    await module.execute_script("go", "tm", 1, out=str(tmp_path), x=2)  # type: ignore[arg-type]
+    await module.execute_script("go", "tm", 1, out=str(tmp_path), fn=2)  # type: ignore[arg-type]
 
-    assert (tmp_path / "script").read_text() == repr((("tm", 1), {"x": 2}))
+    assert (tmp_path / "script").read_text() == repr((("tm", 1), {"fn": 2}))
 
 
 def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> None:
@@ -195,3 +196,39 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
             ]
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "{{ module_dir }}/{{pimp_config_dir}}",
+            "{{ MODULE_DIR }}/{{PIMP_CONFIG_DIR}}",
+        ),
+        ("{{ x | default(home_dir) }}", "{{ x | default(HOME_DIR) }}"),
+        ("{{ config_dir.name }}", "{{ CONFIG_DIR.name }}"),
+        ("{{ '}}' ~ config_dir }}", "{{ '}}' ~ CONFIG_DIR }}"),
+        (
+            "{%- if files_dir -%}\n  x {%+ endif %}",
+            "{%- if FILES_DIR -%}\n  x {%+ endif %}",
+        ),
+        # attributes, longer names, strings, comments, raw blocks and plain text
+        ("{{ theme . config_dir }}", None),
+        ("{{ my_config_dir }}", None),
+        ("{{ '/tmp/config_dir/x' }}", None),
+        ("{# {{ config_dir }} #}{% raw %}{{ config_dir }}{% endraw %}", None),
+        ("config_dir", None),
+        ("{{ CONFIG_DIR }}", None),
+    ],
+)
+def test_path_variable_migration(text: str, expected: str | None) -> None:
+    data = {"on_events": {"theme_apply": [{"action": "shell", "command": text}]}}
+
+    migrated = migrate_module_dict(data)
+
+    if expected is None:
+        assert migrated is None
+    else:
+        assert migrated == {
+            "on_events": {"theme_apply": [{"action": "shell", "command": expected}]}
+        }

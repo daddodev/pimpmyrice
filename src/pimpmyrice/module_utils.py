@@ -891,7 +891,7 @@ def validate_module_name(name: str) -> None:
         raise Exception(f'invalid module name "{name}"')
 
 
-async def call_function(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+async def call_function(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
     """
     Await an async function, or run a sync one in a thread.
 
