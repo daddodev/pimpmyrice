@@ -492,7 +492,7 @@ def test_read_only_module_still_loads(
 async def test_config_saves_start_from_disk(
     make_module: MakeModule, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from pimpmyrice import theme_utils
+    from pimpmyrice import config_file
 
     make_module("rmw_a", "{}\n")
     make_module("rmw_b", "{}\n")
@@ -501,8 +501,7 @@ async def test_config_saves_start_from_disk(
 
     # an apply in a stale manager keeps what another process disabled
     await other.mm.set_enabled("rmw_a", False)
-    stale.config.mode = "light"
-    stale.save_config()
+    stale.config_file.save_theme_and_mode(stale.config.theme, "light")
     assert load_yaml(CONFIG_FILE)["disabled_modules"] == ["rmw_a"]
     assert load_yaml(CONFIG_FILE)["mode"] == "light"
     assert not stale.mm.modules["rmw_a"].enabled
@@ -518,7 +517,7 @@ async def test_config_saves_start_from_disk(
     def fail(*_: object) -> None:
         raise OSError("read-only file system")
 
-    monkeypatch.setattr(theme_utils, "save_yaml", fail)
+    monkeypatch.setattr(config_file, "save_yaml", fail)
     with pytest.raises(OSError):
         await stale.mm.set_enabled("rmw_b", True)
     assert not stale.mm.modules["rmw_b"].enabled
@@ -705,7 +704,7 @@ def test_load_module_with_broken_config_keeps_registry(
 ) -> None:
     module_dir = make_module("kept_disabled", "{}\n")
     tm = ThemeManager()
-    tm.mm.set_disabled("kept_disabled", True)
+    tm.config_file.set_disabled("kept_disabled", True)
     loaded = tm.mm.modules["kept_disabled"]
     config_text = CONFIG_FILE.read_text()
     CONFIG_FILE.write_text("disabled_modules: [unclosed\n")

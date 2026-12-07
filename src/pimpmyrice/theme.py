@@ -12,9 +12,9 @@ from pimpmyrice import assets, parsers, schemas
 from pimpmyrice import theme_utils as tutils
 from pimpmyrice.colors import GlobalPalette, get_palettes
 from pimpmyrice.completions import generate_shell_suggestions
+from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
-    CONFIG_FILE,
     STYLES_DIR,
     THEMES_DIR,
     THUMBNAILS_DIR,
@@ -33,7 +33,6 @@ from pimpmyrice.theme_utils import (
     PaletteGeneratorType,
     Style,
     Theme,
-    ThemeConfig,
     get_palette_generators,
     parse_colors_in_style,
 )
@@ -74,8 +73,12 @@ class ThemeManager:
         self.palettes = self.get_palettes()
         self.palette_generators = self.get_palette_generators()
         self.themes = self.get_themes()
-        self.config = self.get_config()
-        self.mm = ModuleManager(self.config)
+        self.config_file = ConfigFile()
+        # the copy in memory, which the daemon reads and sends to clients
+        self.config = self.config_file.config
+        if self.config.theme not in self.themes:
+            self.config.theme = None
+        self.mm = ModuleManager(self.config_file)
 
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
@@ -100,38 +103,6 @@ class ThemeManager:
             set[str]: Union of all themes' tags.
         """
         return {tag for theme in self.themes.values() for tag in theme.tags}
-
-    def get_config(self) -> ThemeConfig:
-        """
-        Load user configuration from disk.
-
-        Returns:
-            ThemeConfig: Current configuration (theme/mode, etc.).
-        """
-        config = tutils.read_config()
-        if not CONFIG_FILE.exists():
-            save_yaml(CONFIG_FILE, config.model_dump(mode="json"))
-        if config.theme not in self.themes:
-            config.theme = None
-        return config
-
-    def save_config(self) -> None:
-        """
-        Save the current theme and mode to the config file.
-
-        The other settings, such as `disabled_modules`, keep their content on
-        disk, which is loaded back into memory.
-
-        Returns:
-            None
-        """
-
-        def set_theme_and_mode(data: dict[str, Any]) -> None:
-            data["theme"] = self.config.theme
-            data["mode"] = self.config.mode
-
-        config = tutils.edit_config(set_theme_and_mode)
-        self.mm.sync_disabled(config.disabled_modules)
 
     @staticmethod
     def get_base_style() -> dict[str, Any]:
@@ -417,8 +388,7 @@ class ThemeManager:
             self.themes.pop(old_name)
 
             if self.config.theme == old_name:
-                self.config.theme = theme.name
-                self.save_config()
+                self.config_file.save_theme_and_mode(theme.name, self.config.mode)
 
         return theme.name
 
@@ -514,8 +484,7 @@ class ThemeManager:
             log.warning(f'failed to delete thumbnails at "{thumb_dir}": {e}')
 
         if theme_name == self.config.theme:
-            self.config.theme = None
-            self.save_config()
+            self.config_file.save_theme_and_mode(None, self.config.mode)
 
         log.info(f'theme "{theme_name}" deleted')
 
@@ -572,9 +541,7 @@ class ThemeManager:
         if failed and not completed:
             raise Exception(f'theme "{theme_name}" not applied: every module failed')
 
-        self.config.theme = theme_name
-        self.config.mode = requested_mode
-        self.save_config()
+        self.config_file.save_theme_and_mode(theme_name, requested_mode)
 
         if failed:
             plural = "module" if failed == 1 else "modules"

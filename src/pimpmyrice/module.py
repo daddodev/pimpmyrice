@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pimpmyrice import module_utils as mutils
+from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     CLIENT_OS,
     CORE_PID_FILE,
@@ -23,7 +24,6 @@ from pimpmyrice.module_utils import (
     PythonAction,
     ShellAction,
 )
-from pimpmyrice.theme_utils import ThemeConfig, edit_config, read_config
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked
 
 if TYPE_CHECKING:
@@ -42,14 +42,15 @@ class ModuleManager:
     helpers for install, clone, init, rewrite, and deletion.
     """
 
-    def __init__(self, config: ThemeConfig) -> None:
+    def __init__(self, config_file: ConfigFile) -> None:
         """
         Args:
-            config (ThemeConfig): The loaded config, whose `disabled_modules`
-                this manager keeps in sync with the config file.
+            config_file (ConfigFile): The config file, whose
+                `disabled_modules` set which modules are enabled.
         """
-        self.config = config
+        self.config_file = config_file
         self.modules: dict[str, Module] = {}
+        config_file.on_disabled_change(self._apply_disabled)
         self.load_modules()
 
     def load_modules(self) -> None:
@@ -85,58 +86,21 @@ class ModuleManager:
         Returns:
             None
         """
-        module = load_manifest(module_dir, lambda name: self.set_disabled(name, True))
+        module = load_manifest(
+            module_dir, lambda name: self.config_file.set_disabled(name, True)
+        )
         # A long-running daemon loads modules long after its config: the
         # file on disk says which are disabled now. It is read before the
         # registry changes, so a config that fails to load changes nothing.
-        disabled_modules = read_config().disabled_modules
-        module.enabled = module.name not in disabled_modules
+        self.config_file.reload()
+        module.enabled = module.name not in self.config_file.config.disabled_modules
         self.modules[module.name] = module
-        self.sync_disabled(disabled_modules)
         log.debug(f'module "{module.name}" loaded')
 
-    def sync_disabled(self, disabled_modules: list[str]) -> None:
-        """
-        Take the disabled modules saved in the config file.
-
-        Args:
-            disabled_modules (list[str]): The saved `disabled_modules`.
-
-        Returns:
-            None
-        """
-        self.config.disabled_modules = disabled_modules
+    def _apply_disabled(self, disabled_modules: list[str]) -> None:
+        """Set each module's `enabled` from the config's disabled modules."""
         for name, module in self.modules.items():
             module.enabled = name not in disabled_modules
-
-    def set_disabled(self, module_name: str, disabled: bool) -> bool:
-        """
-        Add a module to the config file's disabled modules, or remove it.
-
-        Memory changes only once the config file is saved.
-
-        Args:
-            module_name (str): Module name.
-            disabled (bool): Whether the module is disabled.
-
-        Returns:
-            bool: Whether the saved state changed.
-        """
-        changed = False
-
-        def edit(data: dict[str, Any]) -> None:
-            nonlocal changed
-            names = data.get("disabled_modules") or []
-            # anything but a list fails validation in edit_config
-            if isinstance(names, list):
-                changed = (module_name in names) != disabled
-                names = [n for n in names if n != module_name]
-                if disabled:
-                    names.append(module_name)
-            data["disabled_modules"] = names
-
-        self.sync_disabled(edit_config(edit).disabled_modules)
-        return changed
 
     async def run_modules(
         self,
@@ -318,12 +282,12 @@ class ModuleManager:
             raise Exception(f'"{module_path}" already exists')
 
         # saved first, so the new module never runs before it is disabled
-        self.set_disabled(module_name, True)
+        self.config_file.set_disabled(module_name, True)
 
         try:
             module_path.mkdir()
         except BaseException:
-            self.set_disabled(module_name, False)
+            self.config_file.set_disabled(module_name, False)
             raise
         (module_path / "templates").mkdir()
         (module_path / "files").mkdir()
@@ -424,13 +388,13 @@ class ModuleManager:
             name = mutils.module_name_from_url(url)
             if (MODULES_DIR / name).exists():
                 raise Exception(f'module "{name}" already present')
-            added = self.set_disabled(name, True)
+            added = self.config_file.set_disabled(name, True)
 
         try:
             name = await mutils.clone_from_git(url, out_dir)
         except mutils.GitCloneError as e:
             if added:
-                self.set_disabled(name, False)
+                self.config_file.set_disabled(name, False)
             if short_name:
                 raise Exception(
                     f"{e}. To install a local folder instead, {_LOCAL_HINT}"
@@ -438,7 +402,7 @@ class ModuleManager:
             raise
         except BaseException:
             if added:
-                self.set_disabled(name, False)
+                self.config_file.set_disabled(name, False)
             raise
 
         log.info(f'module "{name}" cloned')
@@ -491,7 +455,7 @@ class ModuleManager:
         self.modules.pop(module_name)
 
         # a module installed later under this name starts enabled
-        self.set_disabled(module_name, False)
+        self.config_file.set_disabled(module_name, False)
 
         log.info(f'module "{module_name}" deleted')
 
@@ -509,7 +473,7 @@ class ModuleManager:
         if module_name not in self.modules:
             raise Exception(f'module "{module_name}" not found')
 
-        changed = self.set_disabled(module_name, not enabled)
+        changed = self.config_file.set_disabled(module_name, not enabled)
         status = "enabled" if enabled else "disabled"
         if changed:
             log.info(f'module "{module_name}" {status}')
