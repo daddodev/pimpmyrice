@@ -186,7 +186,15 @@ def daemon_argv(host: str, port: int, tray: bool, verbose: bool) -> list[str]:
     Returns:
         list[str]: The command line.
     """
-    argv = [sys.executable, "-m", "pimpmyrice.daemon", "--host", host]
+    # The child gets this process's import path: nix wraps pimp in a script
+    # that sets sys.path itself, so the bare interpreter would not find
+    # pimpmyrice. -P keeps the working directory off the path.
+    paths = [path for path in sys.path if path]
+    bootstrap = (
+        f"import sys; sys.path[:0] = {paths!r}; "
+        "from pimpmyrice.daemon.__main__ import main; main()"
+    )
+    argv = [sys.executable, "-P", "-c", bootstrap, "--host", host]
     argv += ["--port", str(port)]
     if not tray:
         argv.append("--no-tray")

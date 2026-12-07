@@ -1,6 +1,6 @@
 """
-Run the daemon. `pimp daemon start` runs this module, which is not a command
-of its own: its arguments may change with any release.
+Run the daemon. `pimp daemon start` runs `main`, which is not a command of
+its own: its arguments may change with any release.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ async def serve(host: str, port: int, tray: bool) -> None:
 
 def main() -> None:
     """Parse the daemon's arguments and serve."""
-    parser = argparse.ArgumentParser(prog="python -m pimpmyrice.daemon")
+    parser = argparse.ArgumentParser(prog="pimpmyrice.daemon")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-tray", action="store_true")

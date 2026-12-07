@@ -14,7 +14,7 @@ Package: pimpmyrice
 Architecture: any
 Multi-Arch: foreign
 Depends: ${python3:Depends}, ${misc:Depends},
-         python3-docopt, python3-jinja2,
+         python3-cyclopts, python3-textual-image, python3-jinja2,
          python3-psutil, python3-requests,
          python3-rich, python3-typing-extensions,
          python3-pydantic, python3-yaml,

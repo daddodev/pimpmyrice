@@ -14,7 +14,8 @@ BuildRequires:  python3-devel, python3-build, python3-hatchling
 AutoReq: no
 
 Requires: python3-rich
-Requires: python3-docopt
+Requires: python3-cyclopts >= 5.5
+Requires: python3-textual-image
 Requires: python3-pyyaml
 Requires: python3-ruamel-yaml
 Requires: python3-jinja2

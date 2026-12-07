@@ -18,7 +18,7 @@ classifiers = [
     "Operating System :: OS Independent"
 ]
 dependencies = [
-    "cyclopts>=5.7,<6",
+    "cyclopts>=5.5,<6",
     "rich",
     "textual-image>=0.14",
     "pyyaml",

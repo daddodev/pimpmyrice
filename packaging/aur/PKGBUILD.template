@@ -10,11 +10,11 @@ arch=("any")
 license=("{{license}}")
 depends=(
     "git"
-    "python>=3.10"
-    "python-setuptools"
+    "python>=3.12"
     "python-requests"
     "python-psutil"
-    "python-docopt"
+    "python-cyclopts"
+    "python-textual-image"
     "python-rich"
     "python-jinja"
     "python-pyyaml"
@@ -23,12 +23,16 @@ depends=(
     "python-pillow"
     "python-pydantic"
     "python-typing_extensions"
+    # the daemon extra
+    "python-fastapi"
+    "uvicorn"
+    "python-watchdog"
+    "python-pystray"
 )
 makedepends=(
    "python-build"
    "python-installer"
-   "python-wheel"
-   "python-setuptools"
+   "python-hatchling"
 )
 source=("$pkgname-$pkgver.tar.gz::https://pypi.python.org/packages/source/${pkgname:0:1}/$pkgname/$pkgname-$pkgver.tar.gz")
 md5sums=("SKIP")
@@ -41,6 +45,16 @@ build() {
 package() {
     cd "$srcdir/$pkgname-$pkgver" || exit 1
     python -m installer --destdir="$pkgdir" dist/*.whl || exit 1
+
+    local site_packages
+    site_packages="$pkgdir$(python -c 'import site; print(site.getsitepackages()[0])')"
+    for shell in bash zsh fish; do
+        PYTHONPATH="$site_packages" python -m pimpmyrice completions print "$shell" > "pimp.$shell" || exit 1
+    done
+    install -Dm0644 pimp.bash "$pkgdir/usr/share/bash-completion/completions/pimp" || exit 1
+    # cyclopts names the zsh function, and so its file, _cyclopts_pimp
+    install -Dm0644 pimp.zsh "$pkgdir/usr/share/zsh/site-functions/_cyclopts_pimp" || exit 1
+    install -Dm0644 pimp.fish "$pkgdir/usr/share/fish/vendor_completions.d/pimp.fish" || exit 1
 
     install -Dm0644 -t "$pkgdir/usr/share/licenses/${pkgname}" LICENSE || exit 1
 }
