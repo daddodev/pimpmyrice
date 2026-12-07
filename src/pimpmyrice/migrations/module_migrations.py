@@ -6,6 +6,9 @@ Migration from pre-0.5.0 to 0.5.0+:
 - pre_run → on_events.before_theme_apply
 - run → on_events.theme_apply
 - commands → scripts (actions wrapped in lists)
+
+Removal of wait_for:
+- wait_for actions at the start of a stage → after
 """
 
 import logging
@@ -41,6 +44,101 @@ def _migrate_python_action(action: dict[str, Any], module_name: str) -> dict[str
 
 
 def migrate_module_dict(data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Migrate module data to the current format.
+
+    Returns migrated data if old syntax detected, None if already current.
+
+    Args:
+        data: Module data with possible old syntax.
+
+    Returns:
+        Migrated dict or None if no migration needed.
+    """
+    migrated = _migrate_pre_0_5(data)
+    return _migrate_wait_for(migrated if migrated is not None else data) or migrated
+
+
+_STAGES = ("before_theme_apply", "theme_apply", "after_theme_apply")
+# Hooks that take lifecycle actions but that core never runs.
+_UNRUN_HOOKS = ("theme_applied", "themes_changed")
+
+
+def _migrate_wait_for(data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Move `wait_for` actions at the start of an apply stage into `after`.
+
+    `wait_for` actions in hooks that core never runs are dropped.
+
+    Args:
+        data: Module data in on_events format.
+
+    Returns:
+        Migrated dict or None if no `wait_for` action was found.
+
+    Raises:
+        Exception: If a `wait_for` action follows another action in its stage.
+    """
+    on_events = data.get("on_events")
+    if not isinstance(on_events, dict):
+        return None
+
+    after = data.get("after", [])
+    if isinstance(after, str):
+        after = [after]
+    # Leave any other shape for validation to reject.
+    if not isinstance(after, list) or not all(isinstance(n, str) for n in after):
+        return None
+    after = list(after)
+    new_on_events: dict[str, Any] = {}
+    found = False
+    for event, actions in on_events.items():
+        if event in _UNRUN_HOOKS and isinstance(actions, list):
+            kept = [action for action in actions if not _is_wait_for(action)]
+            if len(kept) < len(actions):
+                log.info(f'removing "wait_for" from "{event}", which never runs')
+                found = True
+            if kept or len(kept) == len(actions):
+                new_on_events[event] = kept
+            continue
+        # Unknown hooks stay as they are, for validation to reject.
+        if event not in _STAGES or not isinstance(actions, list):
+            new_on_events[event] = actions
+            continue
+        leading = 0
+        while leading < len(actions) and _is_wait_for(actions[leading]):
+            leading += 1
+        for action in actions[leading:]:
+            if _is_wait_for(action):
+                raise Exception(
+                    f'"wait_for" for module "{action.get("module")}" follows another '
+                    f'action in "{event}": list that module under "after:" instead'
+                )
+        for action in actions[:leading]:
+            module = action.get("module")
+            if not isinstance(module, str):
+                raise Exception(f'"wait_for" action in "{event}" has no module')
+            if module not in after:
+                after.append(module)
+        found = found or leading > 0
+        # Drop a stage that held only wait_for actions.
+        if actions[leading:] or not leading:
+            new_on_events[event] = actions[leading:]
+
+    if not found:
+        return None
+    migrated = {**data, "on_events": new_on_events}
+    if after or "after" in data:
+        migrated["after"] = after
+    return migrated
+
+
+def _is_wait_for(action: Any) -> bool:
+    """Check if an action dict is a `wait_for` action."""
+    return isinstance(action, dict) and action.get("action") == "wait_for"
+
+
+def _migrate_pre_0_5(data: dict[str, Any]) -> dict[str, Any] | None:
     """
     Migrate module data from old syntax to on_events/scripts format.
 
