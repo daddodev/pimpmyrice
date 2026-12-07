@@ -2,8 +2,9 @@
 The themes folder: each theme's theme.yaml, its wallpapers and thumbnails,
 and the themes loaded from it.
 
-`read_theme` and `dump_theme` are inverses. A theme dumped, saved and read
-again equals the original (tests/test_theme_store.py). After a read, a mode
+`read_theme` and `dump_theme` are inverses: saving what `read_theme`
+returned writes the same theme.yaml again (tests/test_theme_store.py), and
+only `last_modified`, taken from the file's mtime, changes. After a read, a mode
 without its own wallpaper shares the theme's `Wallpaper` object, and
 `dump_theme` leaves out a mode wallpaper equal to the theme's, so
 `ThemeStore.save` moves each wallpaper once.
