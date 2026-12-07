@@ -123,11 +123,18 @@ def _upper_path_variables(text: str) -> str:
         if kind != "whitespace":
             located.append((kind, value, index))
 
-    # A macro or call block can take a parameter named like a path variable,
-    # which a name alone cannot tell apart from the variable.
-    for n, (kind, _, _) in enumerate(located[:-1]):
-        if kind == "block_begin" and _declares_path_parameter(located[n + 1 :]):
-            return text
+    # A name the text binds itself, as in `{% set config_dir = ... %}` or a
+    # macro parameter, cannot be told apart from the path variable.
+    block: list[tuple[str, str, int]] | None = None
+    for kind, value, index in located:
+        if kind == "block_begin":
+            block = []
+        elif kind == "block_end":
+            if block and _binds_path_variable(block):
+                return text
+            block = None
+        elif block is not None:
+            block.append((kind, value, index))
 
     names: list[tuple[int, str]] = []
     depth = 0
@@ -149,36 +156,48 @@ def _upper_path_variables(text: str) -> str:
     return text
 
 
-def _declares_path_parameter(block: list[tuple[str, str, int]]) -> bool:
+def _binds_path_variable(block: list[tuple[str, str, int]]) -> bool:
     """
-    Whether a block, from its first token on, declares a path parameter.
+    Whether a `{% %}` block binds a name that is a lowercase path variable.
 
-    Looks at `{% macro name(params) %}` and `{% call(params) ... %}`. A
-    parameter is a name right after the opening parenthesis or a comma.
+    Bound names are the targets of `set`, `for` and `with`, a macro's name
+    and parameters, the parameters of `{% call(...) %}`, and imported names.
+
+    Args:
+        block: The block's tokens, without `{%` and `%}`.
     """
-    if not block or block[0][1] not in ("macro", "call"):
+    keyword = block[0][1]
+    rest = block[1:]
+    if keyword == "call" and (not rest or rest[0][1] != "("):
         return False
-    start = 2 if block[0][1] == "macro" else 1
-    if len(block) <= start or block[start][1] != "(":
-        return False
+
+    bound: list[str] = []
     depth = 0
     previous = ""
-    for kind, value, _ in block[start:]:
-        if kind == "operator" and value == "(":
+    for n, (kind, value, _) in enumerate(rest):
+        following = rest[n + 1][1] if n + 1 < len(rest) else ""
+        if kind == "operator" and value in ("(", "[", "{"):
             depth += 1
-        elif kind == "operator" and value == ")":
+        elif kind == "operator" and value in (")", "]", "}"):
             depth -= 1
-            if depth == 0:
-                return False
-        elif (
-            depth == 1
-            and kind == "name"
-            and value in _PATH_VARIABLES
-            and previous in ("(", ",")
-        ):
-            return True
+            if keyword in ("macro", "call") and depth == 0:
+                break  # end of the parameter list
+        elif kind == "operator" and value == "=" and depth == 0:
+            if keyword == "set":
+                break  # the rest is the value
+        elif kind == "name" and previous != ".":
+            if keyword == "for" and value == "in" and depth == 0:
+                break  # the rest is the iterable
+            starts_parameter = depth == 1 and previous in ("(", ",")
+            if (
+                (keyword in ("set", "for", "import", "from") and depth == 0)
+                or (keyword == "with" and depth == 0 and following == "=")
+                or (keyword == "macro" and (n == 0 or starts_parameter))
+                or (keyword == "call" and starts_parameter)
+            ):
+                bound.append(value)
         previous = value
-    return False
+    return any(name in _PATH_VARIABLES for name in bound)
 
 
 def _migrate_path_variables(data: dict[str, Any]) -> dict[str, Any] | None:

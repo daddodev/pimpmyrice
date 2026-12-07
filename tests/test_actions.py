@@ -243,9 +243,14 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
             "a\r\n{{ FILES_DIR }}\r{{ HOME_DIR }}",
         ),
         ("{{ f(config_dir=config_dir) }}", "{{ f(config_dir=CONFIG_DIR) }}"),
+        ("{% set y = config_dir %}{{ y }}", "{% set y = CONFIG_DIR %}{{ y }}"),
         (
-            "{% set config_dir = 1 %}{{ config_dir }}",
-            "{% set CONFIG_DIR = 1 %}{{ CONFIG_DIR }}",
+            "{% for x in [config_dir] %}{{ x }}{% endfor %}",
+            "{% for x in [CONFIG_DIR] %}{{ x }}{% endfor %}",
+        ),
+        (
+            "{% with y = config_dir %}{% endwith %}",
+            "{% with y = CONFIG_DIR %}{% endwith %}",
         ),
         # attributes, longer names, strings, comments, raw blocks and plain text
         ("{{ theme . config_dir }}", None),
@@ -266,7 +271,21 @@ def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> Non
             "{% macro m(a, b=config_dir) %}{{ b }}{% endmacro %}",
             "{% macro m(a, b=CONFIG_DIR) %}{{ b }}{% endmacro %}",
         ),
-        # a macro or call parameter named like a path variable
+        (
+            "{% macro m(p=['a', config_dir]) %}{{ p|join }}{% endmacro %}",
+            "{% macro m(p=['a', CONFIG_DIR]) %}{{ p|join }}{% endmacro %}",
+        ),
+        # names the text binds itself
+        ("{% set config_dir = 1 %}{{ config_dir }}", None),
+        ("{% set a, config_dir = 1, 2 %}", None),
+        ("{% for k, config_dir in d %}{% endfor %}", None),
+        ("{% with config_dir = 1 %}{{ config_dir }}{% endwith %}", None),
+        (
+            "{% macro config_dir() %}/l{% endmacro %}{{ CONFIG_DIR }}{{ config_dir() }}",
+            None,
+        ),
+        ("{% import 'x' as config_dir %}", None),
+        ("{% from 'x' import config_dir %}", None),
         (
             "{% macro m(config_dir='x') %}{{ config_dir }}{% endmacro %}{{ m() }}",
             None,
