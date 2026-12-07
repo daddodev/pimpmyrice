@@ -14,6 +14,7 @@ from pimpmyrice.module_utils import (
     ModuleState,
     OnEvents,
     PythonAction,
+    run_stages,
 )
 from pimpmyrice.parsers import clean_module_dump, parse_module
 from pimpmyrice.theme_utils import ThemeConfig
@@ -62,6 +63,11 @@ def recorder(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def modules() -> dict[str, Module]:
+    return {}
+
+
+@pytest.fixture
 def mm() -> ModuleManager:
     create_config_dirs()
     manager = ModuleManager(ThemeConfig())
@@ -70,7 +76,7 @@ def mm() -> ModuleManager:
 
 
 def add(
-    mm: ModuleManager,
+    modules: dict[str, Module],
     recorder: Path,
     name: str,
     before: str | None = None,
@@ -96,7 +102,7 @@ def add(
         }
     )
     module.enabled = enabled
-    mm.modules[name] = module
+    modules[name] = module
 
 
 def theme_dict(tmp_path: Path, **delays: float) -> AttrDict:
@@ -121,15 +127,15 @@ def time_of(evs: Events, name: str, event: str) -> float:
 
 @pytest.mark.asyncio
 async def test_stage_1_and_3_follow_after_then_name(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "c", before="mark", after_stage="record")
-    add(mm, recorder, "a", before="mark", after_stage="record", after=["b"])
-    add(mm, recorder, "b", before="mark", after_stage="record", after=["c"])
-    add(mm, recorder, "d", before="mark", after_stage="record")
-    add(mm, recorder, "z", apply="record")
+    add(modules, recorder, "c", before="mark", after_stage="record")
+    add(modules, recorder, "a", before="mark", after_stage="record", after=["b"])
+    add(modules, recorder, "b", before="mark", after_stage="record", after=["c"])
+    add(modules, recorder, "d", before="mark", after_stage="record")
+    add(modules, recorder, "z", apply="record")
 
-    states = await mm.run_modules(theme_dict(tmp_path))
+    states = await run_stages(modules, theme_dict(tmp_path))
 
     assert all(s == ModuleState.COMPLETED for s in states.values())
     evs = events(tmp_path)
@@ -142,26 +148,26 @@ async def test_stage_1_and_3_follow_after_then_name(
 
 @pytest.mark.asyncio
 async def test_each_stage_orders_only_its_own_modules(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "alpha", before="mark", after=["zulu"])
-    add(mm, recorder, "beta", before="mark")
-    add(mm, recorder, "zulu", apply="record")
+    add(modules, recorder, "alpha", before="mark", after=["zulu"])
+    add(modules, recorder, "beta", before="mark")
+    add(modules, recorder, "zulu", apply="record")
 
-    await mm.run_modules(theme_dict(tmp_path))
+    await run_stages(modules, theme_dict(tmp_path))
 
     assert starts(events(tmp_path)) == ["alpha", "beta", "zulu"]
 
 
 @pytest.mark.asyncio
 async def test_stage_3_orders_only_modules_still_running(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "alpha", after_stage="record", after=["zulu"])
-    add(mm, recorder, "beta", after_stage="record")
-    add(mm, recorder, "zulu", before="fail", after_stage="record")
+    add(modules, recorder, "alpha", after_stage="record", after=["zulu"])
+    add(modules, recorder, "beta", after_stage="record")
+    add(modules, recorder, "zulu", before="fail", after_stage="record")
 
-    states = await mm.run_modules(theme_dict(tmp_path))
+    states = await run_stages(modules, theme_dict(tmp_path))
 
     assert states["zulu"] == ModuleState.FAILED
     assert starts(events(tmp_path)) == ["zulu", "alpha", "beta"]
@@ -169,13 +175,13 @@ async def test_stage_3_orders_only_modules_still_running(
 
 @pytest.mark.asyncio
 async def test_stage_2_waits_for_after_only(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "slow", apply="record")
-    add(mm, recorder, "dependent", apply="record", after=["slow"])
-    add(mm, recorder, "other", apply="record")
+    add(modules, recorder, "slow", apply="record")
+    add(modules, recorder, "dependent", apply="record", after=["slow"])
+    add(modules, recorder, "other", apply="record")
 
-    await mm.run_modules(theme_dict(tmp_path, slow=0.3, other=0.3))
+    await run_stages(modules, theme_dict(tmp_path, slow=0.3, other=0.3))
 
     evs = events(tmp_path)
     assert time_of(evs, "dependent", "start") >= time_of(evs, "slow", "end")
@@ -185,16 +191,16 @@ async def test_stage_2_waits_for_after_only(
 
 @pytest.mark.asyncio
 async def test_failed_dependency_lets_dependent_run(
-    mm: ModuleManager,
+    modules: dict[str, Module],
     recorder: Path,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    add(mm, recorder, "broken", apply="fail")
-    add(mm, recorder, "dependent", apply="record", after=["broken"])
+    add(modules, recorder, "broken", apply="fail")
+    add(modules, recorder, "dependent", apply="record", after=["broken"])
 
     with caplog.at_level(logging.WARNING):
-        states = await mm.run_modules(theme_dict(tmp_path))
+        states = await run_stages(modules, theme_dict(tmp_path))
 
     assert states == {
         "broken": ModuleState.FAILED,
@@ -205,12 +211,12 @@ async def test_failed_dependency_lets_dependent_run(
 
 @pytest.mark.asyncio
 async def test_failed_stage_1_skips_later_stages(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "broken", before="fail", apply="record")
-    add(mm, recorder, "dependent", before="mark", after=["broken"])
+    add(modules, recorder, "broken", before="fail", apply="record")
+    add(modules, recorder, "dependent", before="mark", after=["broken"])
 
-    states = await mm.run_modules(theme_dict(tmp_path))
+    states = await run_stages(modules, theme_dict(tmp_path))
 
     assert states["broken"] == ModuleState.FAILED
     assert starts(events(tmp_path)) == ["broken", "dependent"]
@@ -220,11 +226,11 @@ async def test_failed_stage_1_skips_later_stages(
 async def test_missing_disabled_and_idle_dependencies_count_as_done(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "off", apply="record", enabled=False)
-    add(mm, recorder, "late", after_stage="record")
-    add(mm, recorder, "excluded", apply="record")
+    add(mm.modules, recorder, "off", apply="record", enabled=False)
+    add(mm.modules, recorder, "late", after_stage="record")
+    add(mm.modules, recorder, "excluded", apply="record")
     add(
-        mm,
+        mm.modules,
         recorder,
         "dependent",
         apply="record",
@@ -244,9 +250,9 @@ async def test_missing_disabled_and_idle_dependencies_count_as_done(
 async def test_cycle_fails_before_any_module_runs(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "first", before="mark")
-    add(mm, recorder, "a", apply="record", after=["b"])
-    add(mm, recorder, "b", apply="record", after=["a"])
+    add(mm.modules, recorder, "first", before="mark")
+    add(mm.modules, recorder, "a", apply="record", after=["b"])
+    add(mm.modules, recorder, "b", apply="record", after=["a"])
 
     with pytest.raises(Exception, match=r'modules "a, b" form a cycle'):
         await mm.run_modules(theme_dict(tmp_path))
@@ -259,8 +265,8 @@ async def test_cycle_fails_before_any_module_runs(
 async def test_cycle_outside_the_run_is_ignored(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "a", apply="record", after=["b"])
-    add(mm, recorder, "b", apply="record", after=["a"], enabled=False)
+    add(mm.modules, recorder, "a", apply="record", after=["b"])
+    add(mm.modules, recorder, "b", apply="record", after=["a"], enabled=False)
 
     states = await mm.run_modules(theme_dict(tmp_path))
 
@@ -271,14 +277,14 @@ async def test_cycle_outside_the_run_is_ignored(
 async def test_reload_during_run_uses_modules_from_start(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "first", before="mark")
-    add(mm, recorder, "a", apply="record")
-    add(mm, recorder, "b", apply="record", after=["a"])
+    add(mm.modules, recorder, "first", before="mark")
+    add(mm.modules, recorder, "a", apply="record")
+    add(mm.modules, recorder, "b", apply="record", after=["a"])
 
     run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, first=0.2)))
     await asyncio.sleep(0.05)
     # A reload while stage 1 runs would otherwise form a cycle with "b".
-    add(mm, recorder, "a", apply="record", after=["b"])
+    add(mm.modules, recorder, "a", apply="record", after=["b"])
     states = await asyncio.wait_for(run, timeout=5)
 
     assert states["b"] == ModuleState.COMPLETED
@@ -292,9 +298,9 @@ async def test_summary_counts_modules_removed_during_run(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    add(mm, recorder, "first", before="mark")
-    add(mm, recorder, "gone", apply="record")
-    add(mm, recorder, "idle", enabled=False)
+    add(mm.modules, recorder, "first", before="mark")
+    add(mm.modules, recorder, "gone", apply="record")
+    add(mm.modules, recorder, "idle", enabled=False)
 
     with caplog.at_level(logging.INFO):
         run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, first=0.2)))
@@ -310,8 +316,8 @@ async def test_summary_counts_modules_removed_during_run(
 async def test_cancel_stops_waiting_dependents(
     mm: ModuleManager, recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "slow", apply="record")
-    add(mm, recorder, "dependent", apply="record", after=["slow"])
+    add(mm.modules, recorder, "slow", apply="record")
+    add(mm.modules, recorder, "dependent", apply="record", after=["slow"])
 
     run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, slow=30)))
     for _ in range(100):
@@ -480,11 +486,11 @@ def test_wait_for_migrates_into_single_string_after(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_single_string_after_orders_stage_1(
-    mm: ModuleManager, recorder: Path, tmp_path: Path
+    modules: dict[str, Module], recorder: Path, tmp_path: Path
 ) -> None:
-    add(mm, recorder, "alpha", before="mark", after="beta")
-    add(mm, recorder, "beta", before="mark")
+    add(modules, recorder, "alpha", before="mark", after="beta")
+    add(modules, recorder, "beta", before="mark")
 
-    await mm.run_modules(theme_dict(tmp_path))
+    await run_stages(modules, theme_dict(tmp_path))
 
     assert starts(events(tmp_path)) == ["beta", "alpha"]
