@@ -5,7 +5,8 @@ Loading refuses a manifest that links outside its module folder, runs the
 migrations (module.json, old keys, wait_for, lowercase path variables and
 the legacy `enabled` key) and validates the result. Saving writes only what
 differs from the defaults. A module saved and loaded again equals the
-original (tests/test_module_manifest.py).
+original (tests/test_module_manifest.py), except `enabled`: that lives in
+config.yaml, and `ModuleManager.load_module` sets it.
 """
 
 import logging
