@@ -209,7 +209,7 @@ jobs:
 
   ppa_publish:
     name: Upload release to Ubuntu PPA
-    needs: [python_build, deb_smoke_test]
+    needs: [python_build, deb_smoke_test, rpm_smoke_test]
     runs-on: ubuntu-26.04
     environment:
       name: release
@@ -307,7 +307,7 @@ jobs:
 
   copr_publish:
     name: Upload release to COPR
-    needs: [details, rpm_build, rpm_smoke_test]
+    needs: [details, rpm_build, rpm_smoke_test, deb_smoke_test]
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
