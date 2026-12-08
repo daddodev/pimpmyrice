@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pimp theme rewrite`, `theme regen` and `module rewrite` with names acted on every item; they act on the named ones, and an unknown name is an error
 - Log records from the daemon that arrived split across chunks, or joined in one, were lost
 - `--out` was forwarded to the daemon as a relative path
+- The wheel installed a second, unused copy of the assets in `<prefix>/pimpmyrice/assets`, which failed the `.rpm` build
 - `module init` overwrote an existing `.bkp` copy of the original config
 - `module enable`, `disable`, `rewrite` and `create` saved default values, and could save a module skipped for its `os` list as disabled
 - Installing a module without apply actions reported "no modules to run!"

@@ -63,9 +63,6 @@ include = [
   "/LICENSE",
 ]
 
-[tool.hatch.build.targets.wheel.shared-data]
-"src/pimpmyrice/assets" = "pimpmyrice/assets"
-
 
 
 [tool.ruff]
