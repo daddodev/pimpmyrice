@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,8 +91,9 @@ class DaemonContext:
         self.hub = WebSocketHub()
         self.watcher: ConfigDirWatchdog | None = None
         self.tray = tray
-        # commands keep running when their client disconnects
-        self.commands: set[asyncio.Task[None]] = set()
+        # commands whose client disconnected and applies the watcher started
+        self.tasks: set[asyncio.Task[None]] = set()
+        self._stopping = False
         # palette of the last apply, starting with the saved theme's
         self.applied_palette = self.tm.palette_for(None, None, None)
         self.refresh_tray()
@@ -118,17 +119,27 @@ class DaemonContext:
         self.watcher = ConfigDirWatchdog(self)
         self.watcher.start()
 
-    async def stop(self) -> None:
-        # Cancel commands still running, so that their module commands are
-        # killed. uvicorn re-raises SIGTERM once it returns, which would end
-        # the process before asyncio cancels them.
-        for task in self.commands:
-            task.cancel()
-        await asyncio.gather(*self.commands, return_exceptions=True)
-        if self.watcher is None:
+    def start_task(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run a coroutine in the background until it ends or `stop` cancels it."""
+        if self._stopping:
+            coro.close()
             return
-        self.watcher.stop()
-        self.watcher = None
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def stop(self) -> None:
+        # Cancel the tasks still running, so that their module commands are
+        # killed. uvicorn re-raises SIGTERM once it returns, which would end
+        # the process before asyncio cancels them. A file event that the
+        # watcher queued before it stopped starts nothing.
+        self._stopping = True
+        if self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
     async def emit_config(self) -> None:
         await self.hub.broadcast(

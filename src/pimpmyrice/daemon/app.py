@@ -155,8 +155,8 @@ async def run_server(
 
     with Lock(SERVER_PID_FILE):
         # Bind before writing the address, so that `pimp daemon start` cannot
-        # take another program on the port for this daemon. A port in use
-        # exits here with status 3.
+        # take another program on the port for this daemon. uvicorn exits
+        # here when the port is in use.
         sock = config.bind_socket()
         write_address(host, port, tray is not None)
         try:

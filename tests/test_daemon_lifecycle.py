@@ -87,14 +87,18 @@ async def test_a_port_in_use_writes_no_address(
 
 
 @pytest.mark.asyncio
-async def test_stopping_cancels_running_commands() -> None:
+async def test_stopping_cancels_commands_and_watcher_applies() -> None:
     create_config_dirs()
     ctx = DaemonContext(tray=None)
 
     async def apply() -> None:
         await asyncio.sleep(60)
 
-    task = asyncio.create_task(apply())
-    ctx.commands.add(task)
+    ctx.start_task(apply())
+    [task] = ctx.tasks
     await ctx.stop()
     assert task.cancelled()
+
+    # a file event the watcher queued during shutdown starts nothing
+    ctx.start_task(apply())
+    assert not ctx.tasks

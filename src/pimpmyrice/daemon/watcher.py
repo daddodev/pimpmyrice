@@ -87,6 +87,6 @@ class ConfigDirWatchdog(FileSystemEventHandler):
             return
 
         loop.call_soon_threadsafe(
-            asyncio.create_task,
+            self._context.start_task,
             self._context.on_filesystem_event(path=path, event_type=event_type),
         )

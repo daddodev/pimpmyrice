@@ -202,9 +202,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
             stream.end()
         else:
             logging.getLogger().addHandler(stream)
-            task = asyncio.create_task(_run_command(ctx, command, stream))
-            ctx.commands.add(task)
-            task.add_done_callback(ctx.commands.discard)
+            ctx.start_task(_run_command(ctx, command, stream))
 
         async def events() -> AsyncGenerator[bytes, None]:
             try:
