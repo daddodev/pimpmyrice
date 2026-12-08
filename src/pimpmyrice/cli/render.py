@@ -149,9 +149,8 @@ def _name_list(result: NameListResult) -> RenderableType:
 
 def _module_list(result: ModuleListResult, rich: bool) -> RenderableType | str:
     def status(enabled: bool, compatible: bool) -> str:
-        if not compatible:
-            return "incompatible"
-        return "enabled" if enabled else "disabled"
+        state = "enabled" if enabled else "disabled"
+        return state if compatible else f"{state}, incompatible"
 
     if not rich:
         return _plain(
@@ -161,14 +160,16 @@ def _module_list(result: ModuleListResult, rich: bool) -> RenderableType | str:
             )
         )
 
-    styles = {"enabled": "green", "disabled": "dim", "incompatible": "yellow"}
     table = Table(box=None, pad_edge=False, header_style="bold dim")
     table.add_column("module")
     table.add_column("status")
     table.add_column("origin", style="dim")
     for module in result.modules:
+        style = "green" if module.enabled else "dim"
+        if not module.compatible:
+            style = "yellow"
         state = status(module.enabled, module.compatible)
-        table.add_row(module.name, Text(state, style=styles[state]), module.origin)
+        table.add_row(module.name, Text(state, style=style), module.origin)
     enabled = sum(m.enabled and m.compatible for m in result.modules)
     return Group(
         table, Text(f"{len(result.modules)} modules, {enabled} enabled", style="dim")

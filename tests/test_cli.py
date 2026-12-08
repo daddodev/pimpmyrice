@@ -75,8 +75,9 @@ def test_gen_random_and_refresh_work_at_the_top_level() -> None:
 def test_usage_errors_exit_with_2(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["theme", "set"]) == 2
     assert main(["them", "list"]) == 2
+    capsys.readouterr()
     assert main(["--json", "gen"]) == 2
-    error = json.loads(capsys.readouterr().out.splitlines()[-1])
+    error = json.loads(capsys.readouterr().out)
     assert "IMAGES" in error["error"]["message"]
 
 
@@ -90,6 +91,7 @@ def themes() -> Iterator[ThemeStore]:
     for name in [n for n in store.themes if n.startswith("cli_")]:
         store.delete(name)
     shutil.rmtree(MODULES_DIR / "cli_mod", ignore_errors=True)
+    shutil.rmtree(MODULES_DIR / "cli_boom", ignore_errors=True)
 
 
 def run_json(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, Any]:
@@ -101,6 +103,7 @@ def run_json(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, Any]:
 def test_json_output(themes: ThemeStore, capsys: pytest.CaptureFixture[str]) -> None:
     themes.save(example_theme("cli_theme", tags={"warm"}))
     write_module("cli_mod")
+    write_module("cli_boom", "boom")
 
     code, listed = run_json(capsys, "theme", "list")
     assert code == 0 and listed["kind"] == "theme_list"
@@ -114,6 +117,19 @@ def test_json_output(themes: ThemeStore, capsys: pytest.CaptureFixture[str]) -> 
     assert [(m["name"], m["status"]) for m in applied["modules"]] == [
         ("cli_mod", "finished")
     ]
+
+    # every selected module failed: an error, with the report
+    code, failed = run_json(capsys, "theme", "set", "cli_theme", "--module", "cli_boom")
+    assert code == 1 and "every module failed" in failed["error"]["message"]
+    assert [
+        (m["name"], m["status"], m["error"]) for m in failed["result"]["modules"]
+    ] == [("cli_boom", "failed", "boom")]
+
+    # an error logged along the way fails the command too
+    code, failed = run_json(
+        capsys, "tags", "add", "cli_theme", "cli_gone", "--tag", "x"
+    )
+    assert code == 1 and 'theme "cli_gone" not found' in failed["error"]["message"]
 
     code, renamed = run_json(capsys, "theme", "rename", "cli_theme", "cli_renamed")
     assert code == 0 and renamed is None

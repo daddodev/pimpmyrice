@@ -17,6 +17,7 @@ from pimpmyrice.config_paths import (
     STYLES_DIR,
 )
 from pimpmyrice.edit_args import child_path
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
 from pimpmyrice.migrations import (
     migrate_json_files,
@@ -479,20 +480,22 @@ class ThemeManager:
         )
         completed = sum(s == ModuleState.COMPLETED for s in states.values())
         failed = sum(s == ModuleState.FAILED for s in states.values())
-
-        if failed and not completed:
-            raise Exception(f'theme "{theme_name}" not applied: every module failed')
-
-        self.config_file.save_theme_and_mode(theme_name, requested_mode)
-
-        log.debug(f'theme "{theme_name}" {mode_name} applied, {failed} failed')
-
-        return ApplyResult(
+        result = ApplyResult(
             theme=theme_name,
             mode=mode_name,
             elapsed=timer.elapsed,
             modules=[runs[name] for name in sorted(runs)],
         )
+
+        if failed and not completed:
+            raise CommandFailed(
+                f'theme "{theme_name}" not applied: every module failed', result
+            )
+
+        self.config_file.save_theme_and_mode(theme_name, requested_mode)
+
+        log.debug(f'theme "{theme_name}" {mode_name} applied, {failed} failed')
+        return result
 
     async def _run_theme(
         self,
@@ -537,8 +540,9 @@ class ThemeManager:
                 styles_names=styles_names,
             )
         except Exception as e:
-            log.error(str(e))
-            raise Exception(f'error generating the theme_dict for theme "{theme_name}"')
+            raise Exception(
+                f'error generating the theme_dict for theme "{theme_name}": {e}'
+            ) from e
 
         if print_theme_dict:
             pretty = rich.pretty.pretty_repr(theme_dict)

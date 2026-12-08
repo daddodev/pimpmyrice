@@ -76,15 +76,15 @@ async def execute(
                 **_apply_kwargs(command),
             )
         case c.Gen():
-            names = [
-                await tm.generate_theme(
+            names = []
+            applied = None
+            for image in command.images:
+                name = await tm.generate_theme(
                     image, name=command.name, tags=set(command.tags) or None
                 )
-                for image in command.images
-            ]
-            applied = None
-            if command.apply and names:
-                applied = await tm.apply_theme(names[-1], progress=progress)
+                names.append(name)
+                if command.apply:
+                    applied = await tm.apply_theme(name, progress=progress)
             return GenResult(themes=names, applied=applied)
         case c.ThemeRename():
             await tm.rename_theme(command.theme, command.new_name)
@@ -161,19 +161,18 @@ def info(tm: ThemeManager) -> InfoResult:
         InfoResult: The state at a glance.
     """
     palette = []
+    # the config keeps the requested mode; a theme without it applied its first
+    mode_name = tm.config.mode
     if (theme_name := tm.config.theme) and theme_name in tm.themes:
         theme = tm.themes[theme_name]
         if theme.modes:
-            mode_name = (
-                tm.config.mode
-                if tm.config.mode in theme.modes
-                else next(iter(theme.modes))
-            )
+            if mode_name not in theme.modes:
+                mode_name = next(iter(theme.modes))
             palette = palette_colors(tm.palette_of(theme_name, mode_name))
     return InfoResult(
         version=version("pimpmyrice"),
         theme=tm.config.theme,
-        mode=tm.config.mode,
+        mode=mode_name,
         palette=palette,
         themes=len(tm.themes),
         modules=len(tm.mm.modules),

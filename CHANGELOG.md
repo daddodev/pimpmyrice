@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tab completion in bash, zsh and fish for every command and option, and for theme names, the modes of the theme typed before, modules (`module enable` offers disabled ones, `module disable` enabled ones), module scripts, styles, palettes, tags and image files. zsh and fish mark the current theme and mode. New themes and modules complete right away
 - `pimp completions print SHELL` prints a completion script. `pimp completions install [SHELL]` writes it where the shell loads it, edits no rc file, prints the line to add when the shell needs one, and removes the `_pimp` script older versions wrote to the oh-my-zsh cache. The Nix flake and the AUR packages install the scripts
 - Help with descriptions and examples on every command and command group (`pimp theme set --help`), and a "did you mean" suggestion for a mistyped command, theme, module, mode, style, palette or script
-- `--json` on every command prints its result as JSON on stdout, `null` for a command without one, and `{"error": {"message": ...}}` when it fails
+- `--json` on every command prints its result as JSON on stdout, `null` for a command without one, and `{"error": {"message": ...}}` when it fails or logs an error, with a `result` key when it got that far, such as the report of an apply in which modules failed
 - `pimp theme show [THEME] [MODE]` shows a theme's wallpaper, palette with hex values, tags, modes and styles. The wallpaper uses the kitty graphics protocol (kitty, Ghostty), sixel (foot, WezTerm) or half blocks, and `--no-image` turns it off
 - `pimp daemon start|stop|restart|status`. `start --foreground` runs the daemon in the terminal, and `restart` keeps its address unless given another
 - `daemon` and `tui` extras: `pip install "pimpmyrice[daemon]"`
@@ -36,10 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pimp` parses its arguments with cyclopts instead of docopt. Command names and positional arguments stay the same, with these changes to scripts and keybinds:
   - Comma-separated lists are repeatable flags with one value each: `--tags a,b` becomes `--tag a --tag b`, and likewise `--exclude-tags` becomes `--exclude-tag`, `--modules` becomes `--module`, `--exclude-modules` becomes `--exclude-module`, and `--style a,b` becomes `--style a --style b`
   - `pimp rewrite themes|modules` is removed. `pimp theme rewrite` and `pimp module rewrite` take its `--name` filter
-  - `pimp gen IMAGE... --apply` applies the last generated theme, not each one in turn
 - Results go to stdout and logs to stderr. In a terminal, lists print as tables. Piped, `theme list` and the other name lists print one name per line, and `module list` prints tab-separated name, status and origin
 - Applying a theme shows a live list of modules with their status and time, which collapses into one summary line with the module count, the total time and the failed modules, followed by their errors. `-v` keeps the list, with each module's log lines under it. The per-module "done in" lines are gone
-- Exit status 1 means the command failed and 2 a usage error
+- Exit status 1 means the command failed and 2 a usage error. While a command runs, anything its modules print goes to stderr. `edit` refuses to start without a terminal
 - `pimp` no longer writes a zsh completion file on every start. If you do not run `pimp completions install`, delete `~/.cache/oh-my-zsh/completions/_pimp`, which shadows the new script
 - The daemon ships in core and starts with `pimp daemon start`; the `pimp-daemon` package and command are gone. It writes its address to `server.json` next to its lock, and `pimp` connects to whatever host and port it listens on. `pimp` refuses to send a command to a daemon of another core version and suggests `pimp daemon restart`, so restart a running daemon after upgrading
 - The daemon's `/v1/cli_command` route is replaced by `/v1/command`, which takes a command model and streams JSON lines. The other `/v1` routes and the websocket do not change

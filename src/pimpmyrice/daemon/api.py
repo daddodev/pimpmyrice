@@ -8,10 +8,11 @@ from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from pimpmyrice.commands import Command
+from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import ContextFilter, logrecord_to_dict, request_id
 from pimpmyrice.protocol import (
     ErrorEvent,
@@ -30,10 +31,14 @@ CORE_VERSION = version("pimpmyrice")
 
 
 class CommandRequest(BaseModel):
-    """A command from `pimp`, with the core version `pimp` runs."""
+    """A command from `pimp`, with the core version `pimp` runs.
+
+    The command is validated only once the versions match, so a command
+    that another version added gets the restart hint, not a 422.
+    """
 
     version: str
-    command: Command
+    command: dict[str, Any]
 
 
 class EventStream(logging.Handler):
@@ -80,7 +85,8 @@ async def _run_command(
         stream.put(ResultEvent(result=result))
     except Exception as exc:
         log.debug("exception:", exc_info=exc)
-        stream.put(ErrorEvent(message=str(exc)))
+        result = exc.result if isinstance(exc, CommandFailed) else None
+        stream.put(ErrorEvent(message=str(exc), result=result))
     finally:
         stream.end()
 
@@ -180,6 +186,7 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
     async def run_command(request: CommandRequest) -> StreamingResponse:
         stream = EventStream(request_id.get())
         stream.put(Hello(version=CORE_VERSION))
+        command: Command | None = None
         if request.version != CORE_VERSION:
             # a command from another core version could mean something else
             stream.put(
@@ -188,10 +195,16 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
                     f"pimp {request.version}: run `pimp daemon restart`"
                 )
             )
+        else:
+            try:
+                command = command_adapter.validate_python(request.command)
+            except ValidationError as exc:
+                stream.put(ErrorEvent(message=f"invalid command: {exc}"))
+        if command is None:
             stream.end()
         else:
             logging.getLogger().addHandler(stream)
-            task = asyncio.create_task(_run_command(ctx, request.command, stream))
+            task = asyncio.create_task(_run_command(ctx, command, stream))
             running.add(task)
             task.add_done_callback(running.discard)
 

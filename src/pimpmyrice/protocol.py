@@ -44,10 +44,11 @@ class ResultEvent(BaseModel):
 
 
 class ErrorEvent(BaseModel):
-    """The command failed."""
+    """The command failed, with what it produced before failing, if anything."""
 
     type: Literal["error"] = "error"
     message: str
+    result: Result | None = None
 
 
 Event = Annotated[

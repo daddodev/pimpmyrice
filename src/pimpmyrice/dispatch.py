@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import socket
 from importlib.metadata import version
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -14,6 +15,7 @@ from typing import Iterable, Iterator
 from pimpmyrice import commands as c
 from pimpmyrice.config_paths import SERVER_PID_FILE
 from pimpmyrice.daemon_control import connect_host, connect_url, daemon_address
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.protocol import (
@@ -112,7 +114,15 @@ def send(
 def _post(host: str, port: int, body: bytes) -> Iterator[bytes]:
     url = connect_url(host, port)
     log.debug(f"connecting to {url}")
-    connection = http.client.HTTPConnection(connect_host(host), port, timeout=5)
+    try:
+        # by address, so the Host header passes the daemon's host check
+        # whatever name it was started with
+        address = socket.getaddrinfo(connect_host(host), port, type=socket.SOCK_STREAM)[
+            0
+        ][4][0]
+    except OSError:
+        raise Exception(f"the daemon is running but {url} does not resolve") from None
+    connection = http.client.HTTPConnection(str(address), port, timeout=5)
     try:
         try:
             connection.request(
@@ -179,6 +189,6 @@ def read_events(chunks: Iterable[bytes], progress: ProgressSink) -> Result | Non
                 case ResultEvent():
                     return event.result
                 case ErrorEvent():
-                    raise Exception(event.message)
+                    raise CommandFailed(event.message, event.result)
     decoder.close()
     raise Exception("the daemon closed the connection before the command finished")

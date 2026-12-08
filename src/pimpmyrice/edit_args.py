@@ -1,6 +1,7 @@
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from pimpmyrice.config_paths import (
@@ -58,6 +59,9 @@ def open_editor(path: Path) -> None:
     editor = os.environ.get("EDITOR", "").strip()
     if not editor:
         raise Exception("EDITOR is not set")
+    # an editor would wait for input that never comes
+    if not sys.stdin.isatty():
+        raise Exception("editing needs a terminal")
 
     if os.name == "nt":
         # Windows programs parse their own command line, so pass EDITOR as

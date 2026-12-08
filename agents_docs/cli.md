@@ -11,7 +11,7 @@ Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local com
 5. `execute(tm, command, progress)` runs any command and returns a result model or `None`. It is the only entry point, in the CLI process and in the daemon.
 6. `cli/render.py` prints the result: Rich when stdout is a terminal, plain text when piped, JSON with `--json`.
 
-Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon records count), 2 for a cyclopts usage error. Under `--json` a failure also prints `{"error": {"message": ...}}` on stdout.
+Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon records count), 2 for a cyclopts usage error. Under `--json` such a failure prints `{"error": {"message": ...}}` on stdout instead of the result, with a `result` key when the command produced one: the logged errors become the message, and a `CommandFailed` exception (`exceptions.py`) carries its result, as `apply_theme` does when every module failed.
 
 ## Adding or changing a command
 
@@ -32,21 +32,21 @@ cyclopts defaults: `negative=()` drops the `--no-x` and `--empty-x` flags, list 
 
 ## Output
 
-stdout holds only the result. Logs, progress, warnings and errors go to stderr through the Rich handler from `logger.set_up_logging`, which `pimp` and the daemon call at start. Importing `pimpmyrice` configures nothing.
+stdout holds only the result. Logs, progress, warnings and errors go to stderr through the Rich handler from `logger.set_up_logging`, which `pimp` and the daemon call at start. Importing `pimpmyrice` configures nothing. While a dispatched command runs, `run.stdout_to_stderr` points file descriptor 1 and `sys.stdout` at stderr, so module `print()` calls and their child processes stay off the result.
 
 An apply streams `ModuleProgress` events: `run_stages` reports `started` when a module's first stage begins and `finished`, `failed` or `skipped` when it runs no more stages. `cli/live.py` turns them into a Live list on stderr that collapses into one summary line, then prints the warnings and errors of failed modules. While it shows, a filter on the console handler keeps records that carry a `module_name` in their module's row; `-v` keeps the list and its log lines. With stderr piped there is no list, module logs print as they come, and the summary line prints at the end. `apply_theme` logs at DEBUG, so the summary is the only line an apply leaves.
 
 `theme show` draws the wallpaper through `cli/image.py` only when stdin and stdout are terminals: importing textual-image queries the terminal and reads the answer from stdin.
 
-Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwise. No other command reads stdin.
+Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwise. `edit` refuses to start without a terminal. No other command reads stdin.
 
 ## Local or forwarded
 
-`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock, and falls back to 127.0.0.1:5000. It makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. Only connecting has a timeout.
+`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock, and falls back to 127.0.0.1:5000. It makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It connects to the resolved address, so the `Host` header passes the daemon's host check whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
 - A 404 means a daemon older than the route: the error suggests `pimp daemon restart`.
-- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. `pimp` also stops on a `hello` with another version.
+- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `pimp` also stops on a `hello` with another version.
 
 The daemon runs the command with the core code it imported at startup, so a daemon started before an upgrade needs a restart.
 
@@ -54,7 +54,7 @@ The daemon runs the command with the core code it imported at startup, so a daem
 
 `protocol.py`: each event is one JSON object per line: `hello` (core version), `log` (a record from `logger.logrecord_to_dict`), `progress` (a `ModuleProgress`), then `result` or `error`. `EventDecoder` takes chunks of any size, including ones that split an event or hold several. `dispatch.read_events` replays `log` records at or above the local level, passes progress on, and returns the result or raises the error.
 
-In the daemon, `EventStream` is a logging handler that takes the records logged in its request's context (the `request_id` context variable), from any thread, and queues them with the progress and result events. Only its `end` marker closes the stream. A command keeps running when its client disconnects.
+In the daemon, `EventStream` is a logging handler that takes the records logged in its request's context (the `request_id` context variable), from any thread, and queues them with the progress and result events. Only its `end` marker closes the stream. A command keeps running when its client disconnects. The daemon's root logger is at DEBUG and only its console handler at INFO (DEBUG with `-v`), so a `pimp -v` command gets debug records, as it would locally.
 
 ## The daemon
 

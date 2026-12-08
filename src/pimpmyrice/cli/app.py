@@ -276,6 +276,10 @@ def theme_list() -> object:
 def theme_rename(theme: ThemeName, new_name: str, /) -> object:
     """Rename a theme.
 
+    Examples:
+
+        pimp theme rename nord nord-frost
+
     Parameters
     ----------
     theme
@@ -294,6 +298,11 @@ def theme_delete(theme: ThemeName, /) -> object:
 
     Asks first in a terminal. Without a terminal, needs --yes.
 
+    Examples:
+
+        pimp theme delete nord
+        pimp theme delete nord --yes
+
     Parameters
     ----------
     theme
@@ -308,6 +317,11 @@ def theme_delete(theme: ThemeName, /) -> object:
 def theme_edit(theme: ThemeName | None = None, /) -> object:
     """Open a theme's theme.yaml in $EDITOR.
 
+    Examples:
+
+        pimp theme edit
+        pimp theme edit nord
+
     Parameters
     ----------
     theme
@@ -321,6 +335,10 @@ def theme_edit(theme: ThemeName | None = None, /) -> object:
 @theme_app.command(name="regen")
 def theme_regen(themes: ThemeNames | None = None, /) -> object:
     """Generate the palettes of themes again from their wallpapers.
+
+    Examples:
+
+        pimp theme regen nord gruvbox
 
     Parameters
     ----------
@@ -342,6 +360,10 @@ def theme_rewrite(
     ] = None,
 ) -> object:
     """Save themes again in the current file format.
+
+    Examples:
+
+        pimp theme rewrite --name nord
 
     Parameters
     ----------
@@ -519,6 +541,10 @@ def mode_set(
 ) -> object:
     """Apply the current theme in another mode.
 
+    Examples:
+
+        pimp mode set light
+
     Parameters
     ----------
     mode
@@ -531,7 +557,12 @@ def mode_set(
 
 @mode_app.command(name="toggle")
 def mode_toggle() -> object:
-    """Switch the current theme between dark and light."""
+    """Switch the current theme between dark and light.
+
+    Examples:
+
+        pimp mode toggle
+    """
     from pimpmyrice import commands as c
 
     return c.ModeToggle()
@@ -539,7 +570,12 @@ def mode_toggle() -> object:
 
 @mode_app.command(name="list")
 def mode_list() -> object:
-    """List the modes of the current theme."""
+    """List the modes of the current theme.
+
+    Examples:
+
+        pimp mode list
+    """
     from pimpmyrice import commands as c
 
     return c.ModeList()
@@ -550,7 +586,12 @@ def mode_list() -> object:
 
 @style_app.command(name="list")
 def style_list() -> object:
-    """List the global styles."""
+    """List the global styles.
+
+    Examples:
+
+        pimp style list
+    """
     from pimpmyrice import commands as c
 
     return c.StyleList()
@@ -561,6 +602,11 @@ def style_edit(
     style: Annotated[str | None, Parameter(completer=complete_style)] = None, /
 ) -> object:
     """Open a global style, or the base style, in $EDITOR.
+
+    Examples:
+
+        pimp style edit
+        pimp style edit rounded
 
     Parameters
     ----------
@@ -574,7 +620,12 @@ def style_edit(
 
 @palette_app.command(name="list")
 def palette_list() -> object:
-    """List the global palettes."""
+    """List the global palettes.
+
+    Examples:
+
+        pimp palette list
+    """
     from pimpmyrice import commands as c
 
     return c.PaletteList()
@@ -585,6 +636,10 @@ def palette_edit(
     palette: Annotated[str, Parameter(completer=complete_palette)], /
 ) -> object:
     """Open a global palette in $EDITOR.
+
+    Examples:
+
+        pimp palette edit gruvbox
 
     Parameters
     ----------
@@ -628,6 +683,11 @@ def tags_remove(
 ) -> object:
     """Remove tags from themes.
 
+    Examples:
+
+        pimp tags remove nord --tag cozy
+        pimp tags remove --tag old
+
     Parameters
     ----------
     themes
@@ -640,7 +700,12 @@ def tags_remove(
 
 @tags_app.command(name="list")
 def tags_list() -> object:
-    """List the tags the themes use."""
+    """List the tags the themes use.
+
+    Examples:
+
+        pimp tags list
+    """
     from pimpmyrice import commands as c
 
     return c.TagsList()
@@ -683,6 +748,10 @@ def module_clone(
 ) -> object:
     """Clone modules without running their install actions.
 
+    Examples:
+
+        pimp module clone kitty --out ~/src
+
     Parameters
     ----------
     sources
@@ -696,6 +765,10 @@ def module_clone(
 @module_app.command(name="init")
 def module_init(module: ModuleName, /) -> object:
     """Run a module's install actions.
+
+    Examples:
+
+        pimp module init kitty
 
     Parameters
     ----------
@@ -716,6 +789,10 @@ def module_script(
 ) -> object:
     """Run a script a module provides.
 
+    Examples:
+
+        pimp module script kitty reload
+
     Parameters
     ----------
     module
@@ -734,6 +811,10 @@ def module_script(
 def module_create(name: str, /) -> object:
     """Create a disabled module with example actions.
 
+    Examples:
+
+        pimp module create mybar
+
     Parameters
     ----------
     name
@@ -749,6 +830,10 @@ def module_delete(modules: ModuleNames, /) -> object:
     """Delete modules.
 
     Asks first in a terminal. Without a terminal, needs --yes.
+
+    Examples:
+
+        pimp module delete kitty --yes
 
     Parameters
     ----------
@@ -766,6 +851,10 @@ def module_enable(
 ) -> object:
     """Enable modules, so that applying a theme runs them.
 
+    Examples:
+
+        pimp module enable kitty waybar
+
     Parameters
     ----------
     modules
@@ -782,6 +871,10 @@ def module_disable(
 ) -> object:
     """Disable modules, so that applying a theme skips them.
 
+    Examples:
+
+        pimp module disable dunst
+
     Parameters
     ----------
     modules
@@ -794,7 +887,13 @@ def module_disable(
 
 @module_app.command(name="list")
 def module_list() -> object:
-    """List the modules, whether each is enabled, and where it came from."""
+    """List the modules, whether each is enabled, and where it came from.
+
+    Examples:
+
+        pimp module list
+        pimp module list --json
+    """
     from pimpmyrice import commands as c
 
     return c.ModuleList()
@@ -803,6 +902,10 @@ def module_list() -> object:
 @module_app.command(name="edit")
 def module_edit(module: ModuleName, /) -> object:
     """Open a module's folder in $EDITOR.
+
+    Examples:
+
+        pimp module edit kitty
 
     Parameters
     ----------
@@ -825,6 +928,10 @@ def module_rewrite(
 ) -> object:
     """Save modules' module.yaml again in the current format.
 
+    Examples:
+
+        pimp module rewrite kitty
+
     Parameters
     ----------
     modules
@@ -840,7 +947,13 @@ def module_rewrite(
 
 @app.command(name="info")
 def info() -> object:
-    """Show the current theme and mode, its palette, counts and the daemon."""
+    """Show the current theme and mode, its palette, counts and the daemon.
+
+    Examples:
+
+        pimp info
+        pimp info --json
+    """
     from pimpmyrice import commands as c
 
     return c.Info()
@@ -882,7 +995,12 @@ def daemon_start(
 
 @daemon_app.command(name="stop")
 def daemon_stop() -> object:
-    """Stop the daemon."""
+    """Stop the daemon.
+
+    Examples:
+
+        pimp daemon stop
+    """
     from pimpmyrice.cli import local
 
     return local.Daemon(action="stop")
@@ -898,6 +1016,11 @@ def daemon_restart(
     """Stop the daemon and start it again, with the code installed now.
 
     Keeps the address and tray setting it ran with unless you pass others.
+
+    Examples:
+
+        pimp daemon restart
+        pimp daemon restart --port 5001
     """
     from pimpmyrice.cli import local
 
@@ -908,7 +1031,12 @@ def daemon_restart(
 
 @daemon_app.command(name="status")
 def daemon_status() -> object:
-    """Show whether the daemon runs, with its PID, address, uptime and version."""
+    """Show whether the daemon runs, with its PID, address, uptime and version.
+
+    Examples:
+
+        pimp daemon status --json
+    """
     from pimpmyrice.cli import local
 
     return local.Daemon(action="status")
@@ -941,6 +1069,11 @@ def completions_install(shell: Shell | None = None, /) -> object:
 
     Edits no rc file: prints the line to add when the shell needs one. Also
     removes the zsh script older versions wrote to the oh-my-zsh cache.
+
+    Examples:
+
+        pimp completions install
+        pimp completions install fish
 
     Parameters
     ----------

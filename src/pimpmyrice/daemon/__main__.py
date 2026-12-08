@@ -53,7 +53,10 @@ def main() -> None:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
-    set_up_logging(level=logging.DEBUG if args.verbose else logging.INFO)
+    # Records are made down to DEBUG, so a `pimp -v` command gets them through
+    # its stream; the daemon's own console shows only its level.
+    handler = set_up_logging(level=logging.DEBUG)
+    handler.setLevel(logging.DEBUG if args.verbose else logging.INFO)
 
     PIMP_RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     running, pid = is_locked(SERVER_PID_FILE)

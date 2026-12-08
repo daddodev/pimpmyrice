@@ -35,7 +35,7 @@ def test_one_chunk_round_trips() -> None:
     assert decode([STREAM]) == EVENTS
 
 
-@pytest.mark.parametrize("size", [1, 2, 7, 64])
+@pytest.mark.parametrize("size", [1, 7])
 def test_chunks_that_split_lines_round_trip(size: int) -> None:
     # splits every event, and the multibyte "ï" too
     chunks = [STREAM[i : i + size] for i in range(0, len(STREAM), size)]

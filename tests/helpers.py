@@ -10,7 +10,8 @@ EXAMPLE = Path(__file__).parent / "example.jpg"
 
 APPLY_PY = """
 def ok(theme_dict):
-    pass
+    # module output must not reach pimp's stdout
+    print("module output")
 
 
 def boom(theme_dict):

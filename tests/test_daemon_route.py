@@ -11,6 +11,7 @@ from pimpmyrice.config_paths import MODULES_DIR
 from pimpmyrice.daemon.app import create_app
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.dispatch import COMMAND_ROUTE, read_events
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import Hello, encode
@@ -30,13 +31,15 @@ def ctx() -> Iterator[DaemonContext]:
 
 
 def post(
-    ctx: DaemonContext, command: c.Command, client_version: str | None = None
+    ctx: DaemonContext,
+    command: c.Command | dict[str, str],
+    client_version: str | None = None,
 ) -> Iterator[bytes]:
     """The daemon's response body, without the lifespan that starts the watcher."""
     client = TestClient(create_app(ctx), base_url="http://127.0.0.1")
     body = {
         "version": client_version or version("pimpmyrice"),
-        "command": command.model_dump(mode="json"),
+        "command": command if isinstance(command, dict) else command.model_dump(),
     }
     with client.stream("POST", COMMAND_ROUTE, json=body) as response:
         assert response.status_code == 200
@@ -58,6 +61,14 @@ def test_a_command_streams_progress_and_its_result(ctx: DaemonContext) -> None:
         ("route_ok", "finished"),
     ]
 
+    # a failed apply still reports its modules
+    ctx.tm.mm.load_module(write_module("route_boom", "boom"))
+    command = c.ThemeSet(theme="route_apply", modules=["route_boom"])
+    with pytest.raises(CommandFailed, match="every module failed") as failed:
+        read_events(post(ctx, command), lambda _: None)
+    assert isinstance(failed.value.result, ApplyResult)
+    assert failed.value.result.modules[0].error == "boom"
+
 
 def test_logs_replay_and_errors_raise(
     ctx: DaemonContext, caplog: pytest.LogCaptureFixture
@@ -78,6 +89,10 @@ def test_another_core_version_does_not_run(ctx: DaemonContext) -> None:
     command = c.ThemeRename(theme="route_x", new_name="route_y")
     with pytest.raises(Exception, match="pimp daemon restart"):
         read_events(post(ctx, command, client_version="0.0.1"), lambda _: None)
+    # a command this daemon does not know, from a newer pimp
+    newer = {"command": "theme fly"}
+    with pytest.raises(Exception, match="pimp daemon restart"):
+        read_events(post(ctx, newer, client_version="9.9.9"), lambda _: None)
 
     # a daemon that answers with another version stops the client too
     with pytest.raises(Exception, match="pimp daemon restart"):
