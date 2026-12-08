@@ -25,9 +25,10 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     downloads/               images fetched by `pimp gen URL`
     thumbnails/<theme>/      512 px wallpaper thumbnails; _external/ for others
     fonts.json               font families for the theme schema, kept a day
-    logs/
+    logs/daemon.log          output of the daemon `pimp daemon start` started last
 <runtime>/pimpmyrice/
     server.pid               locked by the daemon while it runs
+    server.json              the daemon's host, port, version and start time
     core.pid                 locked while modules run
                              git clones land here before moving to modules/
 ```
@@ -39,7 +40,7 @@ Every local command except `edit` builds a `ThemeManager`, and its constructor w
 - missing directories, `base_style.yaml` (copied from `assets/default_base_style.yaml`) and `config.yaml`
 - each file that needs a migration, JSON to YAML included
 
-It then tries to write `.json_schemas/theme.json`, `.json_schemas/module.json` and the zsh completion file `<home>/.cache/oh-my-zsh/completions/_pimp`, each in its own `try`. An exception logs an error and the others still run. `generate_shell_suggestions` catches its own write failure and logs it at DEBUG, so a missing completion file can go unreported. None of the three is guaranteed to exist after start.
+It then tries to write `.json_schemas/theme.json` and `.json_schemas/module.json`, each in its own `try`. An exception logs an error and the other still runs, so neither is guaranteed to exist after start. Shell completion scripts are written only by `pimp completions install` (`cli.md`).
 
 ## Reading and writing files
 
@@ -97,4 +98,4 @@ To change a format, add the conversion here and call it from the loader. The che
 
 `Lock(path)` takes an exclusive OS advisory lock on the file (`flock`, `msvcrt` on Windows), writes the current PID into it and holds it for a `with` block. It retries for 0.2 s, then raises with the holder's PID. The OS releases the lock when the holder dies, however it dies. `Lock` opens the file with `O_NOFOLLOW`, so it refuses a symlink where that flag exists; on Windows there is no such flag and the check does nothing. It never deletes the file. A forked child closes its copy, so it does not keep the lock alive.
 
-`is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`. `server.pid` belongs to the daemon. The daemon imports both, so their signatures are a contract.
+`is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`. `server.pid` belongs to the daemon, and a daemon from another install, such as the separate `pimp-daemon` of earlier versions, holds the same lock: `pimp daemon stop` stops it too.

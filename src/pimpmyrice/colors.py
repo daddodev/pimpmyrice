@@ -12,6 +12,7 @@ from pydantic_core import CoreSchema, core_schema
 from pimpmyrice.config_paths import PALETTES_DIR
 from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations import migrate_json_files
+from pimpmyrice.results import PaletteColor
 
 log = logging.getLogger(__name__)
 
@@ -533,6 +534,27 @@ class Palette(BaseModel):
     normal: BgFgColors
     primary: BgFgColors
     secondary: BgFgColors
+
+    def named_colors(self) -> list[PaletteColor]:
+        """
+        The colors in a fixed order: the normal, primary and secondary pairs,
+        then the 16 terminal colors.
+
+        Returns:
+            list[PaletteColor]: The colors with their names, such as "normal.bg".
+        """
+        colors = [
+            PaletteColor(
+                name=f"{pair}.{side}", hex=getattr(getattr(self, pair), side).hex
+            )
+            for pair in ("normal", "primary", "secondary")
+            for side in ("bg", "fg")
+        ]
+        colors += [
+            PaletteColor(name=f"term.color{i}", hex=getattr(self.term, f"color{i}").hex)
+            for i in range(16)
+        ]
+        return colors
 
 
 class LinkPalette(BaseModel):

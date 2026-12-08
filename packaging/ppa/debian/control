@@ -14,11 +14,14 @@ Package: pimpmyrice
 Architecture: any
 Multi-Arch: foreign
 Depends: ${python3:Depends}, ${misc:Depends},
-         python3-docopt, python3-jinja2,
+         python3-jinja2,
          python3-psutil, python3-requests,
          python3-rich, python3-typing-extensions,
          python3-pydantic, python3-yaml,
          python3-ruamel.yaml,
          python3-pil, python3-numpy,
+         python3-attr, python3-docstring-parser, python3-pygments,
          git
+Recommends: python3-fastapi, python3-uvicorn, python3-websockets,
+            python3-watchdog, python3-pystray
 Description: The overkill theme manager

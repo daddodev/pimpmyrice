@@ -79,7 +79,7 @@ Module templates and commands are not sandboxed (`modules.md`).
 
 Then `resolve_refs` evaluates the expressions, and each top-level key named `wallpaper_*` whose value is a dict with `path` becomes a `Wallpaper` object, with a relative path resolved against the theme directory.
 
-`gen_theme_dict` raises on a mode the theme lacks. Callers resolve the mode first: `resolve_mode_name` returns the requested mode or, with a warning, the theme's first mode. Each module in stages 2 and 3 then layers `modules_styles.<module name>` over its own copy (`modules.md`).
+`gen_theme_dict` raises on a mode the theme lacks. Callers resolve the mode first: `resolve_mode_name` returns the requested mode or, with a warning, the theme's first mode. `resolve_palette` returns the `--palette` palette or the mode's own, following a link to a global palette. `ThemeManager.palette_for` calls both without warnings and returns None where an apply would fail. The tray, `theme show` and `info` use it. Each module in stages 2 and 3 then layers `modules_styles.<module name>` over its own copy (`modules.md`).
 
 ## Applying
 

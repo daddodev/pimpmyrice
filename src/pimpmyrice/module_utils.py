@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import configparser
 import errno
 import heapq
 import importlib.util
@@ -56,11 +57,18 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.exceptions import IfCheckFailed
 from pimpmyrice.files import load_yaml
 from pimpmyrice.logger import current_module
+from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
 from pimpmyrice.template import (
     parse_string_vars,
     render_template_file,
 )
-from pimpmyrice.utils import AttrDict, Timer, is_process_running, run_in_thread
+from pimpmyrice.utils import (
+    AttrDict,
+    Timer,
+    is_process_running,
+    not_found,
+    run_in_thread,
+)
 
 if TYPE_CHECKING:
     from pimpmyrice.theme import ThemeManager
@@ -79,7 +87,10 @@ class ModuleState(Enum):
 
 
 def module_context_wrapper(
-    module_name: str, modules_state: dict[str, ModuleState], coro: Awaitable[Any]
+    module_name: str,
+    modules_state: dict[str, ModuleState],
+    coro: Awaitable[Any],
+    errors: dict[str, str] | None = None,
 ) -> Coroutine[Any, Any, Any]:
     """
     Wrap a coroutine to track and log module execution state and timing.
@@ -88,6 +99,8 @@ def module_context_wrapper(
         module_name (str): Module name being executed.
         modules_state (dict[str, ModuleState]): Shared state map to update.
         coro (Awaitable[Any]): Awaitable to execute.
+        errors (dict[str, str] | None): Gets the module's error message when
+            it fails. Defaults to None.
 
     Returns:
         Coroutine[Any, Any, Any]: Wrapped coroutine that manages state.
@@ -100,13 +113,15 @@ def module_context_wrapper(
         try:
             r = await coro
             modules_state[module_name] = ModuleState.COMPLETED
-            log.info(f"done in {timer.elapsed:.2f} sec")
+            log.debug(f"done in {timer.elapsed:.2f} sec")
             return r
         except IfCheckFailed as e:
             modules_state[module_name] = ModuleState.SKIPPED
             log.debug(str(e))
         except Exception as e:
             modules_state[module_name] = ModuleState.FAILED
+            if errors is not None:
+                errors[module_name] = str(e)
             log.debug("exception:", exc_info=e)
             log.error(str(e))
         finally:
@@ -647,8 +662,8 @@ class Module(BaseModel):
             None
         """
         if script_name not in self.scripts:
-            raise Exception(
-                f'script "{script_name}" not found in [{", ".join(self.scripts.keys())}]'
+            raise not_found(
+                "script", script_name, self.scripts, where=f'module "{self.name}"'
             )
 
         ctx = ActionContext(self.name, args=(tm, *args), kwargs=kwargs)
@@ -844,7 +859,10 @@ def run_order(after: dict[str, list[str]]) -> list[str]:
 
 
 async def run_stages(
-    modules: dict[str, Module], theme_dict: AttrDict, out_dir: Path | None = None
+    modules: dict[str, Module],
+    theme_dict: AttrDict,
+    out_dir: Path | None = None,
+    progress: ProgressSink = no_progress,
 ) -> dict[str, ModuleState]:
     """
     Run the three apply stages for `modules`.
@@ -862,10 +880,14 @@ async def run_stages(
     module runs no later stage. On cancellation every stage 2 module stops
     before this returns.
 
+    Each module reports to `progress` when its first stage starts and when it
+    will run no more stages.
+
     Args:
         modules (dict[str, Module]): Modules to run, by name.
         theme_dict (AttrDict): Generated theme dictionary.
         out_dir (Path | None): Export directory, None outside an export.
+        progress (ProgressSink): Gets each module's progress.
 
     Returns:
         dict[str, ModuleState]: Final state of each module in `modules`.
@@ -888,6 +910,37 @@ async def run_stages(
         return states[name] not in (ModuleState.FAILED, ModuleState.SKIPPED)
 
     warned: set[tuple[str, str]] = set()
+    timers: dict[str, Timer] = {}
+    errors: dict[str, str] = {}
+
+    def last_stage(name: str) -> Stage:
+        events = modules[name].on_events
+        if events.after_theme_apply:
+            return "after_theme_apply"
+        if events.theme_apply:
+            return "theme_apply"
+        return "before_theme_apply"
+
+    async def run(name: str, stage: Stage, stage_dict: AttrDict) -> Any:
+        """Run one stage of a module, reporting its progress."""
+        if name not in timers:
+            timers[name] = Timer()
+            progress(ModuleProgress(module=name, status="started"))
+        result = await module_context_wrapper(
+            name, states, modules[name].run_stage(stage, stage_dict, out_dir), errors
+        )
+        elapsed = timers[name].elapsed
+        if states[name] == ModuleState.FAILED:
+            progress(
+                ModuleProgress(
+                    module=name, status="failed", elapsed=elapsed, error=errors[name]
+                )
+            )
+        elif states[name] == ModuleState.SKIPPED:
+            progress(ModuleProgress(module=name, status="skipped", elapsed=elapsed))
+        elif stage == last_stage(name):
+            progress(ModuleProgress(module=name, status="finished", elapsed=elapsed))
+        return result
 
     def runnable(name: str) -> bool:
         """Whether `name` can run, warning once about failed dependencies."""
@@ -907,13 +960,7 @@ async def run_stages(
     for name in before_runners:
         if not runnable(name):
             continue
-        mod_res = await module_context_wrapper(
-            name,
-            states,
-            modules[name].run_stage(
-                "before_theme_apply", deepcopy(theme_dict), out_dir
-            ),
-        )
+        mod_res = await run(name, "before_theme_apply", deepcopy(theme_dict))
         if not eligible(name):
             continue
 
@@ -942,11 +989,7 @@ async def run_stages(
                 if dep in finished:
                     await finished[dep].wait()
             if runnable(name):
-                await module_context_wrapper(
-                    name,
-                    states,
-                    modules[name].run_stage("theme_apply", theme_dict, out_dir),
-                )
+                await run(name, "theme_apply", theme_dict)
         finally:
             finished[name].set()
 
@@ -976,11 +1019,7 @@ async def run_stages(
     for name in after_runners:
         if not runnable(name):
             continue
-        await module_context_wrapper(
-            name,
-            states,
-            modules[name].run_stage("after_theme_apply", theme_dict, out_dir),
-        )
+        await run(name, "after_theme_apply", theme_dict)
 
     return states
 
@@ -1188,6 +1227,26 @@ def is_official_url(url: str) -> bool:
         bool: True for an official module repository.
     """
     return _OFFICIAL_URL.fullmatch(url) is not None
+
+
+def module_origin(module_dir: Path) -> str:
+    """
+    Where a module came from, read from its git remote.
+
+    Args:
+        module_dir (Path): The module's directory.
+
+    Returns:
+        str: "official" for the pimpmyrice-modules organization, the remote
+            URL without credentials for another repository, or "local".
+    """
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(module_dir / ".git" / "config", encoding="utf-8")
+        url = parser.get('remote "origin"', "url")
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return "local"
+    return "official" if is_official_url(url) else redact_url(url)
 
 
 def module_name_from_url(url: str) -> str:

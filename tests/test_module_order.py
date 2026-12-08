@@ -302,7 +302,7 @@ async def test_summary_counts_modules_removed_during_run(
     add(mm.modules, recorder, "gone", apply="record")
     add(mm.modules, recorder, "idle", enabled=False)
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         run = asyncio.create_task(mm.run_modules(theme_dict(tmp_path, first=0.2)))
         await asyncio.sleep(0.05)
         del mm.modules["gone"]

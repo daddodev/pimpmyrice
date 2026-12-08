@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import difflib
 import hashlib
 import logging
 import os
@@ -10,7 +11,7 @@ import time
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import psutil
 from typing_extensions import TypeVar
@@ -33,6 +34,44 @@ class Timer:
 
 
 T = TypeVar("T")
+
+
+def closest_name(name: str, names: Iterable[str]) -> str | None:
+    """
+    The name in `names` closest to `name`, if one is close enough.
+
+    Args:
+        name (str): A name that is not in `names`.
+        names (Iterable[str]): The existing names.
+
+    Returns:
+        str | None: The closest name, or None.
+    """
+    close = difflib.get_close_matches(name, list(names), n=1, cutoff=0.6)
+    return close[0] if close else None
+
+
+def not_found(
+    kind: str, name: str, names: Iterable[str], where: str | None = None
+) -> Exception:
+    """
+    The error for a missing name, suggesting the closest existing one.
+
+    Args:
+        kind (str): What the name names, such as "theme".
+        name (str): The missing name.
+        names (Iterable[str]): The existing names.
+        where (str | None): What holds the names, such as 'theme "nord"'.
+
+    Returns:
+        Exception: The error to raise.
+    """
+    message = f'{kind} "{name}" not found'
+    if where:
+        message += f" in {where}"
+    if suggestion := closest_name(name, names):
+        message += f', did you mean "{suggestion}"?'
+    return Exception(message)
 
 
 async def run_in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:

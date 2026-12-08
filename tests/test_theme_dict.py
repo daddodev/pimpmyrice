@@ -69,11 +69,11 @@ def test_palette_comes_from_the_mode_a_link_or_the_override() -> None:
     ("overrides", "message"),
     [
         ({"mode_name": "light"}, 'mode "light" not found in theme "layered"'),
-        ({"styles_names": ["missing"]}, 'global style "missing" not found'),
+        ({"styles_names": ["missing"]}, 'style "missing" not found'),
         ({"palette_name": "missing"}, 'palette "missing" not found'),
         (
             {"theme": example_theme("t", mode_palette=LinkPalette(from_global="x"))},
-            'global palette "x" not found',
+            'palette "x" not found',
         ),
     ],
 )

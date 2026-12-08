@@ -154,7 +154,8 @@ jobs:
   deb_build:
     name: Build .deb package
     needs: [python_build]
-    runs-on: ubuntu-latest
+    # the PPA builds for the runner's release; deb_smoke_test uses the same
+    runs-on: ubuntu-26.04
     environment:
       name: release
     steps:
@@ -183,10 +184,33 @@ jobs:
           name: debian_dir
           path: /tmp/debian_dir/
 
+  deb_smoke_test:
+    name: Install the .deb on Ubuntu 26.04
+    needs: [deb_build]
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download .deb package
+        uses: actions/download-artifact@v4
+        with:
+          name: debs
+          path: debs/
+
+      - name: Install the package with its recommended packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --install-recommends ./debs/*.deb
+
+      - name: Run pimp and the daemon
+        run: bash packaging/smoke_test.sh
+
   ppa_publish:
     name: Upload release to Ubuntu PPA
-    needs: [python_build]
-    runs-on: ubuntu-latest
+    needs: [python_build, deb_smoke_test, rpm_smoke_test]
+    runs-on: ubuntu-26.04
     environment:
       name: release
     steps:
@@ -220,7 +244,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          dnf install -y nodejs su
+          # python3 runs packaging/vendor.py
+          dnf install -y nodejs su python3
           echo "Installed build dependencies"
 
       - name: Download python builds
@@ -248,9 +273,41 @@ jobs:
           path: srpms/*.src.rpm
           if-no-files-found: error
 
+  rpm_smoke_test:
+    name: Install the .rpm on Fedora ${{ matrix.fedora }}
+    needs: [rpm_build]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # the chroots packaging/copr/publish_copr.sh builds for
+        fedora: ["43", "44"]
+    container:
+      image: fedora:${{ matrix.fedora }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download SRPM
+        uses: actions/download-artifact@v4
+        with:
+          name: srpms
+          path: srpms/
+
+      - name: Rebuild the SRPM as COPR does
+        run: |
+          dnf install -y rpm-build
+          dnf builddep -y srpms/*.src.rpm
+          rpmbuild --define "_topdir $PWD/rpmbuild" --rebuild srpms/*.src.rpm
+
+      - name: Install the package with its recommended packages
+        # the Fedora image turns weak dependencies off, a desktop does not
+        run: dnf install -y --setopt=install_weak_deps=True rpmbuild/RPMS/noarch/*.rpm
+
+      - name: Run pimp and the daemon
+        run: bash packaging/smoke_test.sh
+
   copr_publish:
     name: Upload release to COPR
-    needs: [details, rpm_build]
+    needs: [details, rpm_build, rpm_smoke_test, deb_smoke_test]
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
@@ -474,7 +531,9 @@ jobs:
         details,
         python_build,
         deb_build,
+        deb_smoke_test,
         rpm_build,
+        rpm_smoke_test,
         build_linux_binary,
         build_windows_binary,
         build_windows_installer,

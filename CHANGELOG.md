@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tab completion in bash, zsh and fish for every command and option, and for theme names, the modes of the theme typed before, modules (`module enable` offers disabled ones, `module disable` enabled ones), module scripts, styles, palettes, tags and image files. zsh and fish mark the current theme and mode. New themes and modules complete right away
+- `pimp completions print SHELL` prints a completion script. `pimp completions install [SHELL]` writes it where the shell loads it, edits no rc file, prints the line to add when the shell needs one, and removes the `_pimp` script older versions wrote to the oh-my-zsh cache. The Nix flake and the AUR packages install the scripts
+- Help with descriptions and examples on every command and command group (`pimp theme set --help`), and a "did you mean" suggestion for a mistyped command, theme, module, mode, style, palette or script
+- `--json` on every command prints its result as JSON on stdout, `null` for a command without one, and `{"error": {"message": ...}}` when it fails or logs an error, with a `result` key when it got that far, such as the report of an apply in which modules failed
+- `pimp theme show [THEME] [MODE]` shows a theme's wallpaper, palette with hex values, tags, modes and styles. The wallpaper uses the kitty graphics protocol (kitty, Ghostty), sixel (foot, WezTerm) or half blocks, and `--no-image` turns it off
+- `pimp daemon start|stop|restart|status`. `start --foreground` runs the daemon in the terminal, and `restart` keeps its address unless given another
+- `daemon` and `tui` extras: `pip install "pimpmyrice[daemon]"`
+- `theme delete` and `module delete` ask first in a terminal. `--yes` skips the question, and without a terminal they need it
+- `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version and the daemon's state
 - `module enable` and `module disable` CLI commands
 - `pimp theme set THEME [MODE]` takes the mode as a positional argument
 - `append` module action, which appends text to an existing file
@@ -24,10 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pimp` parses its arguments with cyclopts instead of docopt. Command names and positional arguments stay the same, with these changes to scripts and keybinds:
+  - Comma-separated lists are repeatable flags with one value each: `--tags a,b` becomes `--tag a --tag b`, and likewise `--exclude-tags` becomes `--exclude-tag`, `--modules` becomes `--module`, `--exclude-modules` becomes `--exclude-module`, and `--style a,b` becomes `--style a --style b`
+  - `pimp rewrite themes|modules` is removed. `pimp theme rewrite` and `pimp module rewrite` take its `--name` filter
+  - `pimp gen IMAGE... --apply` applies the last generated theme once, instead of each theme in turn, and still applies it when a later image fails
+- Results go to stdout and logs to stderr. In a terminal, lists print as tables. Piped, `theme list` and the other name lists print one name per line, and `module list` prints tab-separated name, status and origin
+- Applying a theme shows a live list of modules with their status and time, which collapses into one summary line with the module count, the total time and the failed modules, followed by their errors. `-v` keeps the list, with each module's log lines under it. The per-module "done in" lines are gone
+- Exit status 1 means the command failed and 2 a usage error. While a command runs, anything its modules print goes to stderr. `edit` refuses to start without a terminal
+- `pimp` no longer writes a zsh completion file on every start. If you do not run `pimp completions install`, delete `~/.cache/oh-my-zsh/completions/_pimp`, which shadows the new script
+- The daemon ships in core and starts with `pimp daemon start`; the `pimp-daemon` package and command are gone. It writes its address to `server.json` next to its lock, and `pimp` connects to whatever host and port it listens on. `pimp` refuses to send a command to a daemon of another core version and suggests `pimp daemon restart`, so restart a running daemon after upgrading
+- The daemon's `/v1/cli_command` route is replaced by `/v1/command`, which takes a command model and streams JSON lines. The other `/v1` routes and the websocket do not change
+- pimpmyrice needs Python 3.12 or newer. On a distribution with an older Python, install it with `uv tool install pimpmyrice`
+- The COPR and PPA packages bundle cyclopts, rich-rst and textual-image, which Fedora and Ubuntu package too old or not at all, in `/usr/share/pimpmyrice/vendor`, and recommend the daemon's packages. COPR builds for Fedora 43 and 44 and the PPA for Ubuntu 26.04
+- Importing `pimpmyrice` does not set up logging; `pimp` and the daemon do
+- `ThemeManager.apply_theme`, `set_random_theme`, `set_mode`, `toggle_mode`, `export_theme`, the `list_*` methods and `ModuleManager.list_modules` return result models instead of logging, and `generate_theme` returns the new theme's name
 - Modules list their actions under `on_events` (`module_install`, `before_theme_apply`, `theme_apply`, `after_theme_apply`, `theme_applied`, `themes_changed`) and their commands under `scripts`. `module.yaml` files that use `init`, `pre_run`, `run` or `commands` are rewritten on load
 - Theme files that use `$var` references are rewritten to `{{var}}` on load
 - Config files are YAML: `config.yaml`, `base_style.yaml`, `theme.yaml`, `styles/*.yaml`, `palettes/*.yaml` and `module.yaml`. pimp converts each JSON file the first time it reads it and renames the JSON to `<name>.json.bak`. A JSON file that reappears next to its migrated YAML (any `.json.bak` or `.json.bak.N` next to it counts as migrated), for example from a dotfiles manager, is ignored with a warning. A `module.json` that differs from an existing `module.yaml` is warned about and left in place. Saves keep the comments in YAML files, except when the updated file would not read back as the saved data: then pimp writes a fresh file without comments and logs a warning
-- Restart pimp-daemon after upgrading: an old daemon keeps watching `theme.json` and writes `config.json`
 - Disabled modules are listed in `config.yaml` as `disabled_modules`. On load, `enabled: false` in `module.yaml` adds the module to that list and `enabled: true` is just removed
 - Modules installed or cloned into the modules directory from outside the `pimpmyrice-modules` GitHub organization start disabled, without init or apply. pimp prints the commands to review, init and enable them. `module clone --out` to another directory only clones
 - `module install` and `module clone` take git sources only. To install a local folder, copy it into the modules directory and run `pimp module init NAME`
@@ -69,11 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
 - Migration of `commands` that hold a list of actions
 - Merging a style dict over a keyword that holds a non-dict value no longer crashes
-- `pimp theme gen`, `pimp theme regen`, `pimp mode list` and `pimp rewrite themes|modules` logged "not implemented"
+- `pimp theme gen`, `pimp theme regen` and `pimp mode list` logged "not implemented"
 - `pimp theme rewrite`, `theme regen` and `module rewrite` with names acted on every item; they act on the named ones, and an unknown name is an error
 - Log records from the daemon that arrived split across chunks, or joined in one, were lost
 - `--out` was forwarded to the daemon as a relative path
-- Zsh completion values are escaped, so a tag or name cannot run code on Tab
+- The wheel installed a second, unused copy of the assets in `<prefix>/pimpmyrice/assets`, which failed the `.rpm` build
 - `module init` overwrote an existing `.bkp` copy of the original config
 - `module enable`, `disable`, `rewrite` and `create` saved default values, and could save a module skipped for its `os` list as disabled
 - Installing a module without apply actions reported "no modules to run!"

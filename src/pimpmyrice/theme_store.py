@@ -26,7 +26,7 @@ from pimpmyrice.theme_utils import (
     parse_colors_in_style,
     valid_theme_name,
 )
-from pimpmyrice.utils import Timer
+from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
 
@@ -389,7 +389,7 @@ class ThemeStore:
             None
         """
         if theme_name not in self.themes:
-            raise Exception(f'theme "{theme_name}" not found')
+            raise not_found("theme", theme_name, self.themes)
 
         theme = self.themes[theme_name]
 

@@ -42,6 +42,9 @@ if [[ ! -f "$TARBALL" ]]; then
 fi
 cp "$TARBALL" "$SOURCE_DIR/"
 
+# Source1: the libraries Fedora lacks, so the SRPM builds without network
+python3 packaging/vendor.py "$SOURCE_DIR/${PACKAGE_NAME}-${VERSION}-vendor.tar.gz" || exit 1
+
 # Check if the spec.template file exists
 SPEC_TEMPLATE_FILE="packaging/copr/spec.template"
 if [[ ! -f "$SPEC_TEMPLATE_FILE" ]]; then
@@ -71,7 +74,7 @@ chown -R builder:builder $RPMBUILD_DIR
 su builder -c "
   set -euo pipefail
   rpmbuild -ba /home/builder/rpmbuild/SPECS/${PACKAGE_NAME}.spec
-"
+" || exit 1
 echo "✅ Built RPM package"
 
 # Copy RPM to dist directory

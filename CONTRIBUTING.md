@@ -10,8 +10,7 @@ Thanks for contributing! All documentation lives at [pimpmyrice.vercel.app/docs]
 ```bash
 git clone https://github.com/YOUR_USERNAME/pimpmyrice.git
 cd pimpmyrice
-uv sync --dev
-uv pip install -e .
+uv sync --dev --extra daemon
 uv run pytest
 ```
 

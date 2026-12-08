@@ -38,7 +38,13 @@ from pimpmyrice.template import (
     parse_keyword_template,
     process_keyword_template,
 )
-from pimpmyrice.utils import AttrDict, DictOrAttrDict, get_thumbnail
+from pimpmyrice.utils import (
+    AttrDict,
+    DictOrAttrDict,
+    closest_name,
+    get_thumbnail,
+    not_found,
+)
 
 log = logging.getLogger(__name__)
 
@@ -439,12 +445,12 @@ def gen_theme_dict(
             missing, or a reference does not resolve.
     """
     if mode_name not in theme.modes:
-        raise Exception(f'mode "{mode_name}" not found in theme "{theme.name}"')
+        raise not_found("mode", mode_name, theme.modes, where=f'theme "{theme.name}"')
     global_styles = styles
 
     def global_style(name: str) -> Style:
         if name not in global_styles:
-            raise Exception(f'global style "{name}" not found in {list(global_styles)}')
+            raise not_found("style", name, global_styles)
         return global_styles[name]
 
     layers: list[Style] = []
@@ -456,25 +462,7 @@ def gen_theme_dict(
     for name in styles_names or []:
         layers.append(global_style(name))
 
-    palette: Palette
-    if palette_name:
-        if palette_name in palettes:
-            palette = palettes[palette_name]
-        else:
-            raise Exception(f'palette "{palette_name}" not found')
-    else:
-        mode_palette = theme.modes[mode_name].palette
-        if isinstance(mode_palette, LinkPalette):
-            from_global = mode_palette.from_global
-
-            if from_global not in palettes:
-                raise Exception(
-                    f'global palette "{from_global}" not found in {list(palettes)}'
-                )
-
-            palette = palettes[from_global]
-        else:
-            palette = mode_palette
+    palette = resolve_palette(theme, mode_name, palettes, palette_name)
 
     theme = deepcopy(theme)
     layers = deepcopy(layers)
@@ -509,13 +497,49 @@ def gen_theme_dict(
     return theme_dict
 
 
-def resolve_mode_name(theme: Theme, mode_name: str) -> str:
+def resolve_palette(
+    theme: Theme,
+    mode_name: str,
+    palettes: Mapping[str, Palette],
+    palette_name: str | None = None,
+) -> Palette:
+    """
+    Return the palette an apply uses: the global palette `palette_name`, or
+    the mode's own, following a link to a global palette.
+
+    Args:
+        theme (Theme): Theme to apply.
+        mode_name (str): A mode of `theme`, as `resolve_mode_name` returns it.
+        palettes (Mapping[str, Palette]): Global palettes, by name.
+        palette_name (str | None): Global palette to use instead of the
+            mode's. Defaults to None.
+
+    Returns:
+        Palette: The palette.
+
+    Raises:
+        Exception: If the named or linked global palette is missing.
+    """
+    if palette_name:
+        if palette_name not in palettes:
+            raise not_found("palette", palette_name, palettes)
+        return palettes[palette_name]
+    palette = theme.modes[mode_name].palette
+    if isinstance(palette, LinkPalette):
+        if palette.from_global not in palettes:
+            raise not_found("palette", palette.from_global, palettes)
+        return palettes[palette.from_global]
+    return palette
+
+
+def resolve_mode_name(theme: Theme, mode_name: str, warn: bool = True) -> str:
     """
     Return the mode to apply: `mode_name`, or the theme's first mode.
 
     Args:
         theme (Theme): Theme to look in.
         mode_name (str): Requested mode.
+        warn (bool): Log a warning when falling back. Defaults to True.
 
     Returns:
         str: A mode present in the theme.
@@ -525,7 +549,14 @@ def resolve_mode_name(theme: Theme, mode_name: str) -> str:
     if not theme.modes:
         raise Exception(f'theme "{theme.name}" has no modes')
     new_mode = next(iter(theme.modes))
-    log.warning(f'"{mode_name}" mode not present in theme, applying "{new_mode}"')
+    if not warn:
+        return new_mode
+    hint = ""
+    if suggestion := closest_name(mode_name, theme.modes):
+        hint = f' (did you mean "{suggestion}"?)'
+    log.warning(
+        f'theme "{theme.name}" has no "{mode_name}" mode{hint}, applying "{new_mode}"'
+    )
     return new_mode
 
 
