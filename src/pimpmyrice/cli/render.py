@@ -170,7 +170,7 @@ def _module_list(result: ModuleListResult, rich: bool) -> RenderableType | str:
             style = "yellow"
         state = status(module.enabled, module.compatible)
         table.add_row(module.name, Text(state, style=style), module.origin)
-    enabled = sum(m.enabled and m.compatible for m in result.modules)
+    enabled = sum(m.enabled for m in result.modules)
     return Group(
         table, Text(f"{len(result.modules)} modules, {enabled} enabled", style="dim")
     )

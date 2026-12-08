@@ -16,6 +16,7 @@ from typing_extensions import assert_never
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
 from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.results import GenResult, InfoResult, Result
 from pimpmyrice.theme import ThemeManager, palette_colors
@@ -76,16 +77,26 @@ async def execute(
                 **_apply_kwargs(command),
             )
         case c.Gen():
-            names = []
-            applied = None
+            names: list[str] = []
+            error: Exception | None = None
             for image in command.images:
-                name = await tm.generate_theme(
-                    image, name=command.name, tags=set(command.tags) or None
-                )
-                names.append(name)
-                if command.apply:
-                    applied = await tm.apply_theme(name, progress=progress)
-            return GenResult(themes=names, applied=applied)
+                try:
+                    names.append(
+                        await tm.generate_theme(
+                            image, name=command.name, tags=set(command.tags) or None
+                        )
+                    )
+                except Exception as e:
+                    error = e
+                    break
+            # only the last theme: applying each in turn ends the same way
+            applied = None
+            if command.apply and names:
+                applied = await tm.apply_theme(names[-1], progress=progress)
+            result = GenResult(themes=names, applied=applied)
+            if error is not None:
+                raise CommandFailed(str(error), result) from error
+            return result
         case c.ThemeRename():
             await tm.rename_theme(command.theme, command.new_name)
         case c.ThemeDelete():

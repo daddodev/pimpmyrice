@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pimp` parses its arguments with cyclopts instead of docopt. Command names and positional arguments stay the same, with these changes to scripts and keybinds:
   - Comma-separated lists are repeatable flags with one value each: `--tags a,b` becomes `--tag a --tag b`, and likewise `--exclude-tags` becomes `--exclude-tag`, `--modules` becomes `--module`, `--exclude-modules` becomes `--exclude-module`, and `--style a,b` becomes `--style a --style b`
   - `pimp rewrite themes|modules` is removed. `pimp theme rewrite` and `pimp module rewrite` take its `--name` filter
+  - `pimp gen IMAGE... --apply` applies the last generated theme once, instead of each theme in turn, and still applies it when a later image fails
 - Results go to stdout and logs to stderr. In a terminal, lists print as tables. Piped, `theme list` and the other name lists print one name per line, and `module list` prints tab-separated name, status and origin
 - Applying a theme shows a live list of modules with their status and time, which collapses into one summary line with the module count, the total time and the failed modules, followed by their errors. `-v` keeps the list, with each module's log lines under it. The per-module "done in" lines are gone
 - Exit status 1 means the command failed and 2 a usage error. While a command runs, anything its modules print goes to stderr. `edit` refuses to start without a terminal

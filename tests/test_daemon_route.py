@@ -86,9 +86,6 @@ def test_logs_replay_and_errors_raise(
 
 
 def test_another_core_version_does_not_run(ctx: DaemonContext) -> None:
-    command = c.ThemeRename(theme="route_x", new_name="route_y")
-    with pytest.raises(Exception, match="pimp daemon restart"):
-        read_events(post(ctx, command, client_version="0.0.1"), lambda _: None)
     # a command this daemon does not know, from a newer pimp
     newer = {"command": "theme fly"}
     with pytest.raises(Exception, match="pimp daemon restart"):

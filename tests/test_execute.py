@@ -6,18 +6,20 @@ import pytest
 
 from pimpmyrice import commands as c
 from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
+    GenResult,
     ModuleListResult,
     NameListResult,
     ThemeListResult,
     ThemeShowResult,
 )
 from pimpmyrice.theme import ThemeManager
-from tests.helpers import example_theme, write_module
+from tests.helpers import EXAMPLE, example_theme, write_module
 
 
 @pytest.fixture
@@ -26,7 +28,9 @@ def tm() -> Iterator[ThemeManager]:
     manager = ThemeManager()
     themes_before = set(manager.themes)
     modules_before = set(manager.mm.modules)
+    applied_before = (manager.config.theme, manager.config.mode)
     yield manager
+    manager.config_file.save_theme_and_mode(*applied_before)
     for name in set(manager.themes) - themes_before:
         manager.store.delete(name)
     for name in set(manager.mm.modules) - modules_before:
@@ -130,3 +134,22 @@ async def test_show_describes_a_theme(tm: ThemeManager) -> None:
     colors = {color.name: color.hex for color in shown.palette}
     assert colors["normal.bg"] == "#000000"
     assert len(colors) == 22
+
+
+@pytest.mark.asyncio
+async def test_gen_applies_the_last_theme_it_generated(tm: ThemeManager) -> None:
+    tm.mm.load_module(write_module("exec_gen_ok"))
+    before = set(tm.themes)
+    command = c.Gen(
+        images=[str(EXAMPLE), str(EXAMPLE.with_name("missing.jpg"))], apply=True
+    )
+
+    # the second image fails, and the first theme is still applied
+    with pytest.raises(CommandFailed, match="missing.jpg") as failed:
+        await execute(tm, command)
+
+    assert isinstance(failed.value.result, GenResult)
+    (name,) = set(tm.themes) - before
+    assert failed.value.result.themes == [name]
+    assert failed.value.result.applied is not None
+    assert failed.value.result.applied.theme == name == tm.config.theme

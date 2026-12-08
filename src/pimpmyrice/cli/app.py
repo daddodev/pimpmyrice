@@ -163,14 +163,38 @@ its result as JSON. See https://pimpmyrice.vercel.app/docs for more.""",
     result_action="return_value",
 )
 
-theme_app = App(name="theme", help="Apply, generate and manage themes.")
-mode_app = App(name="mode", help="Switch the mode of the current theme.")
-style_app = App(name="style", help="List and edit global styles.")
-palette_app = App(name="palette", help="List and edit global palettes.")
-tags_app = App(name="tags", help="Tag themes.")
-module_app = App(name="module", help="Install and manage modules.")
-daemon_app = App(name="daemon", help="Start, stop and inspect the daemon.")
-completions_app = App(name="completions", help="Shell completion scripts.")
+theme_app = App(
+    name="theme",
+    help="Apply, generate and manage themes.\n\nFor example: pimp theme set nord",
+)
+mode_app = App(
+    name="mode",
+    help="Switch the mode of the current theme.\n\nFor example: pimp mode toggle",
+)
+style_app = App(
+    name="style",
+    help="List and edit global styles.\n\nFor example: pimp style list",
+)
+palette_app = App(
+    name="palette",
+    help="List and edit global palettes.\n\nFor example: pimp palette list",
+)
+tags_app = App(
+    name="tags",
+    help="Tag themes.\n\nFor example: pimp tags add nord --tag dark",
+)
+module_app = App(
+    name="module",
+    help="Install and manage modules.\n\nFor example: pimp module install kitty",
+)
+daemon_app = App(
+    name="daemon",
+    help="Start, stop and inspect the daemon.\n\nFor example: pimp daemon start",
+)
+completions_app = App(
+    name="completions",
+    help="Shell completion scripts.\n\nFor example: pimp completions install",
+)
 
 for sub_app in (
     theme_app,
@@ -204,7 +228,7 @@ def theme_set(
 
     Applies THEME to every enabled module, in MODE or in the current mode.
 
-    Examples:
+    For example:
 
         pimp theme set nord
         pimp theme set nord light
@@ -239,7 +263,7 @@ def theme_show(
     Draws the wallpaper with the kitty graphics protocol or sixel when the
     terminal supports one, and with half blocks otherwise.
 
-    Examples:
+    For example:
 
         pimp theme show
         pimp theme show nord light --no-image
@@ -262,7 +286,7 @@ def theme_list() -> object:
 
     Prints one name per line when stdout is not a terminal.
 
-    Examples:
+    For example:
 
         pimp theme list
         pimp theme list | fzf --preview 'pimp theme show {}'
@@ -276,7 +300,7 @@ def theme_list() -> object:
 def theme_rename(theme: ThemeName, new_name: str, /) -> object:
     """Rename a theme.
 
-    Examples:
+    For example:
 
         pimp theme rename nord nord-frost
 
@@ -298,7 +322,7 @@ def theme_delete(theme: ThemeName, /) -> object:
 
     Asks first in a terminal. Without a terminal, needs --yes.
 
-    Examples:
+    For example:
 
         pimp theme delete nord
         pimp theme delete nord --yes
@@ -317,7 +341,7 @@ def theme_delete(theme: ThemeName, /) -> object:
 def theme_edit(theme: ThemeName | None = None, /) -> object:
     """Open a theme's theme.yaml in $EDITOR.
 
-    Examples:
+    For example:
 
         pimp theme edit
         pimp theme edit nord
@@ -336,7 +360,7 @@ def theme_edit(theme: ThemeName | None = None, /) -> object:
 def theme_regen(themes: ThemeNames | None = None, /) -> object:
     """Generate the palettes of themes again from their wallpapers.
 
-    Examples:
+    For example:
 
         pimp theme regen nord gruvbox
 
@@ -361,7 +385,7 @@ def theme_rewrite(
 ) -> object:
     """Save themes again in the current file format.
 
-    Examples:
+    For example:
 
         pimp theme rewrite --name nord
 
@@ -390,7 +414,7 @@ def theme_export(
 ) -> object:
     """Write the files a theme renders into a new folder, without applying it.
 
-    Examples:
+    For example:
 
         pimp theme export nord ~/dotfiles --mode light
 
@@ -425,7 +449,7 @@ def gen(
 ) -> object:
     """Generate themes from images.
 
-    Examples:
+    For example:
 
         pimp gen ~/Pictures/wall.jpg --apply
         pimp gen https://example.com/wall.png --name sunset --tag warm
@@ -468,7 +492,7 @@ def random(
 ) -> object:
     """Apply a random theme other than the current one.
 
-    Examples:
+    For example:
 
         pimp random
         pimp random --tag dark --exclude-tag minimal
@@ -504,7 +528,7 @@ def refresh(
 ) -> object:
     """Apply the current theme again.
 
-    Examples:
+    For example:
 
         pimp refresh
         pimp refresh --module kitty
@@ -541,7 +565,7 @@ def mode_set(
 ) -> object:
     """Apply the current theme in another mode.
 
-    Examples:
+    For example:
 
         pimp mode set light
 
@@ -559,7 +583,7 @@ def mode_set(
 def mode_toggle() -> object:
     """Switch the current theme between dark and light.
 
-    Examples:
+    For example:
 
         pimp mode toggle
     """
@@ -572,7 +596,7 @@ def mode_toggle() -> object:
 def mode_list() -> object:
     """List the modes of the current theme.
 
-    Examples:
+    For example:
 
         pimp mode list
     """
@@ -588,7 +612,7 @@ def mode_list() -> object:
 def style_list() -> object:
     """List the global styles.
 
-    Examples:
+    For example:
 
         pimp style list
     """
@@ -603,7 +627,7 @@ def style_edit(
 ) -> object:
     """Open a global style, or the base style, in $EDITOR.
 
-    Examples:
+    For example:
 
         pimp style edit
         pimp style edit rounded
@@ -622,7 +646,7 @@ def style_edit(
 def palette_list() -> object:
     """List the global palettes.
 
-    Examples:
+    For example:
 
         pimp palette list
     """
@@ -637,7 +661,7 @@ def palette_edit(
 ) -> object:
     """Open a global palette in $EDITOR.
 
-    Examples:
+    For example:
 
         pimp palette edit gruvbox
 
@@ -660,7 +684,7 @@ def tags_add(
 ) -> object:
     """Add tags to themes.
 
-    Examples:
+    For example:
 
         pimp tags add nord gruvbox --tag dark --tag cozy
 
@@ -683,7 +707,7 @@ def tags_remove(
 ) -> object:
     """Remove tags from themes.
 
-    Examples:
+    For example:
 
         pimp tags remove nord --tag cozy
         pimp tags remove --tag old
@@ -702,7 +726,7 @@ def tags_remove(
 def tags_list() -> object:
     """List the tags the themes use.
 
-    Examples:
+    For example:
 
         pimp tags list
     """
@@ -721,7 +745,7 @@ def module_install(sources: list[str], /) -> object:
     A short name installs from the pimpmyrice-modules organization. A module
     from another repository is cloned disabled, for you to review it.
 
-    Examples:
+    For example:
 
         pimp module install kitty waybar
         pimp module install https://github.com/someone/module
@@ -748,7 +772,7 @@ def module_clone(
 ) -> object:
     """Clone modules without running their install actions.
 
-    Examples:
+    For example:
 
         pimp module clone kitty --out ~/src
 
@@ -766,7 +790,7 @@ def module_clone(
 def module_init(module: ModuleName, /) -> object:
     """Run a module's install actions.
 
-    Examples:
+    For example:
 
         pimp module init kitty
 
@@ -789,7 +813,7 @@ def module_script(
 ) -> object:
     """Run a script a module provides.
 
-    Examples:
+    For example:
 
         pimp module script kitty reload
 
@@ -811,7 +835,7 @@ def module_script(
 def module_create(name: str, /) -> object:
     """Create a disabled module with example actions.
 
-    Examples:
+    For example:
 
         pimp module create mybar
 
@@ -831,7 +855,7 @@ def module_delete(modules: ModuleNames, /) -> object:
 
     Asks first in a terminal. Without a terminal, needs --yes.
 
-    Examples:
+    For example:
 
         pimp module delete kitty --yes
 
@@ -851,7 +875,7 @@ def module_enable(
 ) -> object:
     """Enable modules, so that applying a theme runs them.
 
-    Examples:
+    For example:
 
         pimp module enable kitty waybar
 
@@ -871,7 +895,7 @@ def module_disable(
 ) -> object:
     """Disable modules, so that applying a theme skips them.
 
-    Examples:
+    For example:
 
         pimp module disable dunst
 
@@ -889,7 +913,7 @@ def module_disable(
 def module_list() -> object:
     """List the modules, whether each is enabled, and where it came from.
 
-    Examples:
+    For example:
 
         pimp module list
         pimp module list --json
@@ -903,7 +927,7 @@ def module_list() -> object:
 def module_edit(module: ModuleName, /) -> object:
     """Open a module's folder in $EDITOR.
 
-    Examples:
+    For example:
 
         pimp module edit kitty
 
@@ -928,7 +952,7 @@ def module_rewrite(
 ) -> object:
     """Save modules' module.yaml again in the current format.
 
-    Examples:
+    For example:
 
         pimp module rewrite kitty
 
@@ -949,7 +973,7 @@ def module_rewrite(
 def info() -> object:
     """Show the current theme and mode, its palette, counts and the daemon.
 
-    Examples:
+    For example:
 
         pimp info
         pimp info --json
@@ -981,7 +1005,7 @@ def daemon_start(
     The daemon installs with the daemon extra. Once it runs, pimp sends every
     command to it. Its log is in the cache folder, logs/daemon.log.
 
-    Examples:
+    For example:
 
         pimp daemon start
         pimp daemon start --foreground -v
@@ -997,7 +1021,7 @@ def daemon_start(
 def daemon_stop() -> object:
     """Stop the daemon.
 
-    Examples:
+    For example:
 
         pimp daemon stop
     """
@@ -1017,7 +1041,7 @@ def daemon_restart(
 
     Keeps the address and tray setting it ran with unless you pass others.
 
-    Examples:
+    For example:
 
         pimp daemon restart
         pimp daemon restart --port 5001
@@ -1033,7 +1057,7 @@ def daemon_restart(
 def daemon_status() -> object:
     """Show whether the daemon runs, with its PID, address, uptime and version.
 
-    Examples:
+    For example:
 
         pimp daemon status --json
     """
@@ -1049,7 +1073,7 @@ def daemon_status() -> object:
 def completions_print(shell: Shell, /) -> object:
     """Print the completion script for a shell.
 
-    Examples:
+    For example:
 
         pimp completions print fish > ~/.config/fish/completions/pimp.fish
 
@@ -1070,7 +1094,7 @@ def completions_install(shell: Shell | None = None, /) -> object:
     Edits no rc file: prints the line to add when the shell needs one. Also
     removes the zsh script older versions wrote to the oh-my-zsh cache.
 
-    Examples:
+    For example:
 
         pimp completions install
         pimp completions install fish

@@ -18,7 +18,7 @@ Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon rec
 1. Add the model to `commands.py` and to the `Command` union. The daemon validates that union, so the model is part of the `/v1/command` contract.
 2. Add its case to `execute`. `mypy` fails on a missing case through `assert_never`.
 3. A command that returns data returns a model from `results.py`, added to the `Result` union, with a `kind` literal. Add its rendering to `cli/render.py` in all three forms.
-4. Add the command function to `cli/app.py`. Its docstring is the help: a summary, a description, an `Examples:` block and a `Parameters` section. Values that name things get a completer.
+4. Add the command function to `cli/app.py`. Its docstring is the help: a summary, a description, a `For example:` block and a numpy-style `Parameters` section. A Google-style heading such as `Examples:` makes docstring_parser read the whole docstring as Google style, which drops that block and the parameter descriptions. Values that name things get a completer.
 5. Run it in the test home (`AGENTS.md`), piped and in a terminal (`script -q -c "pimp ..." /dev/null` gives a pty).
 6. Update the changelog and the website docs, as for any contract.
 
@@ -42,7 +42,7 @@ Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwis
 
 ## Local or forwarded
 
-`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock, and falls back to 127.0.0.1:5000. It makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It connects to the resolved address, so the `Host` header passes the daemon's host check whatever name the daemon was started with. Only connecting has a timeout.
+`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock, and falls back to 127.0.0.1:5000. It makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
 - A 404 means a daemon older than the route: the error suggests `pimp daemon restart`.

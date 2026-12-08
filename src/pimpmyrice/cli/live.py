@@ -87,6 +87,9 @@ class ApplyDisplay:
                 console=self._err,
                 refresh_per_second=10,
                 transient=not self._verbose,
+                # pimp moves stdout while a command runs; Live would restore
+                # the moved one when it stops, after pimp put stdout back
+                redirect_stdout=False,
             )
             self._live.start()
 
@@ -161,10 +164,13 @@ def summary(result: ApplyResult) -> Text:
     failed = [m.name for m in result.failed]
     skipped = sum(m.status == "skipped" for m in result.modules)
     count = len(result.modules)
+    # apply_theme keeps the current theme when no module finished
+    applied = not failed or any(m.status == "finished" for m in result.modules)
     line = Text("✗ " if failed else "✓ ", style="red" if failed else "green")
     line += Text(f"{result.theme} {result.mode}", style="bold")
     line += Text(
-        f" applied: {count} module{'' if count == 1 else 's'} in {result.elapsed:.2f}s"
+        f" {'applied' if applied else 'not applied'}: "
+        f"{count} module{'' if count == 1 else 's'} in {result.elapsed:.2f}s"
     )
     if skipped:
         line += Text(f", {skipped} skipped", style="dim")
