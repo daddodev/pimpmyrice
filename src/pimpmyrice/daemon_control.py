@@ -7,7 +7,6 @@ works, and says what to install, without the daemon extra.
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import socket
@@ -17,6 +16,8 @@ import time
 from importlib.metadata import version
 from importlib.util import find_spec
 from typing import Any, NoReturn
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from pimpmyrice.config_paths import (
     LOGS_DIR,
@@ -42,6 +43,20 @@ _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
 
 
+class DaemonAddress(BaseModel):
+    """The contents of `server.json`, which the daemon writes as it starts."""
+
+    model_config = ConfigDict(strict=True)
+
+    host: str
+    port: int
+    tray: bool
+    pid: int
+    version: str
+    # a Unix timestamp
+    started: float
+
+
 def write_address(host: str, port: int, tray: bool) -> None:
     """
     Record where this daemon listens. The daemon calls it holding its lock.
@@ -56,15 +71,15 @@ def write_address(host: str, port: int, tray: bool) -> None:
     """
     from pimpmyrice.files import write_atomic
 
-    data = {
-        "host": host,
-        "port": port,
-        "tray": tray,
-        "pid": os.getpid(),
-        "version": version("pimpmyrice"),
-        "started": time.time(),
-    }
-    write_atomic(SERVER_ADDRESS_FILE, json.dumps(data))
+    address = DaemonAddress(
+        host=host,
+        port=port,
+        tray=tray,
+        pid=os.getpid(),
+        version=version("pimpmyrice"),
+        started=time.time(),
+    )
+    write_atomic(SERVER_ADDRESS_FILE, address.model_dump_json())
 
 
 def remove_address() -> None:
@@ -72,7 +87,7 @@ def remove_address() -> None:
     SERVER_ADDRESS_FILE.unlink(missing_ok=True)
 
 
-def read_address(pid: int) -> dict[str, Any]:
+def read_address(pid: int) -> DaemonAddress | None:
     """
     The address file of the daemon with this PID.
 
@@ -80,17 +95,15 @@ def read_address(pid: int) -> dict[str, Any]:
         pid (int): PID of the process that holds the daemon's lock.
 
     Returns:
-        dict[str, Any]: The file's data, or {} when it is missing, unreadable
-            or written by another process, such as a daemon that crashed or
-            one that predates the file.
+        DaemonAddress | None: The file's data, or None when it is missing,
+            invalid or written by another process, such as a daemon that
+            crashed or one that predates the file.
     """
     try:
-        data = json.loads(SERVER_ADDRESS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict) or data.get("pid") != pid:
-        return {}
-    return data
+        address = DaemonAddress.model_validate_json(SERVER_ADDRESS_FILE.read_bytes())
+    except (OSError, ValidationError):
+        return None
+    return address if address.pid == pid else None
 
 
 def connect_host(host: str) -> str:
@@ -145,11 +158,9 @@ def daemon_address() -> tuple[str, int]:
     deadline = time.monotonic() + _ADDRESS_TIMEOUT
     while True:
         _, pid = is_locked(SERVER_PID_FILE)
-        data = read_address(pid)
-        host = data.get("host")
-        port = data.get("port")
-        if isinstance(host, str) and isinstance(port, int):
-            return host, port
+        address = read_address(pid)
+        if address is not None:
+            return address.host, address.port
         if time.monotonic() >= deadline:
             raise Exception(
                 f"the daemon (pid {pid}) has written no address: "
@@ -169,22 +180,16 @@ def status() -> DaemonStatus:
     if not running:
         return DaemonStatus(running=False)
 
-    data = read_address(pid)
-    host = data.get("host")
-    port = data.get("port")
-    found_version = data.get("version")
-    started = data.get("started")
+    address = read_address(pid)
+    if address is None:
+        return DaemonStatus(running=True, pid=pid or None)
     return DaemonStatus(
         running=True,
-        pid=pid or None,
-        host=host if isinstance(host, str) else None,
-        port=port if isinstance(port, int) else None,
-        version=found_version if isinstance(found_version, str) else None,
-        uptime=(
-            max(0.0, time.time() - started)
-            if isinstance(started, (int, float))
-            else None
-        ),
+        pid=pid,
+        host=address.host,
+        port=address.port,
+        version=address.version,
+        uptime=max(0.0, time.time() - address.started),
     )
 
 
@@ -348,12 +353,7 @@ def previous_settings() -> tuple[str, int, bool]:
         tuple[str, int, bool]: The running daemon's settings, or the defaults.
     """
     _, pid = is_locked(SERVER_PID_FILE)
-    data = read_address(pid)
-    host = data.get("host")
-    port = data.get("port")
-    tray = data.get("tray")
-    return (
-        host if isinstance(host, str) else DEFAULT_HOST,
-        port if isinstance(port, int) else DEFAULT_PORT,
-        tray if isinstance(tray, bool) else True,
-    )
+    address = read_address(pid)
+    if address is None:
+        return DEFAULT_HOST, DEFAULT_PORT, True
+    return address.host, address.port, address.tray

@@ -1,11 +1,12 @@
 import asyncio
+import json
 import socket
 import subprocess
 
 import pytest
 
 from pimpmyrice import daemon_control
-from pimpmyrice.config_paths import SERVER_PID_FILE
+from pimpmyrice.config_paths import SERVER_ADDRESS_FILE, SERVER_PID_FILE
 from pimpmyrice.daemon import app
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.files import create_config_dirs
@@ -25,6 +26,22 @@ def test_a_daemon_without_an_address_is_not_guessed(
         daemon_control.write_address("127.0.0.1", 5917, tray=False)
         try:
             assert daemon_control.daemon_address() == ("127.0.0.1", 5917)
+        finally:
+            daemon_control.remove_address()
+
+
+def test_restart_keeps_the_address_or_falls_back_to_the_defaults() -> None:
+    create_config_dirs()
+    with Lock(SERVER_PID_FILE):
+        daemon_control.write_address("10.0.0.1", 5917, tray=False)
+        try:
+            assert daemon_control.previous_settings() == ("10.0.0.1", 5917, False)
+            assert daemon_control.status().version is not None
+
+            data = json.loads(SERVER_ADDRESS_FILE.read_text(encoding="utf-8"))
+            SERVER_ADDRESS_FILE.write_text(json.dumps({**data, "port": "5917"}))
+            assert daemon_control.previous_settings() == ("127.0.0.1", 5000, True)
+            assert daemon_control.status().host is None
         finally:
             daemon_control.remove_address()
 

@@ -67,6 +67,7 @@ In the daemon, `EventStream` is a logging handler that takes the records logged 
 - `stop` sends SIGTERM to the lock's PID, never PID 0, and waits for the lock to go. uvicorn waits at most 5 s for open connections.
 - `restart` keeps the host, port and tray setting from `server.json` unless given others.
 - The daemon writes `server.json` (host, port, tray, pid, version, start time) while it holds `server.pid` and removes it on exit. `status` and `info` read it.
+- `read_address` parses the file into `DaemonAddress` and returns None when it fails to validate or names another PID. Then `dispatch` waits and fails, `status` shows no address, and `restart` uses the defaults.
 
 PyInstaller builds leave the daemon extra out, so `pimp daemon start` there prints the install hint.
 
