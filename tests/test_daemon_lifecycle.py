@@ -6,9 +6,10 @@ import subprocess
 import pytest
 
 from pimpmyrice import daemon_control
-from pimpmyrice.config_paths import SERVER_ADDRESS_FILE, SERVER_PID_FILE
+from pimpmyrice.config_paths import SERVER_ADDRESS_FILE, SERVER_PID_FILE, THEMES_DIR
 from pimpmyrice.daemon import app
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.watcher import ConfigDirWatchdog
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.utils import Lock
 
@@ -119,3 +120,30 @@ async def test_stopping_cancels_commands_and_watcher_applies() -> None:
     # a file event the watcher queued during shutdown starts nothing
     ctx.start_task(apply())
     assert not ctx.tasks
+
+
+@pytest.mark.asyncio
+async def test_stopping_cancels_an_apply_the_watcher_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_config_dirs()
+    ctx = DaemonContext(tray=None)
+    started = asyncio.Event()
+    cleaned_up: list[object] = []
+
+    async def on_filesystem_event(**event: object) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            cleaned_up.append(event["event_type"])
+
+    monkeypatch.setattr(ctx, "on_filesystem_event", on_filesystem_event)
+    watcher = ConfigDirWatchdog(ctx)
+    # the loop that start() records, without watching any directory
+    watcher._loop = asyncio.get_running_loop()
+
+    watcher._dispatch(THEMES_DIR / "lifecycle" / "theme.yaml", "modified")
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await ctx.stop()
+    assert cleaned_up == ["modified"]
