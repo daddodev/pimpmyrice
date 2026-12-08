@@ -138,8 +138,6 @@ def _post(host: str, port: int, body: bytes) -> Iterator[bytes]:
                 f"the daemon is running but not reachable at {url}"
             ) from None
 
-        if response.status == 404:
-            raise Exception(f"the daemon is older than this pimp: {_RESTART_HINT}")
         if response.status != 200:
             detail = response.read().decode(errors="replace")
             raise Exception(f"the daemon returned status {response.status}: {detail}")

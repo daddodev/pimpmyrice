@@ -42,10 +42,9 @@ Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwis
 
 ## Local or forwarded
 
-`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock, and falls back to 127.0.0.1:5000. It makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
+`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
-- A 404 means a daemon older than the route: the error suggests `pimp daemon restart`.
 - The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `pimp` also stops on a `hello` with another version.
 
 The daemon runs the command with the core code it imported at startup, so a daemon started before an upgrade needs a restart.

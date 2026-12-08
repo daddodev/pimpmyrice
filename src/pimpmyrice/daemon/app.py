@@ -154,8 +154,12 @@ async def run_server(
     server = uvicorn.Server(config)
 
     with Lock(SERVER_PID_FILE):
+        # Bind before writing the address, so that `pimp daemon start` cannot
+        # take another program on the port for this daemon. A port in use
+        # exits here with status 3.
+        sock = config.bind_socket()
         write_address(host, port, tray is not None)
         try:
-            await server.serve()
+            await server.serve(sockets=[sock])
         finally:
             remove_address()

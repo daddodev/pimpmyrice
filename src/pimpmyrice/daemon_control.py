@@ -37,6 +37,7 @@ _INSTALL_HINT = (
     "the daemon needs the daemon extra: run "
     '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
 )
+_ADDRESS_TIMEOUT = 2.0
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
 
@@ -130,17 +131,31 @@ def daemon_address() -> tuple[str, int]:
     """
     Where the running daemon listens.
 
+    A starting daemon takes its lock before it writes the address file, so
+    this waits briefly for the file. It never guesses an address: another
+    daemon could listen there.
+
     Returns:
-        tuple[str, int]: Host and port from the address file, or the defaults
-            for a daemon that wrote none.
+        tuple[str, int]: Host and port from the address file.
+
+    Raises:
+        Exception: If the daemon writes no address within 2 seconds, as the
+            old pimp-daemon never does.
     """
-    _, pid = is_locked(SERVER_PID_FILE)
-    data = read_address(pid)
-    host = data.get("host")
-    port = data.get("port")
-    if isinstance(host, str) and isinstance(port, int):
-        return host, port
-    return DEFAULT_HOST, DEFAULT_PORT
+    deadline = time.monotonic() + _ADDRESS_TIMEOUT
+    while True:
+        _, pid = is_locked(SERVER_PID_FILE)
+        data = read_address(pid)
+        host = data.get("host")
+        port = data.get("port")
+        if isinstance(host, str) and isinstance(port, int):
+            return host, port
+        if time.monotonic() >= deadline:
+            raise Exception(
+                f"the daemon (pid {pid}) has written no address: "
+                "if it is the old pimp-daemon, run `pimp daemon restart`"
+            )
+        time.sleep(0.05)
 
 
 def status() -> DaemonStatus:

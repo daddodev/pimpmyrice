@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable
@@ -90,6 +91,8 @@ class DaemonContext:
         self.hub = WebSocketHub()
         self.watcher: ConfigDirWatchdog | None = None
         self.tray = tray
+        # commands keep running when their client disconnects
+        self.commands: set[asyncio.Task[None]] = set()
         # palette of the last apply, starting with the saved theme's
         self.applied_palette = self.tm.palette_for(None, None, None)
         self.refresh_tray()
@@ -116,6 +119,12 @@ class DaemonContext:
         self.watcher.start()
 
     async def stop(self) -> None:
+        # Cancel commands still running, so that their module commands are
+        # killed. uvicorn re-raises SIGTERM once it returns, which would end
+        # the process before asyncio cancels them.
+        for task in self.commands:
+            task.cancel()
+        await asyncio.gather(*self.commands, return_exceptions=True)
         if self.watcher is None:
             return
         self.watcher.stop()

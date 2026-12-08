@@ -93,8 +93,6 @@ async def _run_command(
 
 def build_v1_router(ctx: DaemonContext) -> APIRouter:
     router = APIRouter()
-    # commands keep running when their client disconnects
-    running: set[asyncio.Task[None]] = set()
 
     @router.websocket("/ws/{client_id}")
     async def websocket_endpoint(websocket: WebSocket, client_id: int) -> None:
@@ -205,8 +203,8 @@ def build_v1_router(ctx: DaemonContext) -> APIRouter:
         else:
             logging.getLogger().addHandler(stream)
             task = asyncio.create_task(_run_command(ctx, command, stream))
-            running.add(task)
-            task.add_done_callback(running.discard)
+            ctx.commands.add(task)
+            task.add_done_callback(ctx.commands.discard)
 
         async def events() -> AsyncGenerator[bytes, None]:
             try:
