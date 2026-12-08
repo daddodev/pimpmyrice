@@ -8,6 +8,7 @@ Exit codes: 0 for success, 1 for a command that failed or logged an error,
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -47,6 +48,16 @@ class ErrorLog(logging.Handler):
         self.messages.append(f"[{module}] {message}" if module else message)
 
 
+class _CurrentStderr(io.TextIOBase):
+    """Writes to sys.stderr as it is at each write, such as Rich Live's proxy."""
+
+    def write(self, text: str) -> int:
+        return sys.stderr.write(text)
+
+    def flush(self) -> None:
+        sys.stderr.flush()
+
+
 @contextmanager
 def stdout_to_stderr() -> Iterator[None]:
     """
@@ -60,7 +71,8 @@ def stdout_to_stderr() -> Iterator[None]:
     saved = os.dup(1)
     os.dup2(2, 1)
     try:
-        with redirect_stdout(sys.stderr):
+        # print() goes above the live display, which replaces sys.stderr
+        with redirect_stdout(_CurrentStderr()):
             yield
     finally:
         sys.stdout.flush()

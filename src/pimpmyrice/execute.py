@@ -78,7 +78,7 @@ async def execute(
             )
         case c.Gen():
             names: list[str] = []
-            error: Exception | None = None
+            errors: list[Exception] = []
             for image in command.images:
                 try:
                     names.append(
@@ -87,15 +87,23 @@ async def execute(
                         )
                     )
                 except Exception as e:
-                    error = e
+                    errors.append(e)
                     break
             # only the last theme: applying each in turn ends the same way
             applied = None
             if command.apply and names:
-                applied = await tm.apply_theme(names[-1], progress=progress)
+                try:
+                    applied = await tm.apply_theme(names[-1], progress=progress)
+                except CommandFailed as e:
+                    applied = e.result
+                    errors.append(e)
+                except Exception as e:
+                    errors.append(e)
             result = GenResult(themes=names, applied=applied)
-            if error is not None:
-                raise CommandFailed(str(error), result) from error
+            if errors:
+                # the themes it saved, and the apply report, still reach pimp
+                message = "\n".join(str(e) for e in errors)
+                raise CommandFailed(message, result) from errors[0]
             return result
         case c.ThemeRename():
             await tm.rename_theme(command.theme, command.new_name)
