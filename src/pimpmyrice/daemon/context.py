@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
-from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
@@ -63,24 +63,6 @@ class _ApplyReportingThemeManager(ThemeManager):
             self.on_applied(palette)
         return result
 
-    def palette_for(
-        self,
-        theme_name: str | None,
-        mode_name: str | None,
-        palette_name: str | None,
-    ) -> Palette | None:
-        """The palette an apply with these arguments uses, picked like gen_theme_dict."""
-        if palette_name:
-            return self.palettes.get(palette_name)
-        theme = self.themes.get(theme_name or self.config.theme or "")
-        if theme is None or not theme.modes:
-            return None
-        mode = theme.modes.get(mode_name or self.config.mode)
-        mode = mode or next(iter(theme.modes.values()))
-        if isinstance(mode.palette, LinkPalette):
-            return self.palettes.get(mode.palette.from_global)
-        return mode.palette
-
 
 class DaemonContext:
     """Owns ThemeManager state and daemon side-effects."""
@@ -95,7 +77,7 @@ class DaemonContext:
         self.tasks: set[asyncio.Task[None]] = set()
         self._stopping = False
         # palette of the last apply, starting with the saved theme's
-        self.applied_palette = self.tm.palette_for(None, None, None)
+        self.applied_palette = self.tm.palette_for()
         self.refresh_tray()
 
     def to_json(self, value: Any) -> Any:

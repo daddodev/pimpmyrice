@@ -13,13 +13,14 @@ from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
     GenResult,
+    InfoResult,
     ModuleListResult,
     NameListResult,
     ThemeListResult,
     ThemeShowResult,
 )
 from pimpmyrice.theme import ThemeManager
-from tests.helpers import EXAMPLE, example_theme, write_module
+from tests.helpers import EXAMPLE, example_theme, palette, write_module
 
 
 @pytest.fixture
@@ -134,6 +135,24 @@ async def test_show_describes_a_theme(tm: ThemeManager) -> None:
     colors = {color.name: color.hex for color in shown.palette}
     assert colors["normal.bg"] == "#000000"
     assert len(colors) == 22
+
+
+@pytest.mark.asyncio
+async def test_info_shows_the_mode_and_palette_an_apply_uses(
+    tm: ThemeManager,
+) -> None:
+    tm.store.save(
+        example_theme("exec_info", mode_name="light", mode_palette=palette("#123456"))
+    )
+    # the config keeps a mode the theme lacks; applying it used its first mode
+    tm.config_file.save_theme_and_mode("exec_info", "dark")
+
+    shown = await execute(tm, c.Info())
+
+    assert isinstance(shown, InfoResult)
+    assert (shown.theme, shown.mode) == ("exec_info", "light")
+    colors = {color.name: color.hex for color in shown.palette}
+    assert colors["normal.bg"] == "#123456"
 
 
 @pytest.mark.asyncio

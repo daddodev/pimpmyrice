@@ -76,7 +76,7 @@ def test_palette_for_picks_like_gen_theme_dict() -> None:
 
     def palette_for(theme: str | None, mode: str, *args: str | None) -> Palette | None:
         tm = fake_tm(theme, mode, modes, {"paper": PAPER})
-        return _ApplyReportingThemeManager.palette_for(tm, *args)
+        return ThemeManager.palette_for(tm, *args)
 
     assert palette_for("t", "dark", None, None, None) is DARK
     assert palette_for("t", "light", None, None, None) is PAPER

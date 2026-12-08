@@ -10,7 +10,7 @@ import rich.pretty
 
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
-from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette, get_palettes
+from pimpmyrice.colors import GlobalPalette, Palette, get_palettes
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
@@ -32,7 +32,6 @@ from pimpmyrice.results import (
     ExportResult,
     ModuleRun,
     NameListResult,
-    PaletteColor,
     ThemeListResult,
     ThemeShowResult,
     ThemeSummary,
@@ -65,33 +64,6 @@ def _new_export_file(path: Path) -> BinaryIO:
         return open(path, "xb")
     except FileExistsError:
         raise Exception(f'another file action already exported "{path}"') from None
-
-
-def palette_colors(palette: Palette | None) -> list[PaletteColor]:
-    """
-    A palette's colors in a fixed order: normal, primary and secondary pairs,
-    then the 16 terminal colors.
-
-    Args:
-        palette (Palette | None): The palette, or None for no colors.
-
-    Returns:
-        list[PaletteColor]: The colors with their names, such as "normal.bg".
-    """
-    if palette is None:
-        return []
-    colors = [
-        PaletteColor(
-            name=f"{pair}.{side}", hex=getattr(getattr(palette, pair), side).hex
-        )
-        for pair in ("normal", "primary", "secondary")
-        for side in ("bg", "fg")
-    ]
-    colors += [
-        PaletteColor(name=f"term.color{i}", hex=getattr(palette.term, f"color{i}").hex)
-        for i in range(16)
-    ]
-    return colors
 
 
 class ThemeManager:
@@ -765,21 +737,36 @@ class ThemeManager:
         """
         return NameListResult(of="style", names=sorted(self.styles))
 
-    def palette_of(self, theme_name: str, mode_name: str) -> Palette | None:
+    def palette_for(
+        self,
+        theme_name: str | None = None,
+        mode_name: str | None = None,
+        palette_name: str | None = None,
+    ) -> Palette | None:
         """
-        The palette a theme's mode uses, following a link to a global palette.
+        The palette an apply with these arguments uses. Like `apply_theme`,
+        it defaults to the current theme and mode, and falls back to the
+        theme's first mode, but without a warning.
 
         Args:
-            theme_name (str): A loaded theme.
-            mode_name (str): A mode of that theme.
+            theme_name (str | None): Theme name. Defaults to the current one.
+            mode_name (str | None): Mode name. Defaults to the config's mode.
+            palette_name (str | None): Global palette to use instead of the
+                mode's. Defaults to None.
 
         Returns:
-            Palette | None: The palette, or None when a link points nowhere.
+            Palette | None: The palette, or None where the apply would fail.
         """
-        palette = self.themes[theme_name].modes[mode_name].palette
-        if isinstance(palette, LinkPalette):
-            return self.palettes.get(palette.from_global)
-        return palette
+        theme = self.themes.get(theme_name or self.config.theme or "")
+        if theme is None or not theme.modes:
+            return None
+        mode_name = tutils.resolve_mode_name(
+            theme, mode_name or self.config.mode, warn=False
+        )
+        try:
+            return tutils.resolve_palette(theme, mode_name, self.palettes, palette_name)
+        except Exception:
+            return None
 
     async def show_theme(
         self, theme_name: str | None = None, mode_name: str | None = None
@@ -813,13 +800,14 @@ class ThemeManager:
             if isinstance(name := style.get("from_global"), str)
         ]
         wallpaper = mode.wallpaper or theme.wallpaper
+        palette = self.palette_for(theme_name, mode_name)
         return ThemeShowResult(
             name=theme_name,
             mode=mode_name,
             modes=list(theme.modes),
             tags=sorted(theme.tags),
             wallpaper=str(wallpaper.path),
-            palette=palette_colors(self.palette_of(theme_name, mode_name)),
+            palette=palette.named_colors() if palette else [],
             styles=styles,
             current=theme_name == self.config.theme,
         )

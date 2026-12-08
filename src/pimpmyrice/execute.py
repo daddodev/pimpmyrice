@@ -19,7 +19,8 @@ from pimpmyrice.config_paths import MODULES_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.results import GenResult, InfoResult, Result
-from pimpmyrice.theme import ThemeManager, palette_colors
+from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_utils import resolve_mode_name
 
 
 def _apply_kwargs(options: c.ApplyOptions) -> dict[str, Any]:
@@ -179,20 +180,17 @@ def info(tm: ThemeManager) -> InfoResult:
     Returns:
         InfoResult: The state at a glance.
     """
-    palette = []
     # the config keeps the requested mode; a theme without it applied its first
     mode_name = tm.config.mode
-    if (theme_name := tm.config.theme) and theme_name in tm.themes:
-        theme = tm.themes[theme_name]
-        if theme.modes:
-            if mode_name not in theme.modes:
-                mode_name = next(iter(theme.modes))
-            palette = palette_colors(tm.palette_of(theme_name, mode_name))
+    theme = tm.themes.get(tm.config.theme or "")
+    if theme is not None and theme.modes:
+        mode_name = resolve_mode_name(theme, mode_name, warn=False)
+    palette = tm.palette_for()
     return InfoResult(
         version=version("pimpmyrice"),
         theme=tm.config.theme,
         mode=mode_name,
-        palette=palette,
+        palette=palette.named_colors() if palette else [],
         themes=len(tm.themes),
         modules=len(tm.mm.modules),
         enabled_modules=sum(m.enabled for m in tm.mm.modules.values()),
