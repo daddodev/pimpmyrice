@@ -6,13 +6,11 @@ from pathlib import Path
 
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
-    CONFIG_FILE,
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
     THEMES_DIR,
 )
-from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
 from pimpmyrice.utils import not_found
 
@@ -92,16 +90,9 @@ def edit(kind: str, name: str | None) -> None:
 
     match kind:
         case "theme":
+            name = name or completion_data.current_theme()
             if not name:
-                migrate_json_to_yaml(CONFIG_FILE)
-                found = (
-                    load_yaml(CONFIG_FILE).get("theme")
-                    if CONFIG_FILE.exists()
-                    else None
-                )
-                if not isinstance(found, str) or not found:
-                    raise Exception("no theme set")
-                name = found
+                raise Exception("no theme set")
             path = child_path(THEMES_DIR, name) / "theme.yaml"
             migrate_json_to_yaml(path)
             if not path.is_file():
