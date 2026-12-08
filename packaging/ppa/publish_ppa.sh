@@ -11,6 +11,7 @@ fi
 DEBIAN_DIR=$1
 TARBALL=$2
 DEBEMAIL=$3
+REPO_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 
 
 export DEBMAKE_ARGUMENTS="-b :python3"
@@ -55,10 +56,18 @@ fi
 package=$(dpkg-parsechangelog --show-field Source)
 pkg_version=$(dpkg-parsechangelog --show-field Version | cut -d- -f1)
 
+# The libraries Ubuntu lacks, as a second upstream tarball. dpkg-source
+# unpacks it into vendor/, so Launchpad builds without network.
+vendor_tarball="../${package}_${pkg_version}.orig-vendor.tar.gz"
+python3 "$REPO_DIR/packaging/vendor.py" "$vendor_tarball"
+rm -rf vendor && mkdir vendor
+tar -xzf "$vendor_tarball" --strip-components=1 -C vendor
+
 rm -rf debian/changelog
+# 3.0 (quilt) needs a Debian revision: dpkg-source refuses a bare version
 dch --create --distribution "$(lsb_release -cs)" \
     --package "$package" \
-    --newversion "$pkg_version" \
+    --newversion "${pkg_version}-1" \
     "New upstream release"
 
 # Install build dependencies

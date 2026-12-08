@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+import sys
+
+# the bundled libraries come before any older ones the system has
+sys.path.insert(0, "/usr/share/pimpmyrice/vendor")
+
+from pimpmyrice.__main__ import main
+
+main()

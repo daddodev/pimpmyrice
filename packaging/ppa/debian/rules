@@ -4,3 +4,17 @@ export PYBUILD_SYSTEM=pyproject
 
 %:
 	dh $@ --with python3 --buildsystem=pybuild --pybuild-plugin=pyproject
+
+# vendor/ is the orig-vendor tarball from packaging/vendor.py: the libraries
+# Ubuntu has too old or not at all. debian/pimp puts them first on sys.path.
+override_dh_auto_install:
+	dh_auto_install
+	mkdir -p debian/pimpmyrice/usr/share/pimpmyrice
+	cp -r vendor debian/pimpmyrice/usr/share/pimpmyrice/
+	install -m 0755 debian/pimp debian/pimpmyrice/usr/bin/pimp
+
+# debian/control lists the dependencies. Guessing them from the wheel would
+# add cyclopts and textual-image, which the bundle replaces. dh_python3
+# byte-compiles /usr/share/pimpmyrice on install by itself.
+override_dh_python3:
+	dh_python3 --no-guessing-deps

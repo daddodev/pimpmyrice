@@ -6,6 +6,9 @@ Summary:        A brief description of the package
 License:        %{license}
 URL:            https://github.com/%{author_name}/%{name}
 Source0:        %{name}-%{version}.tar.gz
+# cyclopts, rich-rst and textual-image, which Fedora has too old or not at
+# all, from packaging/vendor.py
+Source1:        %{name}-%{version}-vendor.tar.gz
 
 BuildArch:      noarch
 
@@ -14,8 +17,6 @@ BuildRequires:  python3-devel, python3-build, python3-hatchling
 AutoReq: no
 
 Requires: python3-rich
-Requires: python3-cyclopts >= 5.5
-Requires: python3-textual-image
 Requires: python3-pyyaml
 Requires: python3-ruamel-yaml
 Requires: python3-jinja2
@@ -25,6 +26,17 @@ Requires: python3-numpy
 Requires: python3-pillow
 Requires: python3-pydantic
 Requires: python3-typing-extensions
+# for the bundled libraries
+Requires: python3-attrs
+Requires: python3-docstring-parser
+Requires: python3-pygments
+
+# the daemon; `pimp daemon start` says what to install when they are missing
+Recommends: python3-fastapi
+Recommends: python3-uvicorn
+Recommends: python3-websockets
+Recommends: python3-watchdog
+Recommends: python3-pystray
 
 %description
 A longer description of the package.
@@ -39,10 +51,30 @@ python3 -m build --no-isolation -w
 %{__mkdir_p} %{buildroot}%{python3_sitelib}
 python3 -m pip install --no-index --no-build-isolation --root=%{buildroot} --prefix=/usr --no-deps --ignore-installed dist/%{name}-%{version}-*.whl
 
+%{__mkdir_p} %{buildroot}%{_datadir}/%{name}
+tar -xzf %{SOURCE1} -C %{buildroot}%{_datadir}/%{name}
+# compiled now, or Python compiles them on every run: users cannot write here
+%py_byte_compile %{python3} %{buildroot}%{_datadir}/%{name}/vendor
+
+# replaces the entry point script pip wrote
+cat > %{buildroot}%{_bindir}/pimp <<'EOF'
+#!/usr/bin/python3
+import sys
+
+# the bundled libraries come before any older ones the system has
+sys.path.insert(0, "%{_datadir}/%{name}/vendor")
+
+from pimpmyrice.__main__ import main
+
+main()
+EOF
+chmod 0755 %{buildroot}%{_bindir}/pimp
+
 
 %files
 %doc README.md LICENSE
 %{_bindir}/pimp
+%{_datadir}/%{name}/
 %{python3_sitelib}/%{name}/
 %{python3_sitelib}/%{name}-%{version}.dist-info/
 
