@@ -4,12 +4,13 @@ This repository is `pimpmyrice` on PyPI, the `pimp` CLI and the library behind i
 
 ## How a command runs
 
-1. `__main__.py` calls `cli()` in `cli.py`, which parses the docopt usage in `doc.py`.
-2. `edit` runs locally without a `ThemeManager`. For any other command, if a live daemon holds the `server.pid` lock, `cli()` posts the parsed args to it and replays the log records it streams back. The daemon runs them through `args.process_args` with the core code it imported at startup.
-3. Otherwise `cli()` builds a `ThemeManager` (`theme.py`) and calls `process_args` itself.
+1. `__main__.py` calls `main()` in `cli/app.py`, a cyclopts app that turns argv into a command model from `commands.py`, or into a local action (`edit`, `daemon`, `completions`) that runs in the `pimp` process.
+2. `dispatch()` (`dispatch.py`) sends the command to the daemon when a process holds the `server.pid` lock, and replays the logs and progress it streams back. The daemon runs it with the core code it imported at startup.
+3. Otherwise `dispatch()` builds a `ThemeManager` (`theme.py`) and calls `execute()` (`execute.py`) itself. The daemon calls the same `execute()`.
 4. Applying a theme calls `gen_theme_dict` (`theme_utils.py`), then `ModuleManager.run_modules` (`module.py`), which hands the modules to `run_stages` (`module_utils.py`) to run their actions.
+5. `cli/render.py` prints the result on stdout.
 
-`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`pimp-daemon`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
+`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`daemon/`, started by `pimp daemon start`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
 
 ## Specifics
 
@@ -18,18 +19,18 @@ Read the file for an area before changing it:
 - `agents_docs/themes.md`: `theme.yaml`, styles, style expressions and their sandbox, the theme_dict pipeline, applying, saving and renaming themes.
 - `agents_docs/colors.md`: the `Color` class, palettes, palette generators and color extraction.
 - `agents_docs/modules.md`: `module.yaml`, `after:` and the three apply stages, actions, install, init, scripts and export.
-- `agents_docs/cli.md`: adding or changing a command, docopt routing, daemon forwarding, `edit`, completions.
+- `agents_docs/cli.md`: adding or changing a command, results and rendering, the live apply display, the dispatcher and the event stream, the daemon and `pimp daemon`, `edit`, completions.
 - `agents_docs/config.md`: config, cache and runtime paths, `config.yaml`, YAML reading and saving, the JSON to YAML migration and other migrations, JSON schemas, locks.
 - `agents_docs/release.md`: version bumps, the changelog and the release workflow.
 
 ## Contracts
 
-Users' config files, module repositories and the daemon depend on these:
+Users' config files, scripts, module repositories and the app depend on these:
 
-- the CLI usage in `doc.py`
+- the commands, arguments and options of `cli/app.py`, the `--json` output (`results.py`) and the exit codes
 - the file formats: `config.yaml`, `base_style.yaml`, `theme.yaml`, styles, palettes, `module.yaml`
 - the theme_dict keys, and the `Color` methods and properties that styles and templates call
-- every `pimpmyrice` name the daemon imports, `ThemeManager` and `ModuleManager` methods included.
+- the daemon's `/v1` routes and websocket, which the app mirrors by hand.
 
 When you change a contract:
 
@@ -39,13 +40,13 @@ When you change a contract:
 
 ## Conventions
 
-- Report to the user through `log = logging.getLogger(__name__)`. When the daemon runs a command, it streams log records back to `pimp`, and `print` output stays in the daemon.
-- Fail by raising `Exception` with a short lowercase message. `cli()` logs `str(e)` as the error line, and `-v` adds the traceback. `pimp` exits with status 1 when a command logs an error or raises.
+- Return what a command produces as a model from `results.py`, and report progress through `log = logging.getLogger(__name__)`, which goes to stderr. When the daemon runs a command, it streams log records back to `pimp`, and `print` output stays in the daemon.
+- Fail by raising `Exception` with a short lowercase message. `pimp` logs `str(e)` as the error line, and `-v` adds the traceback. For a missing name, raise `utils.not_found(kind, name, names)`, which suggests the closest one. `pimp` exits with status 1 when a command logs an error or raises, and 2 on a usage error.
 - Write config files with `save_yaml` or `write_atomic` from `files.py`, never with `open(..., "w")` (`agents_docs/config.md`).
 
 ## Checks
 
-`nix develop`, from the repository root, runs `uv sync --dev` and activates `.venv`. Its shell hook exits unless `.git` is a directory, so in a linked git worktree, where `.git` is a file, run `uv sync --dev` once and prefix commands with `uv run`. These are the local equivalents of the CI jobs in `.github/workflows/push.yaml`, which add `--diff` to the ruff format and isort checks and `--junitxml` to pytest:
+`nix develop`, from the repository root, runs `uv sync --dev --extra daemon` and activates `.venv`. Its shell hook exits unless `.git` is a directory, so in a linked git worktree, where `.git` is a file, run `uv sync --dev --extra daemon` once and prefix commands with `uv run`. The tests and mypy need the daemon extra. These are the local equivalents of the CI jobs in `.github/workflows/push.yaml`, which add `--diff` to the ruff format and isort checks and `--junitxml` to pytest:
 
 ```sh
 uv run ruff check src/pimpmyrice tests
@@ -69,5 +70,6 @@ rm -rf tests/files    # when done
 ```
 
 - `PIMP_TESTING` puts the home directory at `./tests/files` and pimp's own config, cache and runtime directories under it, on every OS. It ignores `XDG_*`, `APPDATA` and `LOCALAPPDATA`. The runtime directory moves too, so `pimp` does not see the user's daemon and runs the command itself.
+- A test daemon, `PIMP_TESTING=1 uv run pimp daemon start --port <free port> --no-tray`, has its own lock in the test home, but the user's daemon may already listen on port 5000. Stop it with `pimp daemon stop` before deleting `tests/files`.
 - In module paths, only a leading bare `~` or `~/` expands to the test home. `~user`, absolute targets in `file` actions, shell commands and `python` actions still read and write real paths and reach the real desktop: compositor reloads, wallpaper setters, `pkill`.
 - Never apply a real module in the test home. Test module behaviour with a module written for the test, whose actions stay inside `tests/files`. `test_install_module` is the one exception: it clones `alacritty` and runs only its init, which links a template under `{{CONFIG_DIR}}`.
