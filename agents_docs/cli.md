@@ -61,7 +61,7 @@ In the daemon, `EventStream` is a logging handler that takes the records logged 
 
 `daemon_control.py` imports none of the daemon's dependencies:
 
-- `start` refuses when the lock is held or fastapi, uvicorn or watchdog is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until it accepts connections.
+- `start` refuses when the lock is held or fastapi, uvicorn or watchdog is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until the lock holder has written the requested host and port and accepts connections there. It compares addresses, not PIDs, because on Windows a venv's `python.exe` runs the interpreter as a child process. The daemon binds its port before it writes the address, so a port that another program holds makes it exit with status 3.
 - The child runs `sys.executable -P -c` with a bootstrap that puts this process's `sys.path` in front: Nix wraps `pimp` in a script that sets `sys.path` itself, so `python -m pimpmyrice.daemon` would not find the package. `-P` keeps the working directory off the path. The child keeps the caller's working directory, which `PIMP_TESTING` resolves the test home from.
 - `--foreground` replaces the process with the same command.
 - `stop` sends SIGTERM to the lock's PID, never PID 0, and waits for the lock to go. uvicorn waits at most 5 s for open connections.

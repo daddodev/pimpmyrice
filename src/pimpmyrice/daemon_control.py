@@ -282,7 +282,10 @@ def start(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
                 f'see "{DAEMON_LOG_FILE}"'
             )
         current = status()
-        if current.port is not None and _reachable(host, port):
+        # A concurrent start can have launched the daemon that holds the lock,
+        # on another address; this child then exits. The PIDs cannot tell:
+        # on Windows a venv's python.exe runs the interpreter as a child.
+        if current.host == host and current.port == port and _reachable(host, port):
             return current
         time.sleep(0.1)
     raise Exception(

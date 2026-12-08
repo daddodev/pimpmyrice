@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import subprocess
 
 import pytest
 
@@ -24,6 +25,42 @@ def test_a_daemon_without_an_address_is_not_guessed(
         daemon_control.write_address("127.0.0.1", 5917, tray=False)
         try:
             assert daemon_control.daemon_address() == ("127.0.0.1", 5917)
+        finally:
+            daemon_control.remove_address()
+
+
+def test_start_does_not_report_another_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_config_dirs()
+
+    class Child:
+        """A child that loses the race for the lock and exits."""
+
+        pid = -1
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            if self.returncode is None:
+                self.returncode = 1
+                return None
+            return self.returncode
+
+    monkeypatch.setattr(daemon_control, "_check_can_start", lambda: None)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Child())
+
+    # the daemon of a concurrent start on another port, and another program
+    # on the port this start asked for
+    with Lock(SERVER_PID_FILE), socket.socket() as other, socket.socket() as taken:
+        other.bind(("127.0.0.1", 0))
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        daemon_control.write_address("127.0.0.1", other.getsockname()[1], tray=False)
+        try:
+            with pytest.raises(Exception, match="exited with status 1"):
+                daemon_control.start(
+                    "127.0.0.1", taken.getsockname()[1], tray=False, verbose=False
+                )
         finally:
             daemon_control.remove_address()
 
