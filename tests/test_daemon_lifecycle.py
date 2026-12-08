@@ -35,7 +35,7 @@ async def test_a_port_in_use_writes_no_address(
     create_config_dirs()
     written: list[int] = []
     monkeypatch.setattr(
-        app, "write_address", lambda host, port, tray: written.append(port)
+        app, "write_address", lambda _host, port, _tray: written.append(port)
     )
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
