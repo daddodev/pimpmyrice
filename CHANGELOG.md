@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wallpapers take a `focus` point to keep in view when cropping, with `x` and `y` in `%` of the image or `px` of the original file (default `50%`)
 - Style keywords named `wallpaper_*` that hold a wallpaper object (for example `wallpaper_portrait`) reach modules as wallpapers, with paths relative to the theme directory
 - `TEMP_DOWNLOADS_DIR` and `THUMBNAILS_DIR` config paths
+- `python_dependencies:` in `module.yaml` lists the Python packages a module's `python` actions import, such as `httpx>=0.27`. pimp installs them with uv into its cache directory before the module runs, keeping the versions of the packages pimp itself uses, so they work with the Nix package, pipx and distro packages alike. A failed install fails only the modules that list packages. `uv` is a new dependency of the PyPI and AUR packages and a recommended one of the Fedora and Ubuntu packages
 - `after:` in `module.yaml` orders modules: a module starts a stage once the modules it lists have finished that same stage, never waiting for a later one. Stages 1 and 3 follow that order, ties broken by name, and a cycle fails the apply before any module runs
 - Style values can use full Jinja logic (`{% if %}`, loops, filters), and a value can reference another value that is itself an expression
 - `#rgb` and `#rgba` shorthand colors

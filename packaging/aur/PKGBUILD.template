@@ -30,6 +30,8 @@ depends=(
     "python-websockets"
     "python-watchdog"
     "python-pystray"
+    # installs the Python packages modules list in python_dependencies
+    "uv"
 )
 makedepends=(
    "python-build"

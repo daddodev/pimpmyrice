@@ -605,6 +605,8 @@ class Module(BaseModel):
     name: SkipJsonSchema[str] = Field(exclude=True)
     os: list[Os] = list(Os)
     after: list[str] = []
+    # PEP 508 requirements, which python_packages installs for the module
+    python_dependencies: list[str] = []
     on_events: OnEvents = Field(default_factory=OnEvents)
     scripts: dict[str, list[ModuleScriptAction]] = {}
     _enabled: bool = PrivateAttr(default=True)
@@ -630,6 +632,20 @@ class Module(BaseModel):
         # pydantic would also turn a set or a tuple into a list
         if not isinstance(value, list):
             raise ValueError("expected a module name or a list of module names")
+        return value
+
+    @field_validator("python_dependencies")
+    @classmethod
+    def check_requirements(cls, value: list[str]) -> list[str]:
+        """Reject entries a requirements file would read as options or comments."""
+        for requirement in value:
+            # each entry becomes one line of a requirements file for uv
+            if not re.match(r"[A-Za-z0-9]", requirement) or re.search(
+                r"[\r\n]", requirement
+            ):
+                raise ValueError(
+                    f'"{requirement}" is not a requirement such as "requests>=2"'
+                )
         return value
 
     @property

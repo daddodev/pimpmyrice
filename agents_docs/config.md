@@ -26,6 +26,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     thumbnails/<theme>/      512 px wallpaper thumbnails; _external/ for others
     fonts.json               font families for the theme schema, kept a day
     logs/daemon.log          output of the daemon `pimp daemon start` started last
+    python/<tag>-<hash>/     packages modules list in python_dependencies (modules.md)
 <runtime>/pimpmyrice/
     server.pid               locked by the daemon while it runs
     server.json              the daemon's host, port, version and start time

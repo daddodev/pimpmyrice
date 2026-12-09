@@ -11,6 +11,7 @@ from pimpmyrice.module_utils import Module
 FULL: dict[str, Any] = {
     "os": ["linux", "mac"],
     "after": ["pywal"],
+    "python_dependencies": ["httpx>=0.27"],
     "on_events": {
         "module_install": [
             {"action": "link", "origin": "a.conf", "destination": "~/a.conf"},

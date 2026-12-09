@@ -30,6 +30,8 @@ dependencies = [
     "pydantic",
     "typing_extensions",
     "ruamel.yaml>=0.17.21",
+    # installs the python_dependencies of modules
+    "uv",
 ]
 
 [project.optional-dependencies]

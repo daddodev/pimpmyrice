@@ -37,6 +37,8 @@ Recommends: python3-uvicorn
 Recommends: python3-websockets
 Recommends: python3-watchdog
 Recommends: python3-pystray
+# installs the Python packages modules list in python_dependencies
+Recommends: uv
 
 %description
 A longer description of the package.
