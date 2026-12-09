@@ -53,6 +53,11 @@ class ModuleManager:
         """
         self.config_file = config_file
         self.modules: dict[str, Module] = {}
+        # Disabled modules whose packages a script or init installed in this
+        # process, with the requirements they had then. They stay in every
+        # later set, so the daemon never activates a set that leaves out a
+        # script that may still be running.
+        self._kept: dict[str, list[str]] = {}
         config_file.on_disabled_change(self._apply_disabled)
         self.load_modules()
 
@@ -158,6 +163,10 @@ class ModuleManager:
                     f"no modules to run!\nSee {REPOS_BASE_ADDR} for available modules"
                 )
 
+            # A module that fails to install is left out of the run, which
+            # must not hide a cycle that runs no module at all.
+            mutils.run_order({name: m.after for name, m in modules.items()})
+
             # an export runs no python actions
             not_installed = (
                 await self._install_for_run(modules, progress)
@@ -195,6 +204,9 @@ class ModuleManager:
         """
         The python_dependencies of every enabled, compatible module.
 
+        Disabled modules whose packages a script or init installed in this
+        process count too, until their requirements change.
+
         Args:
             extra (Module | None): A module to count even when disabled, such
                 as one being initialized or running a script.
@@ -202,7 +214,12 @@ class ModuleManager:
         Returns:
             list[str]: Sorted, unique requirements.
         """
-        modules = [m for m in self.modules.values() if m.enabled and m.compatible]
+        modules = [
+            m
+            for name, m in self.modules.items()
+            if m.compatible
+            and (m.enabled or self._kept.get(name) == m.python_dependencies)
+        ]
         if extra:
             modules.append(extra)
         return sorted({r for m in modules for r in m.python_dependencies})
@@ -217,8 +234,11 @@ class ModuleManager:
         Returns:
             None
         """
-        if module.python_dependencies:
-            await install_packages(self.python_requirements(module))
+        if not module.python_dependencies:
+            return
+        await install_packages(self.python_requirements(module))
+        if not module.enabled:
+            self._kept[module.name] = list(module.python_dependencies)
 
     async def _install_for_run(
         self, modules: dict[str, Module], progress: ProgressSink

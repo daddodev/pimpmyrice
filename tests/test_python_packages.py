@@ -169,6 +169,38 @@ async def test_unused_directories_go_after_a_month(tmp_path: Path) -> None:
     assert recent.exists()
 
 
+@pytest.mark.asyncio
+async def test_cleanup_keeps_what_this_process_can_import(tmp_path: Path) -> None:
+    # a daemon script can still import from a set it activated long ago
+    PYTHON_PACKAGES_DIR.mkdir(parents=True, exist_ok=True)
+    in_use = PYTHON_PACKAGES_DIR / "cpython-312-0000"
+    in_use.mkdir()
+    month_ago = time.time() - 31 * 24 * 3600
+    os.utime(in_use, (month_ago, month_ago))
+    sys.path.append(str(in_use))
+
+    _, requirement = wheel(tmp_path)
+    await install_packages([requirement])
+
+    assert in_use.exists()
+
+
+@pytest.mark.asyncio
+async def test_credentials_in_a_requirement_stay_out_of_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    requirement = (
+        "pimp-demo @ https://user:hunter2@127.0.0.1:9/pimp_demo-1.0-py3-none-any.whl"
+    )
+
+    with pytest.raises(Exception) as failure:
+        await install_packages([requirement])
+
+    assert "hunter2" not in str(failure.value)
+    assert "hunter2" not in caplog.text
+    assert "***@127.0.0.1" in str(failure.value)
+
+
 def test_constraints_pin_the_packages_pimp_runs_with() -> None:
     pydantic = importlib.metadata.version("pydantic")
 
@@ -282,5 +314,25 @@ async def test_a_disabled_module_s_script_gets_its_packages(
     await mm.run_module_script(tm, "needs", "go")
 
     assert (tmp_path / "needs.out").read_text() == "7"
-    # only the enabled modules' requirements, plus this one's
+    # later sets keep it, so an apply never drops a running script's packages
+    assert mm.python_requirements() == [requirement]
+
+    disabled.python_dependencies = ["pimp-other"]
     assert mm.python_requirements() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_fails_even_when_a_module_in_it_fails_to_install(
+    tmp_path: Path, mm: ModuleManager
+) -> None:
+    a = module(tmp_path, "a", ["pimp-no-such-package"])
+    a.after = ["b"]
+    b = module(tmp_path, "b", [], "os")
+    b.after = ["a"]
+    mm.modules = {"a": a, "b": b}
+
+    with pytest.raises(Exception, match="cycle"):
+        await mm.run_modules(AttrDict())
+
+    assert not (tmp_path / "b.out").exists()
+    assert not PYTHON_PACKAGES_DIR.exists()

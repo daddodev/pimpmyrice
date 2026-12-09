@@ -27,7 +27,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from pimpmyrice.config_paths import PYTHON_PACKAGES_DIR
-from pimpmyrice.module_utils import _kill_process_tree
+from pimpmyrice.module_utils import _kill_process_tree, redact_url
 
 log = logging.getLogger(__name__)
 
@@ -136,7 +136,9 @@ def _uv() -> str:
 
 async def _build(requirements: list[str], target: Path) -> None:
     """Install `requirements` into a new directory and rename it to `target`."""
-    log.info(f"installing python packages: {', '.join(requirements)}")
+    # a requirement can be a URL with credentials
+    listed = redact_url(", ".join(requirements))
+    log.info(f"installing python packages: {listed}")
     PYTHON_PACKAGES_DIR.mkdir(parents=True, exist_ok=True)
     build = target.with_name(f".{target.name}.{uuid4().hex[:8]}.tmp")
     build.mkdir()
@@ -171,10 +173,10 @@ async def _build(requirements: list[str], target: Path) -> None:
             raise
         if proc.returncode != 0:
             raise Exception(
-                f"uv could not install {', '.join(requirements)}:\n"
-                f"{err.decode(errors='replace').strip()}"
+                f"uv could not install {listed}:\n"
+                + redact_url(err.decode(errors="replace").strip())
             )
-        log.debug(err.decode(errors="replace").strip())
+        log.debug(redact_url(err.decode(errors="replace").strip()))
 
         try:
             build.rename(target)
@@ -187,11 +189,21 @@ async def _build(requirements: list[str], target: Path) -> None:
 
 
 def _remove_unused(keep: Path) -> None:
-    """Delete package directories, other than `keep`, unused for a month."""
+    """
+    Delete package directories unused for a month.
+
+    Keeps `keep` and the directories on this process's sys.path. When the
+    daemon runs, every command runs in it, so it never deletes what one of
+    its scripts can still import.
+    """
     cutoff = time.time() - _KEEP_UNUSED_SECONDS
     for path in PYTHON_PACKAGES_DIR.iterdir():
         try:
-            if path != keep and path.stat().st_mtime < cutoff:
+            if (
+                path != keep
+                and str(path) not in sys.path
+                and path.stat().st_mtime < cutoff
+            ):
                 shutil.rmtree(path)
                 log.debug(f'removed unused python packages "{path}"')
         except OSError as e:
