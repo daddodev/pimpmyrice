@@ -15,12 +15,20 @@ from typing_extensions import assert_never
 
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
+from pimpmyrice.config_file import read_gui_config
 from pimpmyrice.config_paths import MODULES_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
-from pimpmyrice.results import GenResult, InfoResult, Result
+from pimpmyrice.results import (
+    BaseStyleResult,
+    ConfigResult,
+    GenResult,
+    GuiConfigResult,
+    InfoResult,
+    Result,
+)
 from pimpmyrice.theme import ThemeManager
-from pimpmyrice.theme_utils import resolve_mode_name
+from pimpmyrice.theme_utils import dump_style, resolve_mode_name
 
 
 def _apply_kwargs(options: c.ApplyOptions) -> dict[str, Any]:
@@ -165,6 +173,20 @@ async def execute(
             )
         case c.Info():
             return info(tm)
+        case c.ThemeGet():
+            return await tm.get_themes(command.names)
+        case c.ThemeStyleSet():
+            await tm.save_theme_style(command.theme, command.style, progress)
+        case c.ConfigGet():
+            return ConfigResult(config=tm.config.model_dump(mode="json"))
+        case c.BaseStyleGet():
+            return BaseStyleResult(style=dump_style(tm.base_style))
+        case c.BaseStyleSet():
+            await tm.save_base_style(command.style, progress)
+        case c.ModuleGet():
+            return await tm.mm.get_modules(command.names)
+        case c.GuiConfigGet():
+            return GuiConfigResult(config=read_gui_config())
         case _:
             assert_never(command)
     return None

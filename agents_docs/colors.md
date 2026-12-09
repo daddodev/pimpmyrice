@@ -1,6 +1,6 @@
 # Colors and palettes
 
-Code: `colors.py` (`Color`, palette models, global palettes), `palette_generators/` (the built-in `dark` and `light`), `color_extract.py` (k-means), `get_palette_generators` in `theme_utils.py`. User docs in the website repository: `content/docs/reference/color-api.mdx` and `config/palette.mdx`.
+Code: `colors.py` (`Color`, palette models), `style_files.py` (reads global palettes), `palette_generators/` (the built-in `dark` and `light`), `color_extract.py` (k-means), `get_palette_generators` in `theme_utils.py`. User docs in the website repository: `content/docs/reference/color-api.mdx` and `config/palette.mdx`.
 
 ## Color
 

@@ -3,11 +3,15 @@ What commands return.
 
 Each result is a pydantic model with a `kind` field, so `pimp --json` and the
 daemon's event stream can carry it as JSON and read it back.
+
+The results of the app's read commands hold themes, modules and the config
+in their JSON form. `pimp` reads every result model when it talks to the
+daemon, and importing the models those come from would slow each command.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -143,6 +147,44 @@ class InfoResult(BaseModel):
     daemon: DaemonStatus
 
 
+class ThemesResult(BaseModel):
+    """Themes, by name."""
+
+    kind: Literal["themes"] = "themes"
+    # each a `theme_utils.Theme` in its JSON form
+    themes: dict[str, dict[str, Any]]
+
+
+class ConfigResult(BaseModel):
+    """The config in memory."""
+
+    kind: Literal["config"] = "config"
+    # a `config_file.ThemeConfig` in its JSON form
+    config: dict[str, Any]
+
+
+class BaseStyleResult(BaseModel):
+    """The base style."""
+
+    kind: Literal["base_style"] = "base_style"
+    style: dict[str, Any]
+
+
+class ModulesResult(BaseModel):
+    """Modules, by name."""
+
+    kind: Literal["modules"] = "modules"
+    # each a `module_utils.Module` in its JSON form, with `enabled`
+    modules: dict[str, dict[str, Any]]
+
+
+class GuiConfigResult(BaseModel):
+    """The app's settings and colors, as the pimp-gui module wrote them."""
+
+    kind: Literal["gui_config"] = "gui_config"
+    config: dict[str, Any]
+
+
 Result = Annotated[
     ApplyResult
     | GenResult
@@ -152,6 +194,11 @@ Result = Annotated[
     | ModuleListResult
     | ThemeShowResult
     | DaemonStatus
-    | InfoResult,
+    | InfoResult
+    | ThemesResult
+    | ConfigResult
+    | BaseStyleResult
+    | ModulesResult
+    | GuiConfigResult,
     Field(discriminator="kind"),
 ]

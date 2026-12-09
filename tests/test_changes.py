@@ -1,0 +1,378 @@
+import shutil
+from typing import Iterator
+
+import pytest
+
+from pimpmyrice.changes import (
+    Applied,
+    BaseStyleChanged,
+    Change,
+    ConfigChanged,
+    ModuleDeleted,
+    ModuleSaved,
+    PalettesChanged,
+    StylesChanged,
+    ThemeDeleted,
+    ThemeSaved,
+)
+from pimpmyrice.colors import Color
+from pimpmyrice.config_paths import (
+    BASE_STYLE_FILE,
+    MODULES_DIR,
+    PALETTES_DIR,
+    STYLES_DIR,
+    THEMES_DIR,
+    THUMBNAILS_DIR,
+)
+from pimpmyrice.exceptions import CommandFailed
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.theme import ThemeManager
+from tests.helpers import example_theme, palette, write_module
+
+
+class Recorder:
+    """A change sink that keeps the changes until `take` returns them."""
+
+    def __init__(self) -> None:
+        self.changes: list[Change] = []
+
+    def __call__(self, change: Change) -> None:
+        self.changes.append(change)
+
+    def take(self) -> list[Change]:
+        changes, self.changes = self.changes, []
+        return changes
+
+
+@pytest.fixture
+def changes() -> Recorder:
+    return Recorder()
+
+
+@pytest.fixture
+def tm(changes: Recorder) -> Iterator[ThemeManager]:
+    create_config_dirs()
+    base_style = BASE_STYLE_FILE.read_bytes() if BASE_STYLE_FILE.exists() else None
+    manager = ThemeManager(changes)
+    themes_before = set(manager.themes)
+    modules_before = set(manager.mm.modules)
+    disabled_before = list(manager.config.disabled_modules)
+    applied_before = (manager.config.theme, manager.config.mode)
+    changes.take()
+    yield manager
+    manager.config_file.save_theme_and_mode(*applied_before)
+    for name in set(manager.themes) - themes_before:
+        manager.store.delete(name)
+    for name in set(manager.mm.modules) - modules_before:
+        shutil.rmtree(MODULES_DIR / name, ignore_errors=True)
+    for name in set(manager.config.disabled_modules) - set(disabled_before):
+        manager.config_file.set_disabled(name, False)
+    for name in disabled_before:
+        manager.config_file.set_disabled(name, True)
+    if base_style is not None:
+        BASE_STYLE_FILE.write_bytes(base_style)
+
+
+async def only_module(tm: ThemeManager, name: str) -> None:
+    """Disable every module but `name`, so a full apply runs only it."""
+    tm.mm.load_module(write_module(name))
+    for other in set(tm.mm.modules) - {name}:
+        await tm.mm.set_enabled(other, False)
+
+
+def applied(theme: str, modules: list[str]) -> Applied:
+    return Applied(theme=theme, mode="dark", palette=palette(), modules=modules)
+
+
+@pytest.mark.asyncio
+async def test_saving_renaming_and_deleting_a_theme(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_a"))
+    assert changes.take() == [ThemeSaved(name="chg_a")]
+
+    tm.config_file.save_theme_and_mode("chg_a", "dark")
+    assert changes.take() == [ConfigChanged()]
+
+    await tm.rename_theme("chg_a", "chg_b")
+    assert changes.take() == [
+        ThemeDeleted(name="chg_a"),
+        ConfigChanged(),
+        ThemeSaved(name="chg_b"),
+    ]
+
+    await tm.delete_theme("chg_b")
+    assert changes.take() == [ThemeDeleted(name="chg_b"), ConfigChanged()]
+
+
+@pytest.mark.asyncio
+async def test_tags_save_a_theme_once_and_only_when_they_change(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_tags", tags={"a"}))
+    changes.take()
+
+    await tm.add_tags(["chg_tags"], {"a", "b", "c"})
+    assert changes.take() == [ThemeSaved(name="chg_tags")]
+    assert tm.themes["chg_tags"].tags == {"a", "b", "c"}
+
+    await tm.add_tags(["chg_tags"], {"a"})
+    await tm.remove_tags(["chg_tags"], {"missing"})
+    assert changes.take() == []
+
+    await tm.remove_tags(["chg_tags"], {"a", "b"})
+    assert changes.take() == [ThemeSaved(name="chg_tags")]
+    assert tm.themes["chg_tags"].tags == {"c"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_tag_save_leaves_the_theme_for_a_retry(
+    tm: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice import theme_store
+
+    await tm.save_theme(example_theme("chg_retry", tags={"a"}))
+
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(theme_store, "save_yaml", fail)
+    with pytest.raises(OSError):
+        await tm.add_tags(["chg_retry"], {"b"})
+    with pytest.raises(OSError):
+        await tm.remove_tags(["chg_retry"], {"a"})
+    assert tm.themes["chg_retry"].tags == {"a"}
+
+    monkeypatch.undo()
+    await tm.add_tags(["chg_retry"], {"b"})
+    await tm.remove_tags(["chg_retry"], {"a"})
+    assert load_yaml(THEMES_DIR / "chg_retry" / "theme.yaml")["tags"] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_apply_reports_the_theme_mode_palette_and_modules(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    # a style can override palette colors, and the modules get its color
+    await tm.save_theme(example_theme("chg_apply", style={"normal": {"bg": "#ff0000"}}))
+    tm.mm.load_module(write_module("chg_ok"))
+    tm.mm.load_module(write_module("chg_boom", "boom"))
+    changes.take()
+
+    await tm.apply_theme("chg_apply", include_modules=["chg_ok"])
+
+    expected = palette()
+    expected.normal.bg = Color("#ff0000")
+    assert changes.take() == [
+        ConfigChanged(),
+        Applied(theme="chg_apply", mode="dark", palette=expected, modules=["chg_ok"]),
+    ]
+
+    # a palette color the parser rejects: the modules still run, unreported
+    await tm.save_theme(example_theme("chg_odd", style={"term": {"color0": "rgb"}}))
+    changes.take()
+    await tm.apply_theme("chg_odd", include_modules=["chg_ok"])
+    assert changes.take() == [ConfigChanged()]
+
+    await tm.apply_theme(
+        "chg_apply", include_modules=["chg_ok"], exclude_modules=["chg_boom"]
+    )
+    reported = changes.take()[-1]
+    assert isinstance(reported, Applied)
+    assert (reported.modules, reported.exclude_modules) == (["chg_ok"], ["chg_boom"])
+
+    # nothing applied: the config stays and no apply is reported
+    with pytest.raises(CommandFailed):
+        await tm.apply_theme("chg_apply", include_modules=["chg_boom"])
+    assert changes.take() == []
+
+
+@pytest.mark.asyncio
+async def test_style_changes_apply_the_current_theme(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_style"))
+    await tm.save_theme(example_theme("chg_other"))
+    await only_module(tm, "chg_style_mod")
+    tm.config_file.save_theme_and_mode("chg_style", "dark")
+    changes.take()
+
+    await tm.save_theme_style("chg_other", {"accent": "#ff0000"})
+    assert changes.take() == [ThemeSaved(name="chg_other")]
+
+    await tm.save_theme_style("chg_style", {"accent": "#00ff00"})
+    assert changes.take() == [ThemeSaved(name="chg_style"), applied("chg_style", [])]
+    assert str(tm.themes["chg_style"].style["accent"]) == "#00ff00"
+
+    await tm.save_base_style({**load_yaml(BASE_STYLE_FILE), "chg_key": 1})
+    assert changes.take() == [BaseStyleChanged(), applied("chg_style", [])]
+    assert tm.base_style["chg_key"] == 1
+
+
+@pytest.mark.asyncio
+async def test_module_changes(tm: ThemeManager, changes: Recorder) -> None:
+    await tm.mm.create_module("chg_created")
+    # a new module starts disabled
+    assert changes.take() == [ConfigChanged(), ModuleSaved(name="chg_created")]
+
+    await tm.mm.set_enabled("chg_created", True)
+    assert changes.take() == [ConfigChanged()]
+    await tm.mm.set_enabled("chg_created", True)
+    assert changes.take() == []
+
+    await tm.mm.rewrite_modules(names=["chg_created"])
+    assert changes.take() == [ModuleSaved(name="chg_created")]
+
+    await tm.mm.delete_module("chg_created")
+    assert changes.take() == [ModuleDeleted(name="chg_created")]
+
+
+@pytest.mark.asyncio
+async def test_reload_theme_reports_only_a_difference(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_reload"))
+    changes.take()
+
+    # its own save reads back the same
+    assert tm.reload_theme("chg_reload") is False
+
+    theme_file = THEMES_DIR / "chg_reload" / "theme.yaml"
+    data = load_yaml(theme_file)
+    save_yaml(theme_file, data)
+    assert tm.reload_theme("chg_reload") is False
+
+    save_yaml(theme_file, {**data, "tags": ["edited"]})
+    assert tm.reload_theme("chg_reload") is True
+    assert tm.themes["chg_reload"].tags == {"edited"}
+    assert changes.take() == [ThemeSaved(name="chg_reload")]
+
+    tm.config_file.save_theme_and_mode("chg_reload", "dark")
+    changes.take()
+    shutil.rmtree(THEMES_DIR / "chg_reload")
+    assert tm.reload_theme("chg_reload") is True
+    assert tm.reload_theme("chg_reload") is False
+    assert "chg_reload" not in tm.themes
+    assert changes.take() == [ThemeDeleted(name="chg_reload")]
+    # the config keeps naming it, and applying it fails like any missing name
+    with pytest.raises(Exception, match='theme "chg_reload" not found'):
+        await tm.apply_theme()
+
+
+@pytest.mark.asyncio
+async def test_reload_theme_finds_a_new_folder(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_source"))
+    shutil.copytree(THEMES_DIR / "chg_source", THEMES_DIR / "chg_copy")
+    changes.take()
+
+    assert tm.reload_theme("chg_copy") is True
+    assert changes.take() == [ThemeSaved(name="chg_copy")]
+
+
+def test_reload_base_style_reports_only_a_difference(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    data = load_yaml(BASE_STYLE_FILE)
+    save_yaml(BASE_STYLE_FILE, data)
+    assert tm.reload_base_style() is False
+
+    save_yaml(BASE_STYLE_FILE, {**data, "chg_key": "#123456"})
+    assert tm.reload_base_style() is True
+    assert str(tm.base_style["chg_key"]) == "#123456"
+    assert changes.take() == [BaseStyleChanged()]
+
+    # an editor replacing the file can leave it missing for a moment
+    BASE_STYLE_FILE.unlink()
+    assert tm.reload_base_style() is False
+    assert "chg_key" in tm.base_style
+
+
+def test_reload_global_styles_and_palettes(tm: ThemeManager, changes: Recorder) -> None:
+    style_file = STYLES_DIR / "chg_style.yaml"
+    palette_file = PALETTES_DIR / "chg_palette.yaml"
+    try:
+        save_yaml(style_file, {"accent": "#ff0000"})
+        save_yaml(palette_file, palette().model_dump(mode="json"))
+        assert tm.reload_style("chg_style") is True
+        assert tm.reload_palette("chg_palette") is True
+        assert changes.take() == [StylesChanged(), PalettesChanged()]
+
+        assert tm.reload_style("chg_style") is False
+        assert tm.reload_palette("chg_palette") is False
+
+        save_yaml(style_file, {"accent": "#00ff00"})
+        save_yaml(palette_file, palette("#111111").model_dump(mode="json"))
+        assert tm.reload_style("chg_style") is True
+        assert tm.reload_palette("chg_palette") is True
+        assert str(tm.palettes["chg_palette"].normal.bg) == "#111111"
+        assert changes.take() == [StylesChanged(), PalettesChanged()]
+    finally:
+        style_file.unlink(missing_ok=True)
+        palette_file.unlink(missing_ok=True)
+
+    assert tm.reload_style("chg_style") is True
+    assert tm.reload_palette("chg_palette") is True
+    assert tm.reload_style("chg_style") is False
+    assert tm.reload_palette("chg_palette") is False
+    assert "chg_style" not in tm.styles and "chg_palette" not in tm.palettes
+    assert changes.take() == [StylesChanged(), PalettesChanged()]
+
+
+def test_reload_module_compares_the_manifest_and_templates(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    module_dir = write_module("chg_reload_mod")
+    template = module_dir / "templates" / "config.j2"
+    template.parent.mkdir()
+    template.write_text("bg = {{ normal.bg }}")
+    tm.mm.load_module(module_dir)
+
+    assert tm.mm.reload_module("chg_reload_mod") is False
+
+    # the same content written again
+    template.write_text("bg = {{ normal.bg }}")
+    assert tm.mm.reload_module("chg_reload_mod") is False
+
+    template.write_text("fg = {{ normal.fg }}")
+    assert tm.mm.reload_module("chg_reload_mod") is True
+    assert tm.mm.reload_module("chg_reload_mod") is False
+
+    manifest = load_yaml(module_dir / "module.yaml")
+    save_yaml(module_dir / "module.yaml", {**manifest, "after": ["other"]})
+    assert tm.mm.reload_module("chg_reload_mod") is True
+    assert tm.mm.modules["chg_reload_mod"].after == ["other"]
+    assert changes.take() == [
+        ModuleSaved(name="chg_reload_mod"),
+        ModuleSaved(name="chg_reload_mod"),
+    ]
+
+    shutil.rmtree(module_dir)
+    assert tm.mm.reload_module("chg_reload_mod") is True
+    assert tm.mm.reload_module("chg_reload_mod") is False
+    assert changes.take() == [ModuleDeleted(name="chg_reload_mod")]
+
+
+def test_config_reload_reports_only_a_difference(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    tm.config_file.reload()
+    assert changes.take() == []
+
+    tm.config_file.set_disabled("chg_off", True)
+    assert changes.take() == [ConfigChanged()]
+    tm.config_file.set_disabled("chg_off", True)
+    assert changes.take() == []
+
+
+def test_dumping_a_theme_writes_no_thumbnail(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("chg_thumb"))
+    theme = tm.themes["chg_thumb"]
+
+    dump = theme.model_dump(mode="json")
+
+    assert "thumb" not in dump["wallpaper"]
+    assert not (THUMBNAILS_DIR / "chg_thumb").exists()
+    # templates can still ask for one
+    assert theme.wallpaper.thumb.is_file()

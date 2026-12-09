@@ -4,17 +4,39 @@ One model per command that runs on a ThemeManager.
 `pimp` turns argv into one of these, and `execute` runs it, in the CLI
 process or in the daemon, which receives it as JSON. The `command` field
 names the command and tells the models apart.
+
+Commands without a `pimp` subcommand serve the app. A command gets one only
+when someone wants it in a terminal.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+# How the daemon queues a command:
+# - "read" changes nothing and skips the queue.
+# - "write" waits for the commands before it.
+# - "full_apply" waits too, and while one runs, a newer one replaces the one
+#   waiting. Applies limited to some modules and `mode toggle` are writes: a
+#   newer apply does not do what they would have done.
+CommandKind = Literal["read", "write", "full_apply"]
 
 
 class _Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @property
+    def kind(self) -> CommandKind:
+        """How the daemon queues the command."""
+        return "write"
+
+
+class _Read(_Command):
+    @property
+    def kind(self) -> CommandKind:
+        return "read"
 
 
 class ApplyOptions(_Command):
@@ -28,19 +50,25 @@ class ApplyOptions(_Command):
     print_theme_dict: bool = False
 
 
-class ThemeSet(ApplyOptions):
+class _Apply(ApplyOptions):
+    @property
+    def kind(self) -> CommandKind:
+        return "write" if self.modules or self.exclude_modules else "full_apply"
+
+
+class ThemeSet(_Apply):
     command: Literal["theme set"] = "theme set"
     theme: str
 
 
-class Random(ApplyOptions):
+class Random(_Apply):
     command: Literal["random"] = "random"
     name: str | None = None
     tags: list[str] = []
     exclude_tags: list[str] = []
 
 
-class Refresh(ApplyOptions):
+class Refresh(_Apply):
     command: Literal["refresh"] = "refresh"
 
 
@@ -69,7 +97,7 @@ class ThemeDelete(_Command):
     theme: str
 
 
-class ThemeList(_Command):
+class ThemeList(_Read):
     command: Literal["theme list"] = "theme list"
 
 
@@ -84,7 +112,7 @@ class ThemeRewrite(_Command):
     name: str | None = None
 
 
-class ThemeShow(_Command):
+class ThemeShow(_Read):
     command: Literal["theme show"] = "theme show"
     theme: str | None = None
     mode: str | None = None
@@ -94,20 +122,24 @@ class ModeSet(_Command):
     command: Literal["mode set"] = "mode set"
     mode: str
 
+    @property
+    def kind(self) -> CommandKind:
+        return "full_apply"
+
 
 class ModeToggle(_Command):
     command: Literal["mode toggle"] = "mode toggle"
 
 
-class ModeList(_Command):
+class ModeList(_Read):
     command: Literal["mode list"] = "mode list"
 
 
-class StyleList(_Command):
+class StyleList(_Read):
     command: Literal["style list"] = "style list"
 
 
-class PaletteList(_Command):
+class PaletteList(_Read):
     command: Literal["palette list"] = "palette list"
 
 
@@ -124,7 +156,7 @@ class TagsRemove(_Command):
     tags: list[str]
 
 
-class TagsList(_Command):
+class TagsList(_Read):
     command: Literal["tags list"] = "tags list"
 
 
@@ -171,7 +203,7 @@ class ModuleDisable(_Command):
     modules: list[str]
 
 
-class ModuleList(_Command):
+class ModuleList(_Read):
     command: Literal["module list"] = "module list"
 
 
@@ -181,8 +213,47 @@ class ModuleRewrite(_Command):
     name: str | None = None
 
 
-class Info(_Command):
+class Info(_Read):
     command: Literal["info"] = "info"
+
+
+class ThemeGet(_Read):
+    command: Literal["theme get"] = "theme get"
+    # every theme when empty
+    names: list[str] = []
+
+
+class ThemeStyleSet(_Command):
+    """Replace a theme's style, and apply it when it is the current theme."""
+
+    command: Literal["theme style set"] = "theme style set"
+    theme: str
+    style: dict[str, Any]
+
+
+class ConfigGet(_Read):
+    command: Literal["config get"] = "config get"
+
+
+class BaseStyleGet(_Read):
+    command: Literal["base style get"] = "base style get"
+
+
+class BaseStyleSet(_Command):
+    """Replace the base style, and apply the current theme."""
+
+    command: Literal["base style set"] = "base style set"
+    style: dict[str, Any]
+
+
+class ModuleGet(_Read):
+    command: Literal["module get"] = "module get"
+    # every module when empty
+    names: list[str] = []
+
+
+class GuiConfigGet(_Read):
+    command: Literal["gui config get"] = "gui config get"
 
 
 Command = Annotated[
@@ -215,7 +286,14 @@ Command = Annotated[
     | ModuleDisable
     | ModuleList
     | ModuleRewrite
-    | Info,
+    | Info
+    | ThemeGet
+    | ThemeStyleSet
+    | ConfigGet
+    | BaseStyleGet
+    | BaseStyleSet
+    | ModuleGet
+    | GuiConfigGet,
     Field(discriminator="command"),
 ]
 

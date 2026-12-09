@@ -1,32 +1,34 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pimpmyrice import module_utils as mutils
+from pimpmyrice.changes import ChangeSink, ModuleDeleted, ModuleSaved, no_changes
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     CORE_PID_FILE,
     MODULES_DIR,
     REPOS_BASE_ADDR,
 )
+from pimpmyrice.edit_args import child_path
 from pimpmyrice.logger import current_module
-from pimpmyrice.module_manifest import load_manifest, save_manifest
+from pimpmyrice.module_manifest import (
+    create_module_dir,
+    has_manifest,
+    hash_templates,
+    load_manifest,
+    save_manifest,
+)
 from pimpmyrice.module_utils import (
-    FileAction,
-    IfRunningAction,
     Module,
     ModuleState,
-    OnEvents,
-    PythonAction,
-    ShellAction,
 )
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
 from pimpmyrice.python_packages import install_packages
-from pimpmyrice.results import ModuleListResult, ModuleSummary
+from pimpmyrice.results import ModuleListResult, ModulesResult, ModuleSummary
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked, not_found
 
 if TYPE_CHECKING:
@@ -43,16 +45,26 @@ class ModuleManager:
 
     Loads modules from disk, runs their lifecycle actions, and provides
     helpers for install, clone, init, rewrite, and deletion.
+
+    The methods that add, rewrite or delete a module report it to the change
+    sink. `reload_module` reports only when the module's manifest or
+    templates differ from the ones loaded.
     """
 
-    def __init__(self, config_file: ConfigFile) -> None:
+    def __init__(
+        self, config_file: ConfigFile, changes: ChangeSink = no_changes
+    ) -> None:
         """
         Args:
             config_file (ConfigFile): The config file, whose
                 `disabled_modules` set which modules are enabled.
+            changes (ChangeSink): Gets each module added, changed or deleted.
         """
         self.config_file = config_file
+        self._report = changes
         self.modules: dict[str, Module] = {}
+        # the hash of each template when its module was loaded
+        self._template_hashes: dict[str, dict[str, str]] = {}
         # Disabled modules whose packages a script or init installed in this
         # process, with the requirements they had then. They stay in every
         # later set, so the daemon never activates a set that leaves out a
@@ -71,10 +83,7 @@ class ModuleManager:
         timer = Timer()
 
         for module_dir in MODULES_DIR.iterdir():
-            if not module_dir.is_dir() or not (
-                (module_dir / "module.yaml").exists()
-                or (module_dir / "module.json").exists()  # migrated on load
-            ):
+            if not has_manifest(module_dir):
                 continue
             try:
                 self.load_module(module_dir)
@@ -94,6 +103,13 @@ class ModuleManager:
         Returns:
             None
         """
+        module = self._read_module(module_dir)
+        self.modules[module.name] = module
+        self._template_hashes[module.name] = hash_templates(module_dir)
+        log.debug(f'module "{module.name}" loaded')
+
+    def _read_module(self, module_dir: Path) -> Module:
+        """Read a module's manifest, enabled as the config says."""
         module = load_manifest(
             module_dir, lambda name: self.config_file.set_disabled(name, True)
         )
@@ -102,8 +118,39 @@ class ModuleManager:
         # registry changes, so a config that fails to load changes nothing.
         self.config_file.reload()
         module.enabled = module.name not in self.config_file.config.disabled_modules
-        self.modules[module.name] = module
-        log.debug(f'module "{module.name}" loaded')
+        return module
+
+    def reload_module(self, name: str) -> bool:
+        """
+        Read a module's folder again, or forget the module when it is gone.
+
+        Args:
+            name (str): Module name, its folder's name.
+
+        Returns:
+            bool: Whether the manifest or a template changed, or the module
+                appeared or went away.
+        """
+        module_dir = child_path(MODULES_DIR, name)
+        if not has_manifest(module_dir):
+            if self.modules.pop(name, None) is None:
+                return False
+            self._template_hashes.pop(name, None)
+            self._report(ModuleDeleted(name=name))
+            return True
+
+        module = self._read_module(module_dir)
+        hashes = hash_templates(module_dir)
+        if (
+            self.modules.get(name) == module
+            and self._template_hashes.get(name) == hashes
+        ):
+            return False
+        self.modules[name] = module
+        self._template_hashes[name] = hashes
+        log.debug(f'module "{name}" reloaded')
+        self._report(ModuleSaved(name=name))
+        return True
 
     def _apply_disabled(self, disabled_modules: list[str]) -> None:
         """Set each module's `enabled` from the config's disabled modules."""
@@ -333,6 +380,7 @@ class ModuleManager:
                 continue
 
             save_manifest(module)
+            self._report(ModuleSaved(name=module.name))
             log.info(f'module "{module.name}" rewritten')
 
     async def create_module(self, module_name: str) -> None:
@@ -354,52 +402,17 @@ class ModuleManager:
         if module_name in self.modules:
             raise Exception(f'module "{module_name}" already present')
 
-        module = Module(
-            name=module_name,
-            on_events=OnEvents(
-                theme_apply=[
-                    IfRunningAction(
-                        program_name="someprogram",
-                    ),
-                    FileAction(
-                        target="{{MODULE_DIR}}/example_output/config",
-                    ),
-                    ShellAction(
-                        command="somecommand",
-                    ),
-                    PythonAction(
-                        py_file_path="apply.py",
-                        function_name="main",
-                    ),
-                ]
-            ),
-        )
-        module_path = MODULES_DIR / module.name
-        if os.path.lexists(module_path):
-            raise Exception(f'"{module_path}" already exists')
-
         # saved first, so the new module never runs before it is disabled
-        self.config_file.set_disabled(module_name, True)
-
+        added = self.config_file.set_disabled(module_name, True)
         try:
-            module_path.mkdir()
+            module_path = create_module_dir(module_name)
         except BaseException:
-            self.config_file.set_disabled(module_name, False)
+            if added:
+                self.config_file.set_disabled(module_name, False)
             raise
-        (module_path / "templates").mkdir()
-        (module_path / "files").mkdir()
-
-        save_manifest(module, module_path)
-
-        with open(module_path / "apply.py", "w", encoding="utf-8") as f:
-            f.write(
-                """async def main(theme_dict):
-    print(theme_dict.wallpaper.path)
-    print(theme_dict["wallpaper"].path)
-    print(theme_dict)"""
-            )
 
         self.load_module(module_path)
+        self._report(ModuleSaved(name=module_name))
         await self.modules[module_name].execute_init()
         log.info(f'module "{module_name}" created')
 
@@ -507,6 +520,7 @@ class ModuleManager:
 
         if into_modules:
             self.load_module(MODULES_DIR / name)
+            self._report(ModuleSaved(name=name))
             if not official:
                 log.warning(
                     f'module "{name}" comes from {mutils.redact_url(source)} and can '
@@ -552,6 +566,8 @@ class ModuleManager:
 
         await mutils.delete_module(module)
         self.modules.pop(module_name)
+        self._template_hashes.pop(module_name, None)
+        self._report(ModuleDeleted(name=module_name))
 
         # a module installed later under this name starts enabled
         self.config_file.set_disabled(module_name, False)
@@ -578,6 +594,27 @@ class ModuleManager:
             log.info(f'module "{module_name}" {status}')
         else:
             log.info(f'module "{module_name}" is already {status}')
+
+    async def get_modules(self, names: list[str]) -> ModulesResult:
+        """
+        Return modules in their JSON form.
+
+        Args:
+            names (list[str]): Module names, or empty for every module.
+
+        Returns:
+            ModulesResult: The modules, sorted by name.
+        """
+        for name in names:
+            if name not in self.modules:
+                raise not_found("module", name, self.modules)
+        return ModulesResult(
+            modules={
+                name: module.model_dump(mode="json")
+                for name, module in sorted(self.modules.items())
+                if not names or name in names
+            }
+        )
 
     async def list_modules(self) -> ModuleListResult:
         """

@@ -12,19 +12,18 @@ from fastapi.encoders import jsonable_encoder
 
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
+from pimpmyrice.config_file import read_gui_config
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     MODULES_DIR,
-    PIMP_CONFIG_DIR,
     THEMES_DIR,
 )
 from pimpmyrice.daemon.events import WebSocketHub
 from pimpmyrice.daemon.watcher import ConfigDirWatchdog
 from pimpmyrice.execute import execute
-from pimpmyrice.files import load_yaml
-from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
 from pimpmyrice.progress import ProgressSink
 from pimpmyrice.results import ApplyResult, Result
+from pimpmyrice.style_files import load_base_style
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -200,8 +199,8 @@ class DaemonContext:
         return {"event": "theme_generated", "config": self.to_json(self.tm.config)}
 
     async def save_base_style(self, keywords: dict[str, Any]) -> dict[str, str]:
+        # applies the current theme
         await self.tm.save_base_style(keywords)
-        await self.tm.apply_theme()
         await self.emit_theme_applied()
         return {"status": "success", "message": "Base style updated successfully"}
 
@@ -219,7 +218,7 @@ class DaemonContext:
         try:
             if path == BASE_STYLE_FILE and event_type in {"modified", "created"}:
                 log.info("reloading the base style")
-                self.tm.base_style = self.tm.get_base_style()
+                self.tm.base_style = load_base_style()
                 if self.tm.config.theme:
                     await self.tm.apply_theme()
                     await self.emit_theme_applied()
@@ -271,15 +270,11 @@ class DaemonContext:
             log.exception("error while handling filesystem event")
 
     def get_gui_config(self) -> dict[str, Any]:
-        config_path = PIMP_CONFIG_DIR / "gui_config.yaml"
+        # read as the pimp-gui module wrote it: migrating it to YAML would
+        # keep the first theme's colors and hide the file from GuiConfigGet
         try:
-            migrate_json_to_yaml(config_path)
-            return load_yaml(config_path)
+            return read_gui_config()
         except FileNotFoundError as exc:
-            raise HTTPException(
-                status_code=404, detail="gui_config.yaml not found"
-            ) from exc
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Invalid gui_config.yaml: {exc}"
-            ) from exc
+            raise HTTPException(status_code=500, detail=str(exc)) from exc

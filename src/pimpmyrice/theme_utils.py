@@ -15,7 +15,6 @@ from jinja2.exceptions import SecurityError
 from pydantic import (
     BaseModel,
     Field,
-    computed_field,
     field_serializer,
     field_validator,
     validator,
@@ -210,17 +209,17 @@ class Wallpaper(BaseModel):
     mode: WallpaperMode = WallpaperMode.FILL
     focus: WallpaperFocus = WallpaperFocus()
 
-    @computed_field(repr=False)  # type: ignore
+    # a property, not a computed field: computing it writes a thumbnail, so
+    # serializing a theme would write one per wallpaper
     @property
     def thumb(self) -> Path:
         """
-        Thumbnail path for the wallpaper.
+        Thumbnail path for the wallpaper, for module templates.
 
         Returns:
             Path: Path to generated thumbnail image.
         """
-        t = get_thumbnail(self.path)
-        return t
+        return get_thumbnail(self.path)
 
 
 class Theme(BaseModel):

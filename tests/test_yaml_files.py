@@ -12,6 +12,7 @@ import pytest
 from pimpmyrice.config_paths import CONFIG_FILE, MODULES_DIR, STYLES_DIR, THEMES_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, same_data, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
+from pimpmyrice.style_files import read_styles
 from pimpmyrice.theme import ThemeManager
 
 TRICKY_STRINGS = [
@@ -180,7 +181,7 @@ def test_migrate_style() -> None:
     (STYLES_DIR / "broken_style.json").write_text("{")
 
     try:
-        styles = ThemeManager.get_styles()
+        styles = read_styles()
 
         expected = {"bar": {"bg": "{{primary.bg}}", "fg": "#ffffff"}, "gaps": 4}
         assert load_yaml(STYLES_DIR / "json_style.yaml") == expected
@@ -781,3 +782,24 @@ async def test_failed_module_create_rolls_back() -> None:
 
     assert load_yaml(CONFIG_FILE)["disabled_modules"] == before
     assert tm.config.disabled_modules == before
+
+
+@pytest.mark.asyncio
+async def test_module_create_failing_after_mkdir_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pimpmyrice import module_manifest
+
+    tm = ThemeManager()
+    before = load_yaml(CONFIG_FILE)["disabled_modules"]
+
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module_manifest, "write_atomic", fail)
+    with pytest.raises(OSError, match="disk full"):
+        await tm.mm.create_module("half_created")
+
+    assert not os.path.lexists(MODULES_DIR / "half_created")
+    assert load_yaml(CONFIG_FILE)["disabled_modules"] == before
+    assert "half_created" not in tm.mm.modules

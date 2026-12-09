@@ -9,9 +9,6 @@ from pydantic import BaseModel, Field, GetJsonSchemaHandler
 from pydantic.json_schema import JsonSchemaValue, SkipJsonSchema
 from pydantic_core import CoreSchema, core_schema
 
-from pimpmyrice.config_paths import PALETTES_DIR
-from pimpmyrice.files import load_yaml
-from pimpmyrice.migrations import migrate_json_files
 from pimpmyrice.results import PaletteColor
 
 log = logging.getLogger(__name__)
@@ -564,16 +561,3 @@ class LinkPalette(BaseModel):
 class GlobalPalette(Palette):
     name: str
     path: SkipJsonSchema[Path | None] = Field(default=None, exclude=True)
-
-
-def get_palettes() -> dict[str, GlobalPalette]:
-    palettes = {}
-    migrate_json_files(PALETTES_DIR)
-    for file in PALETTES_DIR.glob("*.yaml"):
-        try:
-            palette = load_yaml(file)
-            palettes[file.stem] = GlobalPalette(name=file.stem, path=file, **palette)
-        except Exception as e:
-            log.exception(e)
-            log.error(f'Failed to load palette "{file.stem}"')
-    return palettes

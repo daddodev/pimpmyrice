@@ -1,6 +1,6 @@
 # Modules
 
-Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `module_manifest.py` (`load_manifest`, `save_manifest`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org.
+Code: `module.py` (`ModuleManager`), `module_utils.py` (`Module`, `OnEvents`, actions, `run_order`, cloning), `module_manifest.py` (`has_manifest`, `load_manifest`, `save_manifest`, `hash_templates`, `create_module_dir`), `migrations/module_migrations.py`. User docs in the website repository: `content/docs/config/module.mdx` and `guides/creating-modules.mdx`. Starter modules live in the `pimpmyrice-modules` GitHub org.
 
 ## Module files
 
@@ -40,9 +40,9 @@ scripts:
 4. builds `Module`. `Module`, `OnEvents` and every action reject unknown keys, and every action needs an `action:` key.
 5. warns when the module's `os` list lacks the current OS. `Module.compatible` is then false and `run_modules` skips it; `enabled` stays as the config says.
 
-`load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time.
+`load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time, and keeps a SHA-256 of each file in the module's `templates/` (`module_manifest.hash_templates`). `reload_module` compares the manifest and those hashes with the loaded module and reports `module_saved` only on a difference (`themes.md`, changes and reloads). `create_module`, `clone_module` into the modules folder and `rewrite_modules` report `module_saved`, and `delete_module` reports `module_deleted`.
 
-`save_manifest(module, module_dir)`, which `rewrite_modules` and `create_module` call, writes `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. The dump is then cleaned on the top level and in `on_events`: `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts go. An explicit `os: []` stays, since without it the module would load as compatible with every OS, and so does an empty action list inside `scripts`. `tests/test_module_manifest.py` saves a module that sets every field and loads it back equal; extend its `FULL` dict when you add a field to `Module`.
+`save_manifest(module, module_dir)`, which `rewrite_modules` and `create_module_dir` call, writes `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. The dump is then cleaned on the top level and in `on_events`: `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts go. An explicit `os: []` stays, since without it the module would load as compatible with every OS, and so does an empty action list inside `scripts`. `tests/test_module_manifest.py` saves a module that sets every field and loads it back equal; extend its `FULL` dict when you add a field to `Module`.
 
 ## Stages and `after`
 
@@ -109,7 +109,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 - `ModuleManager.install_module` clones, then runs `execute_init` for an official module. `ThemeManager.install_module`, which the CLI calls, then applies the current theme to that module alone when it is enabled, compatible and has apply actions.
 - `clone_module(source, out_dir)`, which `module clone --out` calls, only clones when `out_dir` is not `modules/`: no `disabled_modules` entry, no load, no warning, whatever the source.
 - `execute_init` runs `module_install`, then prepares each `file` action in `theme_apply`. It copies an existing target to `<target>.bkp`, keeping a `.bkp` that already exists, and symlinks `<target>.j2`, next to the target, to the module's template.
-- `create_module` checks the name and that the directory is free, saves the module as disabled, scaffolds one action of each lifecycle type and an `apply.py`, then runs `execute_init`.
+- `create_module` checks the name, saves the module as disabled, then calls `module_manifest.create_module_dir`, which refuses a taken path and writes one action of each lifecycle type and an `apply.py`, `module.yaml` last. When the folder cannot be created, the module leaves `disabled_modules` again if `create_module` added it. `create_module` then runs `execute_init`.
 - `delete_module` removes the module directory and its `disabled_modules` entry. The links and `.bkp` files from init stay.
 - Module names are one path component that does not start with `.` or `-` (`validate_module_name`).
 
@@ -134,4 +134,4 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 
 With `out_dir` set, as `pimp theme export` does, every stage runs only the actions with `runs_on_export` (`file`) and logs a warning for each other action. `ctx.output_path` maps a `file` target into `out_dir`. Stage 1 `python` actions do not run, so they cannot change the theme_dict. A target under the home directory keeps its path relative to it under `out_dir`; any other goes under `out_dir/_root/`, with the drive letter on Windows. A target that resolves outside `out_dir` raises, and so does a second write to the same output file.
 
-`export_theme` writes into `<out_dir>/<theme>_<mode>/`, which must not exist and must be a single path component, so a mode name with a separator raises. After the modules run it copies the wallpaper and writes `README.md` there; either one raises if a file action already wrote that file.
+`export_theme` writes into `<out_dir>/<theme>_<mode>/` (`theme_export.py`), which must not exist and must be a single path component, so a mode name with a separator raises. After the modules run it copies the wallpaper and writes `README.md` there; either one raises if a file action already wrote that file.
