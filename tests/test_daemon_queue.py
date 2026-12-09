@@ -309,3 +309,13 @@ async def test_a_client_that_stops_reading_is_dropped(
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(pending, 5)
     assert not log._clients
+
+    # shutdown ends a stream whose queue is full
+    full = log.follow(None)
+    pending = asyncio.ensure_future(anext(full))
+    await settle()
+    for _ in range(3):
+        log.publish(StylesChanged())
+    log.close()
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, 5)

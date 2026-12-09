@@ -111,9 +111,15 @@ class EventLog:
 
     def close(self) -> None:
         """End every client's stream."""
-        for queue in self._clients:
-            queue.put_nowait(None)
-        self._clients.clear()
+        for queue in list(self._clients):
+            self._drop(queue)
+
+    def _drop(self, queue: asyncio.Queue[bytes | None]) -> None:
+        """End a client's stream at once, dropping what it has not read."""
+        self._clients.discard(queue)
+        while not queue.empty():
+            queue.get_nowait()
+        queue.put_nowait(None)
 
     def publish(self, event: DaemonEvent) -> None:
         """
@@ -140,13 +146,9 @@ class EventLog:
             try:
                 queue.put_nowait(frame)
             except asyncio.QueueFull:
-                # A client that stopped reading. Its stream ends, and when it
-                # reconnects it gets `resync`, since the log no longer holds
-                # what it missed.
-                self._clients.discard(queue)
-                while not queue.empty():
-                    queue.get_nowait()
-                queue.put_nowait(None)
+                # A client that stopped reading. When it reconnects it gets
+                # `resync`, since the log no longer holds what it missed.
+                self._drop(queue)
 
     def _since(self, last_event_id: str) -> list[bytes]:
         """The kept events after `last_event_id`, or `resync` if some are gone."""
@@ -169,8 +171,8 @@ class EventLog:
         Returns:
             AsyncIterator[bytes]: Server-sent events.
         """
-        # one more than the log keeps, for the end of the stream
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue(_KEPT + 1)
+        # as many as the log keeps, which a replay may queue at once
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(_KEPT)
         if last_event_id is not None:
             for missed in self._since(last_event_id):
                 queue.put_nowait(missed)
