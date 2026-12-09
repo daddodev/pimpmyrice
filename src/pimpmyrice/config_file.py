@@ -168,11 +168,15 @@ def read_gui_config() -> dict[str, Any]:
 
     Returns:
         dict[str, Any]: The content of `gui_config.json`.
+
+    Raises:
+        FileNotFoundError: If the file is missing.
+        Exception: If it does not hold a JSON object.
     """
     try:
         text = GUI_CONFIG_FILE.read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise Exception(
+        raise FileNotFoundError(
             f'"{GUI_CONFIG_FILE}" not found: the pimp-gui module writes it'
         ) from None
     try:
