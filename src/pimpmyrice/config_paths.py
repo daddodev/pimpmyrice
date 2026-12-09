@@ -95,6 +95,8 @@ SERVER_ADDRESS_FILE = PIMP_RUNTIME_DIR / "server.json"
 TEMP_DOWNLOADS_DIR = PIMP_CACHE_DIR / "downloads"
 THUMBNAILS_DIR = PIMP_CACHE_DIR / "thumbnails"
 LOGS_DIR = PIMP_CACHE_DIR / "logs"
+# the packages modules list in python_dependencies, one directory per set
+PYTHON_PACKAGES_DIR = PIMP_CACHE_DIR / "python"
 
 # Remote repos
 REPOS_BASE_ADDR = "https://github.com/pimpmyrice-modules"

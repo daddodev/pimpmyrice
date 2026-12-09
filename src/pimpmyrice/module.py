@@ -13,6 +13,7 @@ from pimpmyrice.config_paths import (
     MODULES_DIR,
     REPOS_BASE_ADDR,
 )
+from pimpmyrice.logger import current_module
 from pimpmyrice.module_manifest import load_manifest, save_manifest
 from pimpmyrice.module_utils import (
     FileAction,
@@ -23,7 +24,8 @@ from pimpmyrice.module_utils import (
     PythonAction,
     ShellAction,
 )
-from pimpmyrice.progress import ProgressSink, no_progress
+from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
+from pimpmyrice.python_packages import install_packages
 from pimpmyrice.results import ModuleListResult, ModuleSummary
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked, not_found
 
@@ -51,6 +53,11 @@ class ModuleManager:
         """
         self.config_file = config_file
         self.modules: dict[str, Module] = {}
+        # Disabled modules whose packages a script or init installed in this
+        # process, with the requirements they had then. They stay in every
+        # later set, so the daemon never activates a set that leaves out a
+        # script that may still be running.
+        self._kept: dict[str, list[str]] = {}
         config_file.on_disabled_change(self._apply_disabled)
         self.load_modules()
 
@@ -156,7 +163,21 @@ class ModuleManager:
                     f"no modules to run!\nSee {REPOS_BASE_ADDR} for available modules"
                 )
 
+            # A module that fails to install is left out of the run, which
+            # must not hide a cycle that runs no module at all.
+            mutils.run_order({name: m.after for name, m in modules.items()})
+
+            # an export runs no python actions
+            not_installed = (
+                await self._install_for_run(modules, progress)
+                if out_dir is None
+                else {}
+            )
+            for name in not_installed:
+                modules.pop(name)
+
             ran = await mutils.run_stages(modules, theme_dict, out_dir, progress)
+            ran |= not_installed
             modules_state = {name: ran.get(name, ModuleState.SKIPPED) for name in names}
 
             completed = skipped = failed = 0
@@ -178,6 +199,78 @@ class ModuleManager:
                 log.debug(f"{name}: {state.name}")
 
             return modules_state
+
+    def python_requirements(self, extra: Module | None = None) -> list[str]:
+        """
+        The python_dependencies of every enabled, compatible module.
+
+        Disabled modules whose packages a script or init installed in this
+        process count too, until their requirements change.
+
+        Args:
+            extra (Module | None): A module to count even when disabled, such
+                as one being initialized or running a script.
+
+        Returns:
+            list[str]: Sorted, unique requirements.
+        """
+        modules = [
+            m
+            for name, m in self.modules.items()
+            if m.compatible
+            and (m.enabled or self._kept.get(name) == m.python_dependencies)
+        ]
+        if extra:
+            modules.append(extra)
+        return sorted({r for m in modules for r in m.python_dependencies})
+
+    async def install_python_packages(self, module: Module) -> None:
+        """
+        Install the requirements in use, when `module` lists some.
+
+        Args:
+            module (Module): The module about to run Python code.
+
+        Returns:
+            None
+        """
+        if not module.python_dependencies:
+            return
+        await install_packages(self.python_requirements(module))
+        if not module.enabled:
+            self._kept[module.name] = list(module.python_dependencies)
+
+    async def _install_for_run(
+        self, modules: dict[str, Module], progress: ProgressSink
+    ) -> dict[str, ModuleState]:
+        """
+        Install the requirements in use before an apply.
+
+        Args:
+            modules (dict[str, Module]): The modules about to run.
+            progress (ProgressSink): Gets the progress of modules that fail.
+
+        Returns:
+            dict[str, ModuleState]: The modules that list requirements, as
+                failed, when the install failed. Otherwise empty.
+        """
+        needing = [name for name, m in modules.items() if m.python_dependencies]
+        if not needing:
+            return {}
+        try:
+            await install_packages(self.python_requirements())
+        except Exception as e:
+            log.debug("exception:", exc_info=e)
+            for name in needing:
+                progress(ModuleProgress(module=name, status="started"))
+                token = current_module.set(name)
+                try:
+                    log.error(str(e))
+                finally:
+                    current_module.reset(token)
+                progress(ModuleProgress(module=name, status="failed", error=str(e)))
+            return {name: ModuleState.FAILED for name in needing}
+        return {}
 
     async def run_module_script(
         self,
@@ -204,6 +297,7 @@ class ModuleManager:
             raise not_found("module", module_name, self.modules)
 
         module = self.modules[module_name]
+        await self.install_python_packages(module)
         await module.execute_script(script, tm, *args, **kwargs)
 
     async def rewrite_modules(
@@ -327,6 +421,7 @@ class ModuleManager:
         if not official:
             return name
 
+        await self.install_python_packages(self.modules[name])
         await self.modules[name].execute_init()
 
         log.info(f'module "{name}" installed')
@@ -437,6 +532,7 @@ class ModuleManager:
             raise not_found("module", module_name, self.modules)
 
         module = self.modules[module_name]
+        await self.install_python_packages(module)
         await module.execute_init()
 
     async def delete_module(self, module_name: str) -> None:
