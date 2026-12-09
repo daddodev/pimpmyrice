@@ -151,7 +151,10 @@ def dump_theme(theme: Theme) -> dict[str, Any]:
     if dump["wallpaper"].get("focus") == {"x": "50%", "y": "50%"}:
         dump["wallpaper"].pop("focus")
 
-    if not dump["tags"]:
+    # tags are a set, so sort them to write the same file on every save
+    if dump["tags"]:
+        dump["tags"] = sorted(dump["tags"])
+    else:
         dump.pop("tags")
 
     dump.pop("last_modified")

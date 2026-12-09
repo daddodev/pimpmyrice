@@ -63,7 +63,7 @@ def test_a_saved_theme_reads_back_the_same(store: ThemeStore, tmp_path: Path) ->
     assert read_theme(theme_dir).model_dump(exclude=exclude) == loaded.model_dump(
         exclude=exclude
     )
-    assert set(first["tags"]) == {"a", "b"}
+    assert first["tags"] == ["a", "b"]
     assert "wallpaper" not in first["modes"]["dark"]
     assert first["wallpaper"] == {
         "path": EXAMPLE.name,
