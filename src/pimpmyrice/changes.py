@@ -23,8 +23,10 @@ class Applied(BaseModel):
     theme: str
     mode: str
     palette: Palette
-    # the modules the apply was limited to, empty for every module
+    # the modules the apply was limited to and the ones it left out; both
+    # empty for every enabled module
     modules: list[str] = []
+    exclude_modules: list[str] = []
 
 
 class ConfigChanged(BaseModel):

@@ -596,7 +596,8 @@ class ThemeManager:
             if not self.config.theme:
                 raise Exception("No current theme")
             theme_name = self.config.theme
-        elif theme_name not in self.themes:
+        # the current theme too: a reload drops a theme whose folder is gone
+        if theme_name not in self.themes:
             raise not_found("theme", theme_name, self.themes)
 
         # config.mode keeps the requested mode when the theme lacks it
@@ -649,6 +650,7 @@ class ThemeManager:
                     mode=mode_name,
                     palette=palette,
                     modules=include_modules or [],
+                    exclude_modules=exclude_modules or [],
                 )
             )
 
@@ -1009,7 +1011,7 @@ class ThemeManager:
             if not self.config.theme:
                 raise Exception("no theme set")
             theme_name = self.config.theme
-        elif theme_name not in self.themes:
+        if theme_name not in self.themes:
             raise not_found("theme", theme_name, self.themes)
 
         theme = self.themes[theme_name]

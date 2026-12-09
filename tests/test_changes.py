@@ -150,6 +150,13 @@ async def test_apply_reports_the_theme_mode_palette_and_modules(
     await tm.apply_theme("chg_odd", include_modules=["chg_ok"])
     assert changes.take() == [ConfigChanged()]
 
+    await tm.apply_theme(
+        "chg_apply", include_modules=["chg_ok"], exclude_modules=["chg_boom"]
+    )
+    reported = changes.take()[-1]
+    assert isinstance(reported, Applied)
+    assert (reported.modules, reported.exclude_modules) == (["chg_ok"], ["chg_boom"])
+
     # nothing applied: the config stays and no apply is reported
     with pytest.raises(CommandFailed):
         await tm.apply_theme("chg_apply", include_modules=["chg_boom"])
@@ -216,11 +223,16 @@ async def test_reload_theme_reports_only_a_difference(
     assert tm.themes["chg_reload"].tags == {"edited"}
     assert changes.take() == [ThemeSaved(name="chg_reload")]
 
+    tm.config_file.save_theme_and_mode("chg_reload", "dark")
+    changes.take()
     shutil.rmtree(THEMES_DIR / "chg_reload")
     assert tm.reload_theme("chg_reload") is True
     assert tm.reload_theme("chg_reload") is False
     assert "chg_reload" not in tm.themes
     assert changes.take() == [ThemeDeleted(name="chg_reload")]
+    # the config keeps naming it, and applying it fails like any missing name
+    with pytest.raises(Exception, match='theme "chg_reload" not found'):
+        await tm.apply_theme()
 
 
 @pytest.mark.asyncio
