@@ -83,7 +83,7 @@ A command that waits gets `queued` on its stream. `run_modules` still takes `cor
 
 ### Events
 
-`ThemeManager` reports its changes to `DaemonContext._on_change`, which sends each to the event log, whatever started the command. The queue adds `command_queued`, `command_started`, `progress` and `command_finished` (`ok`, `failed` or `replaced`), each with the command's id, type and source (`cli`, `app` or `watcher`). Log records go only to the command's own stream. Event ids are `<start time in ms>-<n>`. The log keeps the last 1000. A client that reconnects with a `Last-Event-ID` of this run gets what it missed; one with an older or unknown id gets `resync` with the newest id. A client without an id gets only new events. A comment line every 30 s closes connections to clients that went away. Clients ignore types they do not know.
+`ThemeManager` reports its changes to `DaemonContext._on_change`, which sends each to the event log, whatever started the command. The queue adds `command_queued`, `command_started`, `progress` and `command_finished` (`ok`, `failed` or `replaced`), each with the command's id, type and source (`cli`, `app` or `watcher`). A command that raised or logged an error is `failed`, as `pimp` exits 1 for both. Log records go only to the command's own stream. Event ids are `<start time in ms>-<n>`. The log keeps the last 1000. A client that reconnects with a `Last-Event-ID` of this run gets what it missed; one with an older or unknown id gets `resync` with the newest id. A client without an id gets only new events. A comment line every 30 s closes connections to clients that went away. Clients ignore types they do not know.
 
 ### Watcher
 
@@ -92,7 +92,7 @@ A command that waits gets `queued` on its stream. `run_modules` still takes `cor
 | File | Then |
 | --- | --- |
 | `base_style.yaml` | apply the current theme |
-| the current theme's `theme.yaml`, or its folder | apply it, unless it is gone |
+| the current theme's `theme.yaml`, or its folder, or those of the theme a running `theme set` applies | apply it, unless it is gone |
 | another theme | nothing |
 | `styles/<name>.yaml`, `palettes/<name>.yaml` | apply when the current theme or mode names it with `from_global` (`ThemeManager.uses_global`) |
 | `palette_generators/*.py` | reload them, nothing else |

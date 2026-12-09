@@ -14,7 +14,7 @@ from pimpmyrice.daemon.queue import Client, CommandQueue, Job, Status
 from pimpmyrice.daemon.watcher import watch_config
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
-from pimpmyrice.logger import request_id
+from pimpmyrice.logger import ContextFilter, request_id
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import ErrorEvent, ProgressEvent, ResultEvent
 from pimpmyrice.theme import ThemeManager
@@ -24,6 +24,21 @@ if TYPE_CHECKING:
     from pimpmyrice.daemon.tray import TrayIcon
 
 log = logging.getLogger(__name__)
+
+
+class _ErrorLog(logging.Handler):
+    """
+    The commands that logged an error, by log key: `pimp` exits 1 for them,
+    so their `command_finished` says `failed`.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.addFilter(ContextFilter())
+        self.keys: set[str] = set()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.keys.add(getattr(record, "request_id", ""))
 
 
 class DaemonContext:
@@ -48,6 +63,7 @@ class DaemonContext:
         # reads, which skip the queue, and the watcher
         self._tasks: set[asyncio.Task[Any]] = set()
         self._stopping = False
+        self._errors = _ErrorLog()
         self._recolor_tray(self.tm.palette_for() if self.tm.config.theme else None)
 
     async def start(self, watch: bool = True) -> None:
@@ -61,6 +77,7 @@ class DaemonContext:
             None
         """
         self.events.start()
+        logging.getLogger().addHandler(self._errors)
         await asyncio.to_thread(remove_old_uploads)
         if watch:
             self._track(watch_config(self))
@@ -81,6 +98,7 @@ class DaemonContext:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.queue.stop()
         self.events.close()
+        logging.getLogger().removeHandler(self._errors)
 
     def submit(
         self, command: Command, source: Source, client: Client | None = None
@@ -130,8 +148,9 @@ class DaemonContext:
             return "failed"
         else:
             job.put(ResultEvent(result=result))
-            return "ok"
+            return "failed" if job.log_key in self._errors.keys else "ok"
         finally:
+            self._errors.keys.discard(job.log_key)
             request_id.reset(token)
             job.end()
 

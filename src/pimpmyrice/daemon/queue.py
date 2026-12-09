@@ -89,6 +89,11 @@ class CommandQueue:
         self._stopped = False
 
     @property
+    def running(self) -> Command | None:
+        """The command that runs now."""
+        return self._running.command if self._running is not None else None
+
+    @property
     def idle(self) -> bool:
         """Whether nothing runs or waits."""
         return self._running is None and not self._waiting

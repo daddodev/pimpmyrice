@@ -23,6 +23,7 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.daemon.event_log import DaemonEvent, GuiConfigChanged
+from pimpmyrice.daemon.queue import Job
 from pimpmyrice.daemon.watcher import reload_paths
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from tests.helpers import example_theme, palette, write_module
@@ -119,6 +120,22 @@ def test_an_edited_current_theme_applies_and_another_does_not(
         data = load_yaml(BASE_STYLE_FILE)
         del data["watch_key"]
         save_yaml(BASE_STYLE_FILE, data)
+    assert recorder.submitted == [c.Refresh()]
+
+
+def test_a_theme_edited_while_it_is_being_set_applies_again(
+    ctx: DaemonContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = Recorder(ctx, monkeypatch)
+    set_current(ctx, "watch_current")
+    ctx.tm.store.save(example_theme("watch_next"))
+    # `theme set watch_next` runs: the config names the old theme until it ends
+    running = Job(1, c.ThemeSet(theme="watch_next"), "cli")
+    monkeypatch.setattr(ctx.queue, "_running", running)
+    recorder.clear()
+
+    edit_theme_file("watch_next", tags=["edited"])
+    reload_paths(ctx, {THEMES_DIR / "watch_next" / "theme.yaml"})
     assert recorder.submitted == [c.Refresh()]
 
 

@@ -223,6 +223,20 @@ async def test_reads_skip_the_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     await ctx.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_command_that_logs_an_error_finishes_failed() -> None:
+    create_config_dirs()
+    ctx = DaemonContext(tray=None)
+    await ctx.start(watch=False)
+    try:
+        # `pimp` exits 1 for it, so clients of the events see it fail too
+        missing = c.TagsAdd(themes=["queue_missing"], tags=["x"])
+        assert await ctx._run(Job(1, missing, "cli")) == "failed"
+        assert await ctx._run(Job(2, c.ThemeList(), "cli")) == "ok"
+    finally:
+        await ctx.stop()
+
+
 def frames(chunks: list[bytes]) -> list[tuple[str, str]]:
     """The id and type of each server-sent event."""
     found = []

@@ -127,8 +127,12 @@ def _reload(ctx: DaemonContext, path: Path) -> str | None:
         name, *rest = path.relative_to(THEMES_DIR).parts
         # the theme folder itself, when moved in or out as a whole
         if rest in ([], ["theme.yaml"], ["theme.json"]):
+            # The running `theme set` built its theme_dict from the old file,
+            # and the config names its theme only once it ends.
+            running = ctx.queue.running
+            applying = running.theme if isinstance(running, c.ThemeSet) else None
             changed = tm.reload_theme(name)
-            if changed and name == current and name in tm.themes:
+            if changed and name in (current, applying) and name in tm.themes:
                 return _ALL
         return None
 
