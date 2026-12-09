@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pimpmyrice import commands as c
 from pimpmyrice.config_paths import (
@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # What a changed file asks for: nothing, an apply of the current theme, or
-# an apply limited to one module.
-_ALL = "all"
+# an apply limited to one module. No folder name holds a slash.
+_ALL = "/"
 
 
 async def watch_config(ctx: DaemonContext) -> None:
@@ -75,9 +75,11 @@ def reload_paths(ctx: DaemonContext, paths: set[Path]) -> None:
         None
     """
     applies: set[str] = set()
+    # a module reloads once per batch, which hashes all its templates
+    modules: set[str] = set()
     for path in sorted(paths):
         try:
-            if apply := _reload(ctx, path):
+            if apply := _reload(ctx, path, modules):
                 applies.add(apply)
         except Exception as e:
             log.debug("exception:", exc_info=e)
@@ -89,7 +91,7 @@ def reload_paths(ctx: DaemonContext, paths: set[Path]) -> None:
         ctx.submit(c.Refresh(modules=sorted(applies)), "watcher")
 
 
-def _reload(ctx: DaemonContext, path: Path) -> str | None:
+def _reload(ctx: DaemonContext, path: Path, modules: set[str]) -> str | None:
     """
     Reload what a changed path holds.
 
@@ -99,9 +101,13 @@ def _reload(ctx: DaemonContext, path: Path) -> str | None:
     """
     tm = ctx.tm
     current = tm.config.theme
+    # A running `theme set` built its theme_dict from the files before this
+    # change, and the config names its theme only once it ends.
+    running = ctx.queue.running
+    applying = running if isinstance(running, c.ThemeSet) else None
 
     if path == BASE_STYLE_FILE:
-        return _ALL if tm.reload_base_style() and current else None
+        return _ALL if tm.reload_base_style() and (current or applying) else None
     if path == CONFIG_FILE:
         # never applies: a dotfiles rebuild must not change the desktop
         tm.config_file.reload()
@@ -111,12 +117,17 @@ def _reload(ctx: DaemonContext, path: Path) -> str | None:
         return None
 
     if path.parent in (STYLES_DIR, PALETTES_DIR) and path.suffix == ".yaml":
-        if path.parent == STYLES_DIR:
+        kind: Literal["style", "palette"] = (
+            "style" if path.parent == STYLES_DIR else "palette"
+        )
+        if kind == "style":
             changed = tm.reload_style(path.stem)
-            used = tm.uses_global("style", path.stem)
         else:
             changed = tm.reload_palette(path.stem)
-            used = tm.uses_global("palette", path.stem)
+        used = tm.uses_global(kind, path.stem) or (
+            applying is not None
+            and tm.uses_global(kind, path.stem, applying.theme, applying.mode)
+        )
         return _ALL if changed and used else None
 
     if path.parent == PALETTE_GENERATORS_DIR and path.suffix == ".py":
@@ -127,18 +138,17 @@ def _reload(ctx: DaemonContext, path: Path) -> str | None:
         name, *rest = path.relative_to(THEMES_DIR).parts
         # the theme folder itself, when moved in or out as a whole
         if rest in ([], ["theme.yaml"], ["theme.json"]):
-            # The running `theme set` built its theme_dict from the old file,
-            # and the config names its theme only once it ends.
-            running = ctx.queue.running
-            applying = running.theme if isinstance(running, c.ThemeSet) else None
             changed = tm.reload_theme(name)
-            if changed and name in (current, applying) and name in tm.themes:
+            targets = (current, applying.theme if applying else None)
+            if changed and name in targets and name in tm.themes:
                 return _ALL
         return None
 
     if MODULES_DIR in path.parents:
         name, *rest = path.relative_to(MODULES_DIR).parts
-        if rest in ([], ["module.yaml"], ["module.json"]) or rest[0] == "templates":
+        relevant = rest in ([], ["module.yaml"], ["module.json"])
+        if (relevant or rest[0] == "templates") and name not in modules:
+            modules.add(name)
             if not tm.mm.reload_module(name):
                 return None
             module = tm.mm.modules.get(name)

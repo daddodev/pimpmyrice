@@ -178,16 +178,17 @@ def create_app(ctx: DaemonContext, token: str, watch: bool = True) -> Starlette:
 async def run_server(
     host: str = "127.0.0.1", port: int = 5000, tray: TrayIcon | None = None
 ) -> None:
-    token = load_token()
     ctx = DaemonContext(tray=tray)
-    app = create_app(ctx, token)
-
-    # without a timeout, a command still running would hold up `pimp daemon stop`
-    config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
-    logging.getLogger("uvicorn.access").addFilter(_NoQueryString())
-    server = _Server(config, ctx.events.close)
 
     with Lock(SERVER_PID_FILE):
+        # only the daemon that holds the lock makes the token, so a second
+        # start cannot replace the one the running daemon checks
+        app = create_app(ctx, load_token())
+        # without a timeout, a running command would hold up `pimp daemon stop`
+        config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
+        logging.getLogger("uvicorn.access").addFilter(_NoQueryString())
+        server = _Server(config, ctx.events.close)
+
         # Bind before writing the address, so that `pimp daemon start` cannot
         # take another program on the port for this daemon. uvicorn exits
         # here when the port is in use.

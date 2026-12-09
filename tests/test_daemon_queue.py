@@ -7,7 +7,7 @@ import pytest
 
 from pimpmyrice import commands as c
 from pimpmyrice.changes import PalettesChanged, StylesChanged
-from pimpmyrice.daemon import context
+from pimpmyrice.daemon import context, event_log
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.daemon.event_log import (
     CommandFinished,
@@ -290,3 +290,22 @@ async def test_a_reconnecting_client_gets_what_it_missed_or_resync() -> None:
     log.close()
     with pytest.raises(StopAsyncIteration):
         await anext(fresh)
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_stops_reading_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(event_log, "_KEPT", 3)
+    log = EventLog()
+    log.start()
+    stalled = log.follow(None)
+    pending = asyncio.ensure_future(anext(stalled))
+    await settle()
+    for _ in range(10):
+        log.publish(StylesChanged())
+
+    # its stream ends instead of holding every event, and a reconnect resyncs
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, 5)
+    assert not log._clients

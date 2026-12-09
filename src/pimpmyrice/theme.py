@@ -890,23 +890,31 @@ class ThemeManager:
         except Exception:
             return None
 
-    def uses_global(self, kind: Literal["style", "palette"], name: str) -> bool:
+    def uses_global(
+        self,
+        kind: Literal["style", "palette"],
+        name: str,
+        theme_name: str | None = None,
+        mode_name: str | None = None,
+    ) -> bool:
         """
-        Whether the current theme or mode names a global style or palette
-        with `from_global`, so that an apply reads it.
+        Whether a theme or its mode names a global style or palette with
+        `from_global`, so that an apply reads it.
 
         Args:
             kind (Literal["style", "palette"]): Which kind of global.
             name (str): Its name.
+            theme_name (str | None): Theme name. Defaults to the current one.
+            mode_name (str | None): Mode name. Defaults to the config's mode.
 
         Returns:
-            bool: Whether the current theme reads it, False with no theme set.
+            bool: Whether an apply of the theme reads it, False with no theme.
         """
-        theme = self.themes.get(self.config.theme or "")
+        theme = self.themes.get(theme_name or self.config.theme or "")
         if theme is None or not theme.modes:
             return False
         mode = theme.modes[
-            tutils.resolve_mode_name(theme, self.config.mode, warn=False)
+            tutils.resolve_mode_name(theme, mode_name or self.config.mode, warn=False)
         ]
         if kind == "palette":
             return isinstance(mode.palette, LinkPalette) and (

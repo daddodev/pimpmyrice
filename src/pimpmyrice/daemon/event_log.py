@@ -136,8 +136,17 @@ class EventLog:
         self._last += 1
         frame = _frame(f"{self._run}-{self._last}", event)
         self._kept.append((self._last, frame))
-        for queue in self._clients:
-            queue.put_nowait(frame)
+        for queue in list(self._clients):
+            try:
+                queue.put_nowait(frame)
+            except asyncio.QueueFull:
+                # A client that stopped reading. Its stream ends, and when it
+                # reconnects it gets `resync`, since the log no longer holds
+                # what it missed.
+                self._clients.discard(queue)
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(None)
 
     def _since(self, last_event_id: str) -> list[bytes]:
         """The kept events after `last_event_id`, or `resync` if some are gone."""
@@ -160,7 +169,8 @@ class EventLog:
         Returns:
             AsyncIterator[bytes]: Server-sent events.
         """
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        # one more than the log keeps, for the end of the stream
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(_KEPT + 1)
         if last_event_id is not None:
             for missed in self._since(last_event_id):
                 queue.put_nowait(missed)

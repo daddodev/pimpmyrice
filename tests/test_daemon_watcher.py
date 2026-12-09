@@ -128,7 +128,7 @@ def test_a_theme_edited_while_it_is_being_set_applies_again(
 ) -> None:
     recorder = Recorder(ctx, monkeypatch)
     set_current(ctx, "watch_current")
-    ctx.tm.store.save(example_theme("watch_next"))
+    ctx.tm.store.save(example_theme("watch_next", style={"from_global": "watch_style"}))
     # `theme set watch_next` runs: the config names the old theme until it ends
     running = Job(1, c.ThemeSet(theme="watch_next"), "cli")
     monkeypatch.setattr(ctx.queue, "_running", running)
@@ -136,7 +136,10 @@ def test_a_theme_edited_while_it_is_being_set_applies_again(
 
     edit_theme_file("watch_next", tags=["edited"])
     reload_paths(ctx, {THEMES_DIR / "watch_next" / "theme.yaml"})
-    assert recorder.submitted == [c.Refresh()]
+    # and a global style only that theme reads
+    save_yaml(STYLES_DIR / "watch_style.yaml", {"watch_key": "x"})
+    reload_paths(ctx, {STYLES_DIR / "watch_style.yaml"})
+    assert recorder.submitted == [c.Refresh(), c.Refresh()]
 
 
 def test_a_deleted_current_theme_is_dropped_without_an_apply(

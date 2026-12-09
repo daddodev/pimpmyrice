@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import logging
 import os
+import secrets
 import sys
 import time
 from copy import deepcopy
@@ -472,11 +473,17 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
 
     log.debug(f"generating thumbnail for {image_path}")
 
-    with Image.open(image_path) as img:
-        img.thumbnail((max_px, max_px))
-        img.save(thumb_path)
-
-    os.utime(thumb_path, ns=(image_stat.st_atime_ns, image_stat.st_mtime_ns))
+    # A temporary file renamed into place: the daemon may serve this
+    # thumbnail while an apply makes it. The suffix keeps the image format.
+    tmp = thumb_path.with_name(f".{secrets.token_hex(4)}.{thumb_path.name}")
+    try:
+        with Image.open(image_path) as img:
+            img.thumbnail((max_px, max_px))
+            img.save(tmp)
+        os.utime(tmp, ns=(image_stat.st_atime_ns, image_stat.st_mtime_ns))
+        os.replace(tmp, thumb_path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
     log.debug(f'thumbnail generated for "{image_path}"')
 

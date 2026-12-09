@@ -56,7 +56,10 @@ def save_upload(data: bytes) -> str:
         raise Exception(f"not an image: {e}") from e
 
     # Pillow writes some metadata from `info` on save, EXIF and XMP included.
-    # Only the color profile stays, since the colors depend on it.
+    # Only the color profile stays, since the colors depend on it, and a
+    # transparent color moves into an alpha channel.
+    if "transparency" in image.info:
+        image = image.convert("RGBA")
     icc_profile = image.info.get("icc_profile")
     image.info = {}
     options: dict[str, object] = {}
