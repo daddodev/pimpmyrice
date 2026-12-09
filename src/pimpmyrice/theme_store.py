@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
+from pimpmyrice.edit_args import child_path
 from pimpmyrice.files import load_yaml, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml, migrate_theme_dict
 from pimpmyrice.theme_utils import (
@@ -52,6 +53,11 @@ def _parse_style(style: dict[str, Any]) -> dict[str, Any]:
     if "from_global" in style:
         parsed["from_global"] = style["from_global"]
     return parsed
+
+
+def _has_theme_file(theme_dir: Path) -> bool:
+    """Whether a folder holds a theme.yaml, or a theme.json that reading migrates."""
+    return any((theme_dir / f).is_file() for f in ("theme.yaml", "theme.json"))
 
 
 def read_theme(path: Path) -> Theme:
@@ -271,11 +277,7 @@ class ThemeStore:
         themes: dict[str, Theme] = {}
 
         for directory in THEMES_DIR.iterdir():
-            if not (
-                (directory / "theme.yaml").is_file()
-                # migrated on load
-                or (directory / "theme.json").is_file()
-            ):
+            if not _has_theme_file(directory):
                 continue
 
             try:
@@ -290,6 +292,34 @@ class ThemeStore:
         log.debug(f"{len(themes)} themes loaded in {timer.elapsed:.4f} sec")
 
         self.themes = themes
+
+    def reload(self, name: str) -> bool:
+        """
+        Read a theme's folder again into `themes`, or drop the theme when the
+        folder holds none.
+
+        Args:
+            name (str): Theme name, its folder's name.
+
+        Returns:
+            bool: Whether `themes` changed. A theme that differs only in
+                `last_modified`, the file's mtime, which every save changes,
+                stays as loaded.
+        """
+        theme_dir = child_path(THEMES_DIR, name)
+        if not _has_theme_file(theme_dir):
+            return self.themes.pop(name, None) is not None
+
+        theme = read_theme(theme_dir)
+        loaded = self.themes.get(name)
+        if (
+            loaded is not None
+            and loaded.model_copy(update={"last_modified": theme.last_modified})
+            == theme
+        ):
+            return False
+        self.themes[name] = theme
+        return True
 
     def save(self, theme: Theme, old_name: str | None = None) -> str:
         """

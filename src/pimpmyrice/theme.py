@@ -1,14 +1,12 @@
 import asyncio
 import logging
 import random
-import shutil
-from importlib import resources
 from pathlib import Path
-from typing import Any, BinaryIO, Callable
+from typing import Any, Callable
 
 import rich.pretty
 
-from pimpmyrice import assets, schemas
+from pimpmyrice import schemas, style_files, theme_export
 from pimpmyrice import theme_utils as tutils
 from pimpmyrice.changes import (
     Applied,
@@ -20,22 +18,10 @@ from pimpmyrice.changes import (
     ThemeSaved,
     no_changes,
 )
-from pimpmyrice.colors import GlobalPalette, Palette, get_palettes, read_palette
+from pimpmyrice.colors import Palette
 from pimpmyrice.config_file import ConfigFile
-from pimpmyrice.config_paths import (
-    BASE_STYLE_FILE,
-    PALETTES_DIR,
-    STYLES_DIR,
-    THEMES_DIR,
-)
-from pimpmyrice.edit_args import child_path
 from pimpmyrice.exceptions import CommandFailed
-from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
-from pimpmyrice.migrations import (
-    migrate_json_files,
-    migrate_json_to_yaml,
-    migrate_style_dict,
-)
+from pimpmyrice.files import create_config_dirs, download_file
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
@@ -53,49 +39,12 @@ from pimpmyrice.theme_store import ThemeStore, read_theme
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
-    Style,
     Theme,
     get_palette_generators,
-    parse_colors_in_style,
 )
 from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
-
-
-def _read_style(file: Path) -> Style:
-    """
-    Read a global style file, migrating old syntax in place.
-
-    Args:
-        file (Path): `styles/<name>.yaml`.
-
-    Returns:
-        Style: The style, with its colors parsed.
-    """
-    style_data = load_yaml(file)
-    migrated = migrate_style_dict(style_data)
-    if migrated is not None:
-        log.info(f"migrating style '{file.stem}' to new syntax")
-        save_yaml(file, migrated)
-        style_data = migrated
-    return parse_colors_in_style(style_data)
-
-
-def _new_export_file(path: Path) -> BinaryIO:
-    """
-    Open a new file in an export, refusing one a file action already wrote.
-
-    Args:
-        path (Path): Output path.
-
-    Returns:
-        BinaryIO: The file, open for writing.
-    """
-    try:
-        return open(path, "xb")
-    except FileExistsError:
-        raise Exception(f'another file action already exported "{path}"') from None
 
 
 class ThemeManager:
@@ -120,9 +69,9 @@ class ThemeManager:
         timer = Timer()
         self._report = changes
         create_config_dirs()
-        self.base_style = self.get_base_style()
-        self.styles = self.get_styles()
-        self.palettes = self.get_palettes()
+        self.base_style = style_files.load_base_style()
+        self.styles = style_files.read_styles()
+        self.palettes = style_files.read_palettes()
         self.palette_generators = self.get_palette_generators()
         self.store = ThemeStore()
         self.store.load_all()
@@ -156,27 +105,6 @@ class ThemeManager:
         """
         return {tag for theme in self.themes.values() for tag in theme.tags}
 
-    @staticmethod
-    def get_base_style() -> dict[str, Any]:
-        """
-        Load the base style definition.
-
-        Returns:
-            dict[str, Any]: Base style content.
-        """
-        try:
-            migrate_json_to_yaml(BASE_STYLE_FILE)
-            if not BASE_STYLE_FILE.exists():
-                with resources.as_file(
-                    resources.files(assets) / "default_base_style.yaml"
-                ) as source:
-                    shutil.copy(source, BASE_STYLE_FILE)
-            base_style = load_yaml(BASE_STYLE_FILE)
-            return parse_colors_in_style(base_style)
-        except Exception:
-            log.error(f'failed loading "{BASE_STYLE_FILE}"')
-            raise
-
     async def save_base_style(
         self, base_style: dict[str, Any], progress: ProgressSink = no_progress
     ) -> None:
@@ -190,8 +118,7 @@ class ThemeManager:
         Returns:
             None
         """
-        save_yaml(BASE_STYLE_FILE, base_style)
-        self.base_style = parse_colors_in_style(base_style)
+        self.base_style = style_files.save_base_style(base_style)
         self._report(BaseStyleChanged())
         self._write_theme_schema()
         if self.config.theme:
@@ -206,10 +133,8 @@ class ThemeManager:
         Returns:
             bool: Whether the base style changed.
         """
-        if not BASE_STYLE_FILE.is_file():
-            return False
-        base_style = parse_colors_in_style(load_yaml(BASE_STYLE_FILE))
-        if base_style == self.base_style:
+        base_style = style_files.read_base_style()
+        if base_style is None or base_style == self.base_style:
             return False
         self.base_style = base_style
         self._report(BaseStyleChanged())
@@ -224,24 +149,6 @@ class ThemeManager:
             log.debug("exception:", exc_info=e)
             log.error(f"failed to generate the theme schema: {e}")
 
-    @staticmethod
-    def get_styles() -> dict[str, Style]:
-        """
-        Discover available styles.
-
-        Returns:
-            dict[str, Style]: Map of style name to style definition.
-        """
-        styles: dict[str, Style] = {}
-        migrate_json_files(STYLES_DIR)
-        for f in STYLES_DIR.glob("*.yaml"):
-            try:
-                styles[f.stem] = _read_style(f)
-            except Exception as e:
-                log.error(f'Failed to load style "{f.stem}": {e}')
-                continue
-        return styles
-
     def reload_style(self, name: str) -> bool:
         """
         Read `styles/<name>.yaml` again, or forget the style when it is gone.
@@ -252,12 +159,11 @@ class ThemeManager:
         Returns:
             bool: Whether the style changed.
         """
-        file = child_path(STYLES_DIR, name, ".yaml")
-        if not file.is_file():
+        style = style_files.read_style(name)
+        if style is None:
             if self.styles.pop(name, None) is None:
                 return False
         else:
-            style = _read_style(file)
             if self.styles.get(name) == style:
                 return False
             self.styles[name] = style
@@ -274,27 +180,16 @@ class ThemeManager:
         Returns:
             bool: Whether the palette changed.
         """
-        file = child_path(PALETTES_DIR, name, ".yaml")
-        if not file.is_file():
+        palette = style_files.read_palette(name)
+        if palette is None:
             if self.palettes.pop(name, None) is None:
                 return False
         else:
-            palette = read_palette(file)
             if self.palettes.get(name) == palette:
                 return False
             self.palettes[name] = palette
         self._report(PalettesChanged())
         return True
-
-    @staticmethod
-    def get_palettes() -> dict[str, GlobalPalette]:
-        """
-        Discover available global palettes.
-
-        Returns:
-            dict[str, GlobalPalette]: Map of palette name to palette.
-        """
-        return get_palettes()
 
     @staticmethod
     def get_palette_generators() -> dict[str, PaletteGeneratorType]:
@@ -337,28 +232,12 @@ class ThemeManager:
         Returns:
             bool: Whether the theme changed.
         """
-        theme_dir = child_path(THEMES_DIR, name)
-        if not (
-            (theme_dir / "theme.yaml").is_file()
-            # migrated on read
-            or (theme_dir / "theme.json").is_file()
-        ):
-            if self.themes.pop(name, None) is None:
-                return False
-            self._report(ThemeDeleted(name=name))
-            return True
-
-        theme = read_theme(theme_dir)
-        loaded = self.themes.get(name)
-        # last_modified is the file's mtime, which a save changes
-        if (
-            loaded is not None
-            and loaded.model_copy(update={"last_modified": theme.last_modified})
-            == theme
-        ):
+        if not self.store.reload(name):
             return False
-        self.themes[name] = theme
-        self._report(ThemeSaved(name=name))
+        if name in self.themes:
+            self._report(ThemeSaved(name=name))
+        else:
+            self._report(ThemeDeleted(name=name))
         return True
 
     async def generate_theme(
@@ -1072,11 +951,7 @@ class ThemeManager:
             self.themes[theme_name], mode_name or self.config.mode
         )
 
-        # a mode name is a key in theme.yaml, so it may hold a path separator
-        dump_dir = child_path(out_dir, f"{theme_name}_{mode_name}")
-
-        if dump_dir.exists():
-            raise Exception(f'directory "{dump_dir}" already exists')
+        dump_dir = theme_export.new_export_dir(out_dir, theme_name, mode_name)
 
         # TODO check success
         await self._run_theme(
@@ -1097,23 +972,7 @@ class ThemeManager:
             # should not happen
             raise Exception("wallpaper not found")
 
-        dump_dir.mkdir(parents=True, exist_ok=True)
-        with (
-            open(wp.path, "rb") as src,
-            _new_export_file(dump_dir / wp.path.name) as dst,
-        ):
-            shutil.copyfileobj(src, dst)
-
-        readme = f"""# "{theme_name}" {mode_name} theme dotfiles
-
-Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export`
-
-## Requirements:
-
-"""
-
-        with _new_export_file(dump_dir / "README.md") as f:
-            f.write(readme.encode())
+        theme_export.finish_export(dump_dir, theme_name, mode_name, wp.path)
 
         log.info(f'theme "{theme_name}" exported to {dump_dir}')
         return ExportResult(path=str(dump_dir))

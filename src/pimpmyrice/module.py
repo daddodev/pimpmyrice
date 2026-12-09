@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import hashlib
 import logging
-import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,15 +15,16 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.edit_args import child_path
 from pimpmyrice.logger import current_module
-from pimpmyrice.module_manifest import load_manifest, save_manifest
+from pimpmyrice.module_manifest import (
+    create_module_dir,
+    has_manifest,
+    hash_templates,
+    load_manifest,
+    save_manifest,
+)
 from pimpmyrice.module_utils import (
-    FileAction,
-    IfRunningAction,
     Module,
     ModuleState,
-    OnEvents,
-    PythonAction,
-    ShellAction,
 )
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
 from pimpmyrice.python_packages import install_packages
@@ -38,38 +37,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _LOCAL_HINT = f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
-
-
-def _has_manifest(module_dir: Path) -> bool:
-    return module_dir.is_dir() and (
-        (module_dir / "module.yaml").exists()
-        or (module_dir / "module.json").exists()  # migrated on load
-    )
-
-
-def _hash_templates(module_dir: Path) -> dict[str, str]:
-    """
-    Hash each file in a module's `templates/`.
-
-    Args:
-        module_dir (Path): Module folder.
-
-    Returns:
-        dict[str, str]: SHA-256 by path relative to `templates/`. Files
-            that cannot be read are left out.
-    """
-    templates = module_dir / "templates"
-    hashes: dict[str, str] = {}
-    if not templates.is_dir():
-        return hashes
-    for file in sorted(templates.rglob("*")):
-        try:
-            if file.is_file():
-                digest = hashlib.sha256(file.read_bytes()).hexdigest()
-                hashes[file.relative_to(templates).as_posix()] = digest
-        except OSError as e:
-            log.debug(f'failed to hash "{file}": {e!r}')
-    return hashes
 
 
 class ModuleManager:
@@ -116,7 +83,7 @@ class ModuleManager:
         timer = Timer()
 
         for module_dir in MODULES_DIR.iterdir():
-            if not _has_manifest(module_dir):
+            if not has_manifest(module_dir):
                 continue
             try:
                 self.load_module(module_dir)
@@ -138,7 +105,7 @@ class ModuleManager:
         """
         module = self._read_module(module_dir)
         self.modules[module.name] = module
-        self._template_hashes[module.name] = _hash_templates(module_dir)
+        self._template_hashes[module.name] = hash_templates(module_dir)
         log.debug(f'module "{module.name}" loaded')
 
     def _read_module(self, module_dir: Path) -> Module:
@@ -165,7 +132,7 @@ class ModuleManager:
                 appeared or went away.
         """
         module_dir = child_path(MODULES_DIR, name)
-        if not _has_manifest(module_dir):
+        if not has_manifest(module_dir):
             if self.modules.pop(name, None) is None:
                 return False
             self._template_hashes.pop(name, None)
@@ -173,7 +140,7 @@ class ModuleManager:
             return True
 
         module = self._read_module(module_dir)
-        hashes = _hash_templates(module_dir)
+        hashes = hash_templates(module_dir)
         if (
             self.modules.get(name) == module
             and self._template_hashes.get(name) == hashes
@@ -435,50 +402,14 @@ class ModuleManager:
         if module_name in self.modules:
             raise Exception(f'module "{module_name}" already present')
 
-        module = Module(
-            name=module_name,
-            on_events=OnEvents(
-                theme_apply=[
-                    IfRunningAction(
-                        program_name="someprogram",
-                    ),
-                    FileAction(
-                        target="{{MODULE_DIR}}/example_output/config",
-                    ),
-                    ShellAction(
-                        command="somecommand",
-                    ),
-                    PythonAction(
-                        py_file_path="apply.py",
-                        function_name="main",
-                    ),
-                ]
-            ),
-        )
-        module_path = MODULES_DIR / module.name
-        if os.path.lexists(module_path):
-            raise Exception(f'"{module_path}" already exists')
-
         # saved first, so the new module never runs before it is disabled
-        self.config_file.set_disabled(module_name, True)
-
+        added = self.config_file.set_disabled(module_name, True)
         try:
-            module_path.mkdir()
+            module_path = create_module_dir(module_name)
         except BaseException:
-            self.config_file.set_disabled(module_name, False)
+            if added:
+                self.config_file.set_disabled(module_name, False)
             raise
-        (module_path / "templates").mkdir()
-        (module_path / "files").mkdir()
-
-        save_manifest(module, module_path)
-
-        with open(module_path / "apply.py", "w", encoding="utf-8") as f:
-            f.write(
-                """async def main(theme_dict):
-    print(theme_dict.wallpaper.path)
-    print(theme_dict["wallpaper"].path)
-    print(theme_dict)"""
-            )
 
         self.load_module(module_path)
         self._report(ModuleSaved(name=module_name))

@@ -25,6 +25,7 @@ from pimpmyrice.files import load_yaml
 from pimpmyrice.migrations.json_migrations import migrate_json_to_yaml
 from pimpmyrice.progress import ProgressSink
 from pimpmyrice.results import ApplyResult, Result
+from pimpmyrice.style_files import load_base_style
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -219,7 +220,7 @@ class DaemonContext:
         try:
             if path == BASE_STYLE_FILE and event_type in {"modified", "created"}:
                 log.info("reloading the base style")
-                self.tm.base_style = self.tm.get_base_style()
+                self.tm.base_style = load_base_style()
                 if self.tm.config.theme:
                     await self.tm.apply_theme()
                     await self.emit_theme_applied()

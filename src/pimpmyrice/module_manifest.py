@@ -1,5 +1,7 @@
 """
-module.yaml, loaded into a `Module` and saved back.
+A module folder: its module.yaml, loaded into a `Module` and saved back,
+the hashes of its templates, and the starter folder `pimp module create`
+writes.
 
 Loading refuses a manifest that links outside its module folder, runs the
 migrations (module.json, old keys, wait_for, lowercase path variables and
@@ -9,22 +11,73 @@ original (tests/test_module_manifest.py), except `enabled`: that lives in
 config.yaml, and `ModuleManager.load_module` sets it.
 """
 
+import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Callable
 
 from pimpmyrice.config_paths import CLIENT_OS, MODULES_DIR, Os
-from pimpmyrice.files import load_yaml, save_yaml
+from pimpmyrice.files import load_yaml, save_yaml, write_atomic
 from pimpmyrice.migrations import (
     legacy_enabled,
     migrate_json_to_yaml,
     migrate_module_dict,
     migrate_module_enabled,
 )
-from pimpmyrice.module_utils import Module
+from pimpmyrice.module_utils import (
+    FileAction,
+    IfRunningAction,
+    Module,
+    OnEvents,
+    PythonAction,
+    ShellAction,
+)
 
 log = logging.getLogger(__name__)
+
+
+def has_manifest(module_dir: Path) -> bool:
+    """
+    Whether a folder holds a module.
+
+    Args:
+        module_dir (Path): Folder to check.
+
+    Returns:
+        bool: Whether it has a module.yaml, or a module.json that loading
+            migrates.
+    """
+    return module_dir.is_dir() and (
+        (module_dir / "module.yaml").exists() or (module_dir / "module.json").exists()
+    )
+
+
+def hash_templates(module_dir: Path) -> dict[str, str]:
+    """
+    Hash each file in a module's `templates/`, so a reload can tell whether
+    a template changed.
+
+    Args:
+        module_dir (Path): Module folder.
+
+    Returns:
+        dict[str, str]: SHA-256 by path relative to `templates/`. Files
+            that cannot be read are left out.
+    """
+    templates = module_dir / "templates"
+    hashes: dict[str, str] = {}
+    if not templates.is_dir():
+        return hashes
+    for file in sorted(templates.rglob("*")):
+        try:
+            if file.is_file():
+                digest = hashlib.sha256(file.read_bytes()).hexdigest()
+                hashes[file.relative_to(templates).as_posix()] = digest
+        except OSError as e:
+            log.debug(f'failed to hash "{file}": {e!r}')
+    return hashes
 
 
 def load_manifest(
@@ -153,3 +206,54 @@ def save_manifest(module: Module, module_dir: Path | None = None) -> None:
     save_yaml(
         (module_dir or MODULES_DIR / module.name) / "module.yaml", _clean_dump(dump)
     )
+
+
+_STARTER_APPLY = """async def main(theme_dict):
+    print(theme_dict.wallpaper.path)
+    print(theme_dict["wallpaper"].path)
+    print(theme_dict)"""
+
+
+def create_module_dir(name: str) -> Path:
+    """
+    Create a starter module in the modules folder: a module.yaml with an
+    example of each common action, empty `templates/` and `files/`, and the
+    apply.py its python action runs.
+
+    A failure removes the folder. module.yaml is written last, so a folder
+    the removal leaves behind holds no module.
+
+    Args:
+        name (str): Module name, a valid module name.
+
+    Returns:
+        Path: The module folder.
+
+    Raises:
+        Exception: If something already exists at that path.
+    """
+    module = Module(
+        name=name,
+        on_events=OnEvents(
+            theme_apply=[
+                IfRunningAction(program_name="someprogram"),
+                FileAction(target="{{MODULE_DIR}}/example_output/config"),
+                ShellAction(command="somecommand"),
+                PythonAction(py_file_path="apply.py", function_name="main"),
+            ]
+        ),
+    )
+    module_dir = MODULES_DIR / name
+    try:
+        module_dir.mkdir()
+    except FileExistsError:
+        raise Exception(f'"{module_dir}" already exists') from None
+    try:
+        (module_dir / "templates").mkdir()
+        (module_dir / "files").mkdir()
+        write_atomic(module_dir / "apply.py", _STARTER_APPLY)
+        save_manifest(module, module_dir)
+    except BaseException:
+        shutil.rmtree(module_dir, ignore_errors=True)
+        raise
+    return module_dir

@@ -1,6 +1,6 @@
 # Themes
 
-Code: `theme.py` (`ThemeManager`), `theme_utils.py` (models, `gen_theme_dict`, `resolve_refs`, `valid_theme_name`), `theme_store.py` (`ThemeStore`, `read_theme`, `dump_theme`, `import_image`), `template.py` (the style sandbox). User docs in the website repository: `content/docs/config/theme.mdx`, `style.mdx` and `theme_dict.mdx`.
+Code: `theme.py` (`ThemeManager`), `theme_utils.py` (models, `gen_theme_dict`, `resolve_refs`, `valid_theme_name`), `theme_store.py` (`ThemeStore`, `read_theme`, `dump_theme`, `import_image`), `style_files.py` (reads and saves `base_style.yaml`, global styles and global palettes), `theme_export.py` (the folder `theme export` writes), `template.py` (the style sandbox). User docs in the website repository: `content/docs/config/theme.mdx`, `style.mdx` and `theme_dict.mdx`.
 
 ## Theme files
 
@@ -28,7 +28,7 @@ modes:
 
 ## Loading and saving
 
-`theme_store.py` owns the themes folder. `ThemeStore` holds the loaded themes in `themes`, a plain dict that `ThemeManager.themes` returns and the daemon edits directly, and loads, saves and deletes them. `ThemeManager.parse_theme`, `save_theme`, `rename_theme` and `delete_theme` keep their signatures for the daemon and call the store. `save_theme` and `delete_theme` then move or clear `config.theme`.
+`theme_store.py` owns the themes folder. `ThemeStore` holds the loaded themes in `themes`, a plain dict that `ThemeManager.themes` returns and the daemon edits directly, and loads, reloads, saves and deletes them. `ThemeManager.parse_theme`, `save_theme`, `rename_theme` and `delete_theme` keep their signatures for the daemon and call the store. `save_theme` and `delete_theme` then move or clear `config.theme`.
 
 - `read_theme` migrates the file and old syntax (`config.md`), resolves wallpaper paths against the theme directory, parses colors in the theme and mode styles and sets `last_modified` from the file's mtime, in milliseconds.
 - `ThemeStore.save(theme, old_name)` first checks that every wallpaper exists. Without `old_name` it creates a directory under a free name. With an `old_name` that differs from `theme.name` it first copies outside images into the old directory, then renames the theme directory and its thumbnail directory. Otherwise it overwrites in place.
