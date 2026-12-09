@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 import rich.pretty
+from pydantic import ValidationError
 
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
@@ -617,10 +618,7 @@ class ThemeManager:
                 )
             progress(event)
 
-        # taken with no await before _run_theme builds the theme_dict, so it
-        # is the palette the modules get even if a reload changes the theme
-        palette = self.palette_for(theme_name, mode_name, palette_name)
-        states = await self._run_theme(
+        states, palette = await self._run_theme(
             theme_name,
             mode_name,
             palette_name=palette_name,
@@ -645,7 +643,6 @@ class ThemeManager:
             )
 
         self.config_file.save_theme_and_mode(theme_name, requested_mode)
-        # None only where building the theme_dict, and so the apply, failed
         if palette is not None:
             self._report(
                 Applied(
@@ -670,7 +667,7 @@ class ThemeManager:
         out_dir: Path | None = None,
         print_theme_dict: bool = False,
         progress: ProgressSink = no_progress,
-    ) -> dict[str, ModuleState]:
+    ) -> tuple[dict[str, ModuleState], Palette | None]:
         """
         Build the theme_dict and run the modules with it.
 
@@ -689,7 +686,9 @@ class ThemeManager:
             progress (ProgressSink): Gets each module's progress.
 
         Returns:
-            dict[str, ModuleState]: Final state of each module.
+            tuple[dict[str, ModuleState], Palette | None]: Final state of each
+                module, and the palette colors in the theme_dict, which
+                styles can override, or None when a style made them invalid.
         """
         try:
             theme_dict = tutils.gen_theme_dict(
@@ -710,13 +709,21 @@ class ThemeManager:
             pretty = rich.pretty.pretty_repr(theme_dict)
             log.info("generated theme_dict:\r\n" + pretty)
 
-        return await self.mm.run_modules(
+        # read before the modules run, since they get the theme_dict itself
+        palette: Palette | None
+        try:
+            palette = Palette.model_validate(theme_dict)
+        except ValidationError:
+            palette = None
+
+        states = await self.mm.run_modules(
             theme_dict,
             include_modules=include_modules,
             exclude_modules=exclude_modules,
             out_dir=out_dir,
             progress=progress,
         )
+        return states, palette
 
     async def set_random_theme(
         self,

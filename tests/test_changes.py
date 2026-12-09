@@ -15,6 +15,7 @@ from pimpmyrice.changes import (
     ThemeDeleted,
     ThemeSaved,
 )
+from pimpmyrice.colors import Color
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     MODULES_DIR,
@@ -128,14 +129,20 @@ async def test_tags_save_a_theme_once_and_only_when_they_change(
 async def test_apply_reports_the_theme_mode_palette_and_modules(
     tm: ThemeManager, changes: Recorder
 ) -> None:
-    await tm.save_theme(example_theme("chg_apply"))
+    # a style can override palette colors, and the modules get its color
+    await tm.save_theme(example_theme("chg_apply", style={"normal": {"bg": "#ff0000"}}))
     tm.mm.load_module(write_module("chg_ok"))
     tm.mm.load_module(write_module("chg_boom", "boom"))
     changes.take()
 
     await tm.apply_theme("chg_apply", include_modules=["chg_ok"])
 
-    assert changes.take() == [ConfigChanged(), applied("chg_apply", ["chg_ok"])]
+    expected = palette()
+    expected.normal.bg = Color("#ff0000")
+    assert changes.take() == [
+        ConfigChanged(),
+        Applied(theme="chg_apply", mode="dark", palette=expected, modules=["chg_ok"]),
+    ]
 
     # nothing applied: the config stays and no apply is reported
     with pytest.raises(CommandFailed):
