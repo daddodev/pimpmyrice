@@ -126,6 +126,30 @@ async def test_tags_save_a_theme_once_and_only_when_they_change(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_tag_save_leaves_the_theme_for_a_retry(
+    tm: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pimpmyrice import theme_store
+
+    await tm.save_theme(example_theme("chg_retry", tags={"a"}))
+
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(theme_store, "save_yaml", fail)
+    with pytest.raises(OSError):
+        await tm.add_tags(["chg_retry"], {"b"})
+    with pytest.raises(OSError):
+        await tm.remove_tags(["chg_retry"], {"a"})
+    assert tm.themes["chg_retry"].tags == {"a"}
+
+    monkeypatch.undo()
+    await tm.add_tags(["chg_retry"], {"b"})
+    await tm.remove_tags(["chg_retry"], {"a"})
+    assert load_yaml(THEMES_DIR / "chg_retry" / "theme.yaml")["tags"] == ["b"]
+
+
+@pytest.mark.asyncio
 async def test_apply_reports_the_theme_mode_palette_and_modules(
     tm: ThemeManager, changes: Recorder
 ) -> None:

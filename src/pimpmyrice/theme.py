@@ -726,8 +726,11 @@ class ThemeManager:
             if not added:
                 continue
 
-            theme.tags |= added
-            await self.save_theme(theme, theme.name)
+            # a copy, so a failed save leaves the loaded theme as it was and
+            # a retry saves again
+            updated = theme.model_copy(deep=True)
+            updated.tags |= added
+            await self.save_theme(updated, theme.name)
             for tag in sorted(added):
                 log.info(f'tag "{tag}" added to theme "{theme.name}"')
 
@@ -755,8 +758,10 @@ class ThemeManager:
             if not removed:
                 continue
 
-            theme.tags -= removed
-            await self.save_theme(theme, theme.name)
+            # a copy, so a failed save leaves the loaded theme as it was
+            updated = theme.model_copy(deep=True)
+            updated.tags -= removed
+            await self.save_theme(updated, theme.name)
             for tag in sorted(removed):
                 log.info(f'tag "{tag}" removed from theme "{theme.name}"')
 
