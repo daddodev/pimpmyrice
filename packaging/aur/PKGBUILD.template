@@ -24,11 +24,9 @@ depends=(
     "python-pydantic"
     "python-typing_extensions"
     # the daemon extra
-    "python-fastapi"
+    "python-starlette"
     "uvicorn"
-    # Arch's uvicorn leaves out the websocket backend the app connects to
-    "python-websockets"
-    "python-watchdog"
+    "python-watchfiles"
     "python-pystray"
     # installs the Python packages modules list in python_dependencies
     "uv"

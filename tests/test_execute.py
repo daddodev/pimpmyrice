@@ -255,17 +255,17 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
     ]
     assert {command.kind for command in reads} == {"read"}
 
-    full_applies = [
-        c.ThemeSet(theme="t"),
-        c.Random(),
-        c.Refresh(palette="p"),
-        c.ModeSet(mode="light"),
-    ]
+    full_applies = [c.ThemeSet(theme="t", palette="p"), c.Random()]
     assert {command.kind for command in full_applies} == {"full_apply"}
+    assert c.Refresh().kind == "refresh"
 
     writes = [
         c.ThemeSet(theme="t", modules=["kitty"]),
         c.Refresh(exclude_modules=["kitty"]),
+        # a refresh with options does what a waiting apply may not
+        c.Refresh(palette="p"),
+        c.Refresh(mode="light"),
+        c.ModeSet(mode="light"),
         c.ModeToggle(),
         c.ThemeExport(theme="t", out_dir="/tmp"),
         c.Gen(images=["a.png"], apply=True),

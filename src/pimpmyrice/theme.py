@@ -2,7 +2,7 @@ import asyncio
 import logging
 import random
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import rich.pretty
 
@@ -18,7 +18,7 @@ from pimpmyrice.changes import (
     ThemeSaved,
     no_changes,
 )
-from pimpmyrice.colors import Palette
+from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs, download_file
@@ -42,6 +42,7 @@ from pimpmyrice.theme_utils import (
     Theme,
     get_palette_generators,
 )
+from pimpmyrice.uploads import UPLOAD_PREFIX, upload_path
 from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
@@ -191,6 +192,15 @@ class ThemeManager:
         self._report(PalettesChanged())
         return True
 
+    def reload_palette_generators(self) -> None:
+        """
+        Load the palette generators again, built-in and in `palette_generators/`.
+
+        Returns:
+            None
+        """
+        self.palette_generators = self.get_palette_generators()
+
     @staticmethod
     def get_palette_generators() -> dict[str, PaletteGeneratorType]:
         """
@@ -251,7 +261,7 @@ class ThemeManager:
         Generate a theme from an image and optionally apply it.
 
         Args:
-            image (str): File path or URL.
+            image (str): File path, URL or `upload:<id>`.
             name (str | None): Theme name override. Defaults to None.
             tags (set[str] | None): Tags to set. Defaults to None.
             apply (bool): Apply after generation. Defaults to False.
@@ -262,6 +272,8 @@ class ThemeManager:
         if image.startswith(("http://", "https://")):
             file = await asyncio.to_thread(download_file, image)
             log.info(f'downloaded "{file.name}"')
+        elif image.startswith(UPLOAD_PREFIX):
+            file = upload_path(image)
         else:
             file = Path(image)
 
@@ -877,6 +889,30 @@ class ThemeManager:
             return tutils.resolve_palette(theme, mode_name, self.palettes, palette_name)
         except Exception:
             return None
+
+    def uses_global(self, kind: Literal["style", "palette"], name: str) -> bool:
+        """
+        Whether the current theme or mode names a global style or palette
+        with `from_global`, so that an apply reads it.
+
+        Args:
+            kind (Literal["style", "palette"]): Which kind of global.
+            name (str): Its name.
+
+        Returns:
+            bool: Whether the current theme reads it, False with no theme set.
+        """
+        theme = self.themes.get(self.config.theme or "")
+        if theme is None or not theme.modes:
+            return False
+        mode = theme.modes[
+            tutils.resolve_mode_name(theme, self.config.mode, warn=False)
+        ]
+        if kind == "palette":
+            return isinstance(mode.palette, LinkPalette) and (
+                mode.palette.from_global == name
+            )
+        return name in (theme.style.get("from_global"), mode.style.get("from_global"))
 
     async def show_theme(
         self, theme_name: str | None = None, mode_name: str | None = None

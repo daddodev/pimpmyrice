@@ -40,7 +40,7 @@ modes:
 
 ## Changes and reloads
 
-`ThemeManager(changes)` takes a `ChangeSink` (`changes.py`) and passes it to its `ConfigFile` and `ModuleManager`. The default drops every change. The current daemon passes none and sends its own websocket events; the daemon rewrite forwards the changes to its clients. A change names what changed and carries no content, except `applied`.
+`ThemeManager(changes)` takes a `ChangeSink` (`changes.py`) and passes it to its `ConfigFile` and `ModuleManager`. The default drops every change. The daemon sends each change to the clients of `/v1/events`. A change names what changed and carries no content, except `applied`.
 
 - `save_theme` reports `theme_saved`, and a rename reports `theme_deleted` for the old name first. `delete_theme` reports `theme_deleted`. `add_tags` and `remove_tags` save a theme once, and only when its tags change.
 - `apply_theme` reports `applied` once `config.yaml` is saved, with the theme, the resolved mode, `include_modules`, `exclude_modules` and the palette the modules got: the palette keys of the theme_dict, which styles can override. A style that makes them an invalid palette leaves the change out. An apply in which every module failed reports nothing. `export_theme` and `install_module` do not call `apply_theme`, so they report no `applied`.

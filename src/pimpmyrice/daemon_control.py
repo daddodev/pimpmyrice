@@ -8,6 +8,7 @@ works, and says what to install, without the daemon extra.
 from __future__ import annotations
 
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -20,6 +21,7 @@ from typing import Any, NoReturn
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from pimpmyrice.config_paths import (
+    DAEMON_TOKEN_FILE,
     LOGS_DIR,
     PIMP_RUNTIME_DIR,
     SERVER_ADDRESS_FILE,
@@ -33,11 +35,12 @@ DEFAULT_PORT = 5000
 DAEMON_LOG_FILE = LOGS_DIR / "daemon.log"
 
 # the packages of the daemon extra that the daemon cannot run without
-_REQUIRED = ("fastapi", "uvicorn", "watchdog")
+_REQUIRED = ("starlette", "uvicorn", "watchfiles")
 _INSTALL_HINT = (
     "the daemon needs the daemon extra: run "
     '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
 )
+RESTART_HINT = "run `pimp daemon restart`"
 _ADDRESS_TIMEOUT = 2.0
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
@@ -106,6 +109,74 @@ def read_address(pid: int) -> DaemonAddress | None:
     return address if address.pid == pid else None
 
 
+def version_mismatch(daemon_version: str, client_version: str) -> str:
+    """
+    The error for a daemon that runs another core version than `pimp`.
+
+    Args:
+        daemon_version (str): The daemon's core version.
+        client_version (str): The client's core version.
+
+    Returns:
+        str: The message, with the restart hint.
+    """
+    return (
+        f"the daemon runs pimpmyrice {daemon_version} and this pimp "
+        f"{client_version}: {RESTART_HINT}"
+    )
+
+
+def read_token() -> str:
+    """
+    The token the daemon checks on every request.
+
+    Returns:
+        str: The token.
+
+    Raises:
+        Exception: If the file is missing or empty, as with a daemon older
+            than the token.
+    """
+    try:
+        token = DAEMON_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        token = ""
+    if not token:
+        raise Exception(
+            f'the daemon wrote no token to "{DAEMON_TOKEN_FILE}": {RESTART_HINT}'
+        )
+    return token
+
+
+def load_token() -> str:
+    """
+    The daemon's token, created on its first run and kept across restarts.
+
+    Returns:
+        str: The token.
+    """
+    try:
+        token = read_token()
+    except Exception:
+        pass
+    else:
+        if sys.platform != "win32":
+            # only this user may read it, even if the file was copied in
+            os.chmod(DAEMON_TOKEN_FILE, 0o600)
+        return token
+
+    token = secrets.token_urlsafe(32)
+    DAEMON_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DAEMON_TOKEN_FILE.with_name(f".{DAEMON_TOKEN_FILE.name}.{os.getpid()}.tmp")
+    # a new file, so a leftover one cannot keep a wider mode
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token)
+    os.replace(tmp, DAEMON_TOKEN_FILE)
+    return token
+
+
 def connect_host(host: str) -> str:
     """
     The host a client on this machine connects to, for a daemon bound to `host`.
@@ -164,7 +235,7 @@ def daemon_address() -> tuple[str, int]:
         if time.monotonic() >= deadline:
             raise Exception(
                 f"the daemon (pid {pid}) has written no address: "
-                "if it is the old pimp-daemon, run `pimp daemon restart`"
+                f"if it is the old pimp-daemon, {RESTART_HINT}"
             )
         time.sleep(0.05)
 

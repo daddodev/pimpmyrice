@@ -18,10 +18,15 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 # How the daemon queues a command:
 # - "read" changes nothing and skips the queue.
 # - "write" waits for the commands before it.
-# - "full_apply" waits too, and while one runs, a newer one replaces the one
-#   waiting. Applies limited to some modules and `mode toggle` are writes: a
-#   newer apply does not do what they would have done.
-CommandKind = Literal["read", "write", "full_apply"]
+# - "full_apply", `theme set` or `random` for every module, waits too, and
+#   replaces a full apply or refresh that waits: the newer one applies what
+#   the user asked last.
+# - "refresh", a bare `refresh`, waits too, and is dropped while a full apply
+#   or refresh waits, which applies the current files anyway.
+# `mode set`, `mode toggle`, a refresh with options and applies limited to
+# some modules are writes: a newer apply does not do what they would have
+# done.
+CommandKind = Literal["read", "write", "full_apply", "refresh"]
 
 
 class _Command(BaseModel):
@@ -70,6 +75,10 @@ class Random(_Apply):
 
 class Refresh(_Apply):
     command: Literal["refresh"] = "refresh"
+
+    @property
+    def kind(self) -> CommandKind:
+        return "refresh" if self == Refresh() else "write"
 
 
 class ThemeExport(ApplyOptions):
@@ -121,10 +130,6 @@ class ThemeShow(_Read):
 class ModeSet(_Command):
     command: Literal["mode set"] = "mode set"
     mode: str
-
-    @property
-    def kind(self) -> CommandKind:
-        return "full_apply"
 
 
 class ModeToggle(_Command):

@@ -99,6 +99,11 @@ THUMBNAILS_DIR = PIMP_CACHE_DIR / "thumbnails"
 LOGS_DIR = PIMP_CACHE_DIR / "logs"
 # the packages modules list in python_dependencies, one directory per set
 PYTHON_PACKAGES_DIR = PIMP_CACHE_DIR / "python"
+# images the app sends for `gen`, kept for an hour
+UPLOADS_DIR = PIMP_CACHE_DIR / "uploads"
+# the token every daemon request carries. Not in the config directory, which
+# is often a public dotfiles repository.
+DAEMON_TOKEN_FILE = PIMP_CACHE_DIR / "daemon_token"
 
 # Remote repos
 REPOS_BASE_ADDR = "https://github.com/pimpmyrice-modules"
