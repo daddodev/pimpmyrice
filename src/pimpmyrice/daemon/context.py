@@ -200,8 +200,8 @@ class DaemonContext:
         return {"event": "theme_generated", "config": self.to_json(self.tm.config)}
 
     async def save_base_style(self, keywords: dict[str, Any]) -> dict[str, str]:
+        # applies the current theme
         await self.tm.save_base_style(keywords)
-        await self.tm.apply_theme()
         await self.emit_theme_applied()
         return {"status": "success", "message": "Base style updated successfully"}
 

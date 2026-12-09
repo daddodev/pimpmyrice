@@ -7,6 +7,7 @@ daemon alike.
 
 from __future__ import annotations
 
+import json
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,19 @@ from typing_extensions import assert_never
 
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
-from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.config_paths import GUI_CONFIG_FILE, MODULES_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
-from pimpmyrice.results import GenResult, InfoResult, Result
+from pimpmyrice.results import (
+    BaseStyleResult,
+    ConfigResult,
+    GenResult,
+    GuiConfigResult,
+    InfoResult,
+    Result,
+)
 from pimpmyrice.theme import ThemeManager
-from pimpmyrice.theme_utils import resolve_mode_name
+from pimpmyrice.theme_utils import dump_style, resolve_mode_name
 
 
 def _apply_kwargs(options: c.ApplyOptions) -> dict[str, Any]:
@@ -165,9 +173,45 @@ async def execute(
             )
         case c.Info():
             return info(tm)
+        case c.ThemeGet():
+            return await tm.get_themes(command.names)
+        case c.ThemeStyleSet():
+            await tm.save_theme_style(command.theme, command.style, progress)
+        case c.ConfigGet():
+            return ConfigResult(config=tm.config.model_dump(mode="json"))
+        case c.BaseStyleGet():
+            return BaseStyleResult(style=dump_style(tm.base_style))
+        case c.BaseStyleSet():
+            await tm.save_base_style(command.style, progress)
+        case c.ModuleGet():
+            return await tm.mm.get_modules(command.names)
+        case c.GuiConfigGet():
+            return gui_config()
         case _:
             assert_never(command)
     return None
+
+
+def gui_config() -> GuiConfigResult:
+    """
+    The app's settings and colors, as the pimp-gui module last wrote them.
+
+    Returns:
+        GuiConfigResult: The content of `gui_config.json`.
+    """
+    try:
+        text = GUI_CONFIG_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Exception(
+            f'"{GUI_CONFIG_FILE}" not found: the pimp-gui module writes it'
+        ) from None
+    try:
+        config = json.loads(text)
+    except ValueError as e:
+        raise Exception(f'invalid JSON in "{GUI_CONFIG_FILE}": {e}') from e
+    if not isinstance(config, dict):
+        raise Exception(f'"{GUI_CONFIG_FILE}" does not hold a JSON object')
+    return GuiConfigResult(config=config)
 
 
 def info(tm: ThemeManager) -> InfoResult:

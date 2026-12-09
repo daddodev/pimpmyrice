@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Style values can use full Jinja logic (`{% if %}`, loops, filters), and a value can reference another value that is itself an expression
 - `#rgb` and `#rgba` shorthand colors
 - The default base style sets `style` and `weight` for `font.normal` and `font.mono`, which the starter templates read
+- Commands for the app on the daemon's `/v1/command`, without a `pimp` subcommand: `theme get`, `module get`, `config get`, `base style get` and `gui config get` return themes, modules, the config, the base style and `gui_config.json` as the pimp-gui module wrote it. `base style set` saves the base style and applies the current theme, and `theme style set` saves a theme's style and applies it when it is the current theme
+- `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
 
 ### Changed
 
@@ -84,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A module that fails or is skipped in one stage does not run its later stages
 - Event publishing moved from core to the daemon; `pimpmyrice.events` is removed
 - Development and release builds use `uv`; the release workflow takes its notes from this file and builds a macOS executable and `.dmg`
+- Wallpapers in the daemon's theme JSON have no `thumb` field, so listing 1000 themes no longer writes up to 1000 thumbnails in one request. Module templates can still read `wallpaper.thumb`
+- `ThemeManager.save_base_style` applies the current theme
+- `tags add` and `tags remove` save each theme once, and leave a theme whose tags do not change as it is
 
 ### Fixed
 

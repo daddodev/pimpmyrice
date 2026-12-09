@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 from typing import Iterator
@@ -5,19 +6,24 @@ from typing import Iterator
 import pytest
 
 from pimpmyrice import commands as c
-from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.config_paths import GUI_CONFIG_FILE, MODULES_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
+    BaseStyleResult,
+    ConfigResult,
     GenResult,
+    GuiConfigResult,
     InfoResult,
     ModuleListResult,
+    ModulesResult,
     NameListResult,
     ThemeListResult,
     ThemeShowResult,
+    ThemesResult,
 )
 from pimpmyrice.theme import ThemeManager
 from tests.helpers import EXAMPLE, example_theme, palette, write_module
@@ -172,3 +178,102 @@ async def test_gen_applies_the_last_theme_it_generated(tm: ThemeManager) -> None
     assert failed.value.result.themes == [name]
     assert failed.value.result.applied is not None
     assert failed.value.result.applied.theme == name == tm.config.theme
+
+
+@pytest.mark.asyncio
+async def test_app_reads_return_json_forms(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_get_b", tags={"x"}))
+    tm.store.save(example_theme("exec_get_a"))
+    add_module(tm, "exec_get_mod", "ok")
+
+    themes = await execute(tm, c.ThemeGet(names=["exec_get_b", "exec_get_a"]))
+    assert isinstance(themes, ThemesResult)
+    assert list(themes.themes) == ["exec_get_a", "exec_get_b"]
+    assert themes.themes["exec_get_b"]["tags"] == ["x"]
+    every = await execute(tm, c.ThemeGet())
+    assert isinstance(every, ThemesResult) and set(every.themes) == set(tm.themes)
+    with pytest.raises(Exception, match='did you mean "exec_get_a"'):
+        await execute(tm, c.ThemeGet(names=["exec_get_aa"]))
+
+    modules = await execute(tm, c.ModuleGet(names=["exec_get_mod"]))
+    assert isinstance(modules, ModulesResult)
+    assert modules.modules["exec_get_mod"]["enabled"] is True
+    assert "on_events" in modules.modules["exec_get_mod"]
+
+    config = await execute(tm, c.ConfigGet())
+    assert isinstance(config, ConfigResult)
+    assert config.config == tm.config.model_dump(mode="json")
+
+    base_style = await execute(tm, c.BaseStyleGet())
+    assert isinstance(base_style, BaseStyleResult)
+    # colors come back as strings, ready for JSON
+    json.dumps(base_style.style)
+
+
+@pytest.mark.asyncio
+async def test_gui_config_is_read_as_the_module_wrote_it(tm: ThemeManager) -> None:
+    GUI_CONFIG_FILE.unlink(missing_ok=True)
+    with pytest.raises(Exception, match="pimp-gui module writes it"):
+        await execute(tm, c.GuiConfigGet())
+
+    GUI_CONFIG_FILE.write_text('{"cssVars": {"background": "#000000"}}')
+    try:
+        first = await execute(tm, c.GuiConfigGet())
+        GUI_CONFIG_FILE.write_text('{"cssVars": {"background": "#ffffff"}}')
+        second = await execute(tm, c.GuiConfigGet())
+    finally:
+        GUI_CONFIG_FILE.unlink()
+
+    assert isinstance(first, GuiConfigResult) and isinstance(second, GuiConfigResult)
+    assert first.config["cssVars"]["background"] == "#000000"
+    assert second.config["cssVars"]["background"] == "#ffffff"
+    assert not GUI_CONFIG_FILE.with_suffix(".yaml").exists()
+
+
+@pytest.mark.asyncio
+async def test_style_set_commands_save_the_style(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_style"))
+
+    result = await execute(
+        tm, c.ThemeStyleSet(theme="exec_style", style={"accent": "#ff0000"})
+    )
+
+    assert result is None
+    assert str(tm.themes["exec_style"].style["accent"]) == "#ff0000"
+
+
+def test_commands_declare_how_the_daemon_queues_them() -> None:
+    reads = [
+        c.ThemeList(),
+        c.ThemeShow(),
+        c.TagsList(),
+        c.Info(),
+        c.ThemeGet(),
+        c.ConfigGet(),
+        c.ModuleGet(),
+        c.GuiConfigGet(),
+    ]
+    assert {command.kind for command in reads} == {"read"}
+
+    full_applies = [
+        c.ThemeSet(theme="t"),
+        c.Random(),
+        c.Refresh(palette="p"),
+        c.ModeSet(mode="light"),
+    ]
+    assert {command.kind for command in full_applies} == {"full_apply"}
+
+    writes = [
+        c.ThemeSet(theme="t", modules=["kitty"]),
+        c.Refresh(exclude_modules=["kitty"]),
+        c.ModeToggle(),
+        c.ThemeExport(theme="t", out_dir="/tmp"),
+        c.Gen(images=["a.png"], apply=True),
+        c.TagsAdd(themes=["t"], tags=["x"]),
+        c.BaseStyleSet(style={}),
+        c.ThemeStyleSet(theme="t", style={}),
+    ]
+    assert {command.kind for command in writes} == {"write"}
+
+    # kind is not a field, so it stays out of the JSON a client sends
+    assert "kind" not in c.ThemeSet(theme="t").model_dump()

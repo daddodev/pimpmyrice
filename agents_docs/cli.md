@@ -15,10 +15,10 @@ Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon rec
 
 ## Adding or changing a command
 
-1. Add the model to `commands.py` and to the `Command` union. The daemon validates that union, so the model is part of the `/v1/command` contract.
+1. Add the model to `commands.py` and to the `Command` union. The daemon validates that union, so the model is part of the `/v1/command` contract. Its `kind` tells the daemon how to queue it: subclass `_Read` for a command that changes nothing, `_Apply` for `theme set`, `random` and `refresh`, whose `kind` is `full_apply` unless `modules` or `exclude_modules` limits them, and `_Command` for any other write.
 2. Add its case to `execute`. `mypy` fails on a missing case through `assert_never`.
 3. A command that returns data returns a model from `results.py`, added to the `Result` union, with a `kind` literal. Add its rendering to `cli/render.py` in all three forms.
-4. Add the command function to `cli/app.py`. Its docstring is the help: a summary, a description, a `For example:` block and a numpy-style `Parameters` section. A Google-style heading such as `Examples:` makes docstring_parser read the whole docstring as Google style, which drops that block and the parameter descriptions. Values that name things get a completer.
+4. Add the command function to `cli/app.py`, unless only the app uses the command. `theme get`, `theme style set`, `config get`, `base style get`, `base style set`, `module get` and `gui config get` have no subcommand, and their results hold themes, modules and the config as JSON dicts: `pimp` validates every result model it gets from the daemon, and importing `Theme` or `Module` would add about 100 ms to each command it sends. Its docstring is the help: a summary, a description, a `For example:` block and a numpy-style `Parameters` section. A Google-style heading such as `Examples:` makes docstring_parser read the whole docstring as Google style, which drops that block and the parameter descriptions. Values that name things get a completer.
 5. Run it in the test home (`AGENTS.md`), piped and in a terminal (`script -q -c "pimp ..." /dev/null` gives a pty).
 6. Update the changelog and the website docs, as for any contract.
 

@@ -566,13 +566,25 @@ class GlobalPalette(Palette):
     path: SkipJsonSchema[Path | None] = Field(default=None, exclude=True)
 
 
+def read_palette(file: Path) -> GlobalPalette:
+    """
+    Read a global palette file.
+
+    Args:
+        file (Path): `palettes/<name>.yaml`.
+
+    Returns:
+        GlobalPalette: The palette, named after the file.
+    """
+    return GlobalPalette(name=file.stem, path=file, **load_yaml(file))
+
+
 def get_palettes() -> dict[str, GlobalPalette]:
     palettes = {}
     migrate_json_files(PALETTES_DIR)
     for file in PALETTES_DIR.glob("*.yaml"):
         try:
-            palette = load_yaml(file)
-            palettes[file.stem] = GlobalPalette(name=file.stem, path=file, **palette)
+            palettes[file.stem] = read_palette(file)
         except Exception as e:
             log.exception(e)
             log.error(f'Failed to load palette "{file.stem}"')

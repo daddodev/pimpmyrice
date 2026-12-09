@@ -113,15 +113,7 @@ def dump_theme(theme: Theme) -> dict[str, Any]:
     Returns:
         dict[str, Any]: Cleaned theme representation suitable for file output.
     """
-    dump = theme.model_dump(
-        mode="json",
-        exclude={
-            "name": True,
-            "path": True,
-            "wallpaper": {"thumb"},
-            "modes": {"__all__": {"wallpaper": {"thumb"}}},
-        },
-    )
+    dump = theme.model_dump(mode="json", exclude={"name", "path"})
 
     def file_path(path: str) -> str:
         relative = path_in_dir(Path(path), theme.path)

@@ -10,11 +10,23 @@ import rich.pretty
 
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
-from pimpmyrice.colors import GlobalPalette, Palette, get_palettes
+from pimpmyrice.changes import (
+    Applied,
+    BaseStyleChanged,
+    ChangeSink,
+    PalettesChanged,
+    StylesChanged,
+    ThemeDeleted,
+    ThemeSaved,
+    no_changes,
+)
+from pimpmyrice.colors import GlobalPalette, Palette, get_palettes, read_palette
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
+    PALETTES_DIR,
     STYLES_DIR,
+    THEMES_DIR,
 )
 from pimpmyrice.edit_args import child_path
 from pimpmyrice.exceptions import CommandFailed
@@ -34,6 +46,7 @@ from pimpmyrice.results import (
     NameListResult,
     ThemeListResult,
     ThemeShowResult,
+    ThemesResult,
     ThemeSummary,
 )
 from pimpmyrice.theme_store import ThemeStore, read_theme
@@ -48,6 +61,25 @@ from pimpmyrice.theme_utils import (
 from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
+
+
+def _read_style(file: Path) -> Style:
+    """
+    Read a global style file, migrating old syntax in place.
+
+    Args:
+        file (Path): `styles/<name>.yaml`.
+
+    Returns:
+        Style: The style, with its colors parsed.
+    """
+    style_data = load_yaml(file)
+    migrated = migrate_style_dict(style_data)
+    if migrated is not None:
+        log.info(f"migrating style '{file.stem}' to new syntax")
+        save_yaml(file, migrated)
+        style_data = migrated
+    return parse_colors_in_style(style_data)
 
 
 def _new_export_file(path: Path) -> BinaryIO:
@@ -72,10 +104,21 @@ class ThemeManager:
 
     Orchestrates theme parsing, generation, persistence, application, and
     integrations with modules.
+
+    The methods that change memory and disk report each change to the
+    change sink. The `reload_*` methods read a file again for a daemon that
+    watches them, and change memory and report only when the file differs
+    from memory, so a file this process saved changes nothing.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, changes: ChangeSink = no_changes) -> None:
+        """
+        Args:
+            changes (ChangeSink): Gets each change this manager, its config
+                file and its module manager make.
+        """
         timer = Timer()
+        self._report = changes
         create_config_dirs()
         self.base_style = self.get_base_style()
         self.styles = self.get_styles()
@@ -83,12 +126,12 @@ class ThemeManager:
         self.palette_generators = self.get_palette_generators()
         self.store = ThemeStore()
         self.store.load_all()
-        self.config_file = ConfigFile()
+        self.config_file = ConfigFile(changes)
         # the copy in memory, which the daemon reads and sends to clients
         self.config = self.config_file.config
         if self.config.theme not in self.themes:
             self.config.theme = None
-        self.mm = ModuleManager(self.config_file)
+        self.mm = ModuleManager(self.config_file, changes)
 
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
@@ -134,18 +177,47 @@ class ThemeManager:
             log.error(f'failed loading "{BASE_STYLE_FILE}"')
             raise
 
-    async def save_base_style(self, base_style: dict[str, Any]) -> None:
+    async def save_base_style(
+        self, base_style: dict[str, Any], progress: ProgressSink = no_progress
+    ) -> None:
         """
-        Save and apply a new base style.
+        Save a new base style, and apply the current theme with it.
 
         Args:
             base_style (dict[str, Any]): Base style content.
+            progress (ProgressSink): Gets each module's progress.
 
         Returns:
             None
         """
         save_yaml(BASE_STYLE_FILE, base_style)
         self.base_style = parse_colors_in_style(base_style)
+        self._report(BaseStyleChanged())
+        self._write_theme_schema()
+        if self.config.theme:
+            await self.apply_theme(progress=progress)
+
+    def reload_base_style(self) -> bool:
+        """
+        Read `base_style.yaml` again.
+
+        A missing file changes nothing: an editor may be replacing it.
+
+        Returns:
+            bool: Whether the base style changed.
+        """
+        if not BASE_STYLE_FILE.is_file():
+            return False
+        base_style = parse_colors_in_style(load_yaml(BASE_STYLE_FILE))
+        if base_style == self.base_style:
+            return False
+        self.base_style = base_style
+        self._report(BaseStyleChanged())
+        self._write_theme_schema()
+        return True
+
+    def _write_theme_schema(self) -> None:
+        """Write the theme JSON schema, which lists the base style's keys."""
         try:
             schemas.generate_theme_json_schema(self)
         except Exception as e:
@@ -164,17 +236,55 @@ class ThemeManager:
         migrate_json_files(STYLES_DIR)
         for f in STYLES_DIR.glob("*.yaml"):
             try:
-                style_data = load_yaml(f)
-                migrated = migrate_style_dict(style_data)
-                if migrated is not None:
-                    log.info(f"migrating style '{f.stem}' to new syntax")
-                    save_yaml(f, migrated)
-                    style_data = migrated
-                styles[f.stem] = parse_colors_in_style(style_data)
+                styles[f.stem] = _read_style(f)
             except Exception as e:
                 log.error(f'Failed to load style "{f.stem}": {e}')
                 continue
         return styles
+
+    def reload_style(self, name: str) -> bool:
+        """
+        Read `styles/<name>.yaml` again, or forget the style when it is gone.
+
+        Args:
+            name (str): Style name.
+
+        Returns:
+            bool: Whether the style changed.
+        """
+        file = child_path(STYLES_DIR, name, ".yaml")
+        if not file.is_file():
+            if self.styles.pop(name, None) is None:
+                return False
+        else:
+            style = _read_style(file)
+            if self.styles.get(name) == style:
+                return False
+            self.styles[name] = style
+        self._report(StylesChanged())
+        return True
+
+    def reload_palette(self, name: str) -> bool:
+        """
+        Read `palettes/<name>.yaml` again, or forget the palette when it is gone.
+
+        Args:
+            name (str): Palette name.
+
+        Returns:
+            bool: Whether the palette changed.
+        """
+        file = child_path(PALETTES_DIR, name, ".yaml")
+        if not file.is_file():
+            if self.palettes.pop(name, None) is None:
+                return False
+        else:
+            palette = read_palette(file)
+            if self.palettes.get(name) == palette:
+                return False
+            self.palettes[name] = palette
+        self._report(PalettesChanged())
+        return True
 
     @staticmethod
     def get_palettes() -> dict[str, GlobalPalette]:
@@ -216,6 +326,40 @@ class ThemeManager:
             Theme: Parsed theme.
         """
         return read_theme(theme_path)
+
+    def reload_theme(self, name: str) -> bool:
+        """
+        Read a theme's folder again, or forget the theme when it is gone.
+
+        Args:
+            name (str): Theme name, its folder's name.
+
+        Returns:
+            bool: Whether the theme changed.
+        """
+        theme_dir = child_path(THEMES_DIR, name)
+        if not (
+            (theme_dir / "theme.yaml").is_file()
+            # migrated on read
+            or (theme_dir / "theme.json").is_file()
+        ):
+            if self.themes.pop(name, None) is None:
+                return False
+            self._report(ThemeDeleted(name=name))
+            return True
+
+        theme = read_theme(theme_dir)
+        loaded = self.themes.get(name)
+        # last_modified is the file's mtime, which a save changes
+        if (
+            loaded is not None
+            and loaded.model_copy(update={"last_modified": theme.last_modified})
+            == theme
+        ):
+            return False
+        self.themes[name] = theme
+        self._report(ThemeSaved(name=name))
+        return True
 
     async def generate_theme(
         self,
@@ -304,9 +448,41 @@ class ThemeManager:
             str: Final theme name saved on disk.
         """
         name = self.store.save(theme, old_name)
-        if old_name and old_name != name and self.config.theme == old_name:
-            self.config_file.save_theme_and_mode(name, self.config.mode)
+        if old_name and old_name != name:
+            self._report(ThemeDeleted(name=old_name))
+            if self.config.theme == old_name:
+                self.config_file.save_theme_and_mode(name, self.config.mode)
+        self._report(ThemeSaved(name=name))
         return name
+
+    async def save_theme_style(
+        self,
+        theme_name: str,
+        style: dict[str, Any],
+        progress: ProgressSink = no_progress,
+    ) -> None:
+        """
+        Replace a theme's style, and apply the theme when it is the current one.
+
+        Args:
+            theme_name (str): Theme name.
+            style (dict[str, Any]): The new style.
+            progress (ProgressSink): Gets each module's progress.
+
+        Returns:
+            None
+        """
+        if theme_name not in self.themes:
+            raise not_found("theme", theme_name, self.themes)
+
+        # a copy, so a failed save leaves the loaded theme as it was
+        theme = self.themes[theme_name].model_copy(deep=True)
+        theme.style = style
+        await self.save_theme(theme, old_name=theme_name)
+        log.info(f'style of theme "{theme_name}" saved')
+
+        if theme_name == self.config.theme:
+            await self.apply_theme(progress=progress)
 
     async def rewrite_themes(
         self,
@@ -381,6 +557,7 @@ class ThemeManager:
             None
         """
         self.store.delete(theme_name)
+        self._report(ThemeDeleted(name=theme_name))
 
         if theme_name == self.config.theme:
             self.config_file.save_theme_and_mode(None, self.config.mode)
@@ -440,6 +617,9 @@ class ThemeManager:
                 )
             progress(event)
 
+        # taken with no await before _run_theme builds the theme_dict, so it
+        # is the palette the modules get even if a reload changes the theme
+        palette = self.palette_for(theme_name, mode_name, palette_name)
         states = await self._run_theme(
             theme_name,
             mode_name,
@@ -465,6 +645,16 @@ class ThemeManager:
             )
 
         self.config_file.save_theme_and_mode(theme_name, requested_mode)
+        # None only where building the theme_dict, and so the apply, failed
+        if palette is not None:
+            self._report(
+                Applied(
+                    theme=theme_name,
+                    mode=mode_name,
+                    palette=palette,
+                    modules=include_modules or [],
+                )
+            )
 
         log.debug(f'theme "{theme_name}" {mode_name} applied, {failed} failed')
         return result
@@ -643,10 +833,13 @@ class ThemeManager:
                 continue
 
             theme = self.themes[theme_name]
+            added = tags - theme.tags
+            if not added:
+                continue
 
-            for tag in tags:
-                theme.tags.add(tag)
-                await self.save_theme(theme, theme.name)
+            theme.tags |= added
+            await self.save_theme(theme, theme.name)
+            for tag in sorted(added):
                 log.info(f'tag "{tag}" added to theme "{theme.name}"')
 
     async def remove_tags(self, themes_names: list[str], tags: set[str]) -> None:
@@ -669,12 +862,14 @@ class ThemeManager:
                 continue
 
             theme = self.themes[theme_name]
+            removed = tags & theme.tags
+            if not removed:
+                continue
 
-            for tag in tags:
-                if tag in theme.tags:
-                    theme.tags.remove(tag)
-                    await self.save_theme(theme, theme.name)
-                    log.info(f'tag "{tag}" removed from theme "{theme.name}"')
+            theme.tags -= removed
+            await self.save_theme(theme, theme.name)
+            for tag in sorted(removed):
+                log.info(f'tag "{tag}" removed from theme "{theme.name}"')
 
     async def list_themes(self) -> ThemeListResult:
         """
@@ -691,6 +886,27 @@ class ThemeManager:
                 )
                 for _, theme in sorted(self.themes.items())
             ],
+        )
+
+    async def get_themes(self, names: list[str]) -> ThemesResult:
+        """
+        Return themes in their JSON form.
+
+        Args:
+            names (list[str]): Theme names, or empty for every theme.
+
+        Returns:
+            ThemesResult: The themes, sorted by name.
+        """
+        for name in names:
+            if name not in self.themes:
+                raise not_found("theme", name, self.themes)
+        return ThemesResult(
+            themes={
+                name: theme.model_dump(mode="json")
+                for name, theme in sorted(self.themes.items())
+                if not names or name in names
+            }
         )
 
     async def list_tags(self) -> NameListResult:
