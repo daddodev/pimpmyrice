@@ -144,6 +144,12 @@ async def test_apply_reports_the_theme_mode_palette_and_modules(
         Applied(theme="chg_apply", mode="dark", palette=expected, modules=["chg_ok"]),
     ]
 
+    # a palette color the parser rejects: the modules still run, unreported
+    await tm.save_theme(example_theme("chg_odd", style={"term": {"color0": "rgb"}}))
+    changes.take()
+    await tm.apply_theme("chg_odd", include_modules=["chg_ok"])
+    assert changes.take() == [ConfigChanged()]
+
     # nothing applied: the config stays and no apply is reported
     with pytest.raises(CommandFailed):
         await tm.apply_theme("chg_apply", include_modules=["chg_boom"])

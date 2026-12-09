@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 import rich.pretty
-from pydantic import ValidationError
 
 from pimpmyrice import assets, schemas
 from pimpmyrice import theme_utils as tutils
@@ -709,11 +708,13 @@ class ThemeManager:
             pretty = rich.pretty.pretty_repr(theme_dict)
             log.info("generated theme_dict:\r\n" + pretty)
 
-        # read before the modules run, since they get the theme_dict itself
+        # read before the modules run, since they get the theme_dict itself.
+        # Only the change report uses it, so a style value the color parser
+        # rejects, with any exception, must not stop the apply.
         palette: Palette | None
         try:
             palette = Palette.model_validate(theme_dict)
-        except ValidationError:
+        except Exception:
             palette = None
 
         states = await self.mm.run_modules(
