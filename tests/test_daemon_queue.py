@@ -279,8 +279,10 @@ async def test_a_reconnecting_client_gets_what_it_missed_or_resync() -> None:
         (f"{run}-4", "palettes_changed"),
     ]
 
-    # a client without an id gets only new events
+    # a client without an id gets the newest id, so a reconnect before its
+    # first event still resumes, then only new events
     fresh = log.follow(None)
+    assert await anext(fresh) == f"id: {run}-4\n\n".encode()
     pending = asyncio.ensure_future(anext(fresh))
     await settle()
     assert not pending.done()
@@ -300,22 +302,20 @@ async def test_a_client_that_stops_reading_is_dropped(
     log = EventLog()
     log.start()
     stalled = log.follow(None)
-    pending = asyncio.ensure_future(anext(stalled))
-    await settle()
+    await anext(stalled)
     for _ in range(10):
         log.publish(StylesChanged())
 
     # its stream ends instead of holding every event, and a reconnect resyncs
     with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(pending, 5)
+        await asyncio.wait_for(anext(stalled), 5)
     assert not log._clients
 
     # shutdown ends a stream whose queue is full
     full = log.follow(None)
-    pending = asyncio.ensure_future(anext(full))
-    await settle()
+    await anext(full)
     for _ in range(3):
         log.publish(StylesChanged())
     log.close()
     with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(pending, 5)
+        await asyncio.wait_for(anext(full), 5)

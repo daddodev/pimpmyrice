@@ -166,7 +166,8 @@ class EventLog:
 
         Args:
             last_event_id (str | None): The `Last-Event-ID` header of a
-                client that reconnects. None sends only new events.
+                client that reconnects. None sends the newest id, then new
+                events.
 
         Returns:
             AsyncIterator[bytes]: Server-sent events.
@@ -176,6 +177,10 @@ class EventLog:
         if last_event_id is not None:
             for missed in self._since(last_event_id):
                 queue.put_nowait(missed)
+        else:
+            # An id without data sets the client's Last-Event-ID without an
+            # event, so a reconnect before its first event still resumes.
+            queue.put_nowait(f"id: {self._run}-{self._last}\n\n".encode())
         self._clients.add(queue)
         try:
             while True:
