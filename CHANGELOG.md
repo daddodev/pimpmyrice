@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `pimp theme rewrite` and `pimp module rewrite` did nothing
+- Saving a theme wrote its `tags` in a random order, so saving it again could change `theme.yaml`. Tags are now written sorted
 - The config keeps the current theme when that theme is renamed, and drops it when that theme is deleted
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
 - Migration of `commands` that hold a list of actions
