@@ -36,9 +36,9 @@ dependencies = [
 
 [project.optional-dependencies]
 daemon = [
-    "fastapi",
-    "uvicorn[standard]",
-    "watchdog",
+    "starlette",
+    "uvicorn",
+    "watchfiles",
     "pystray",
 ]
 tui = [

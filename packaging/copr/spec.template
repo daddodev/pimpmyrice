@@ -32,10 +32,9 @@ Requires: python3-docstring-parser
 Requires: python3-pygments
 
 # the daemon; `pimp daemon start` says what to install when they are missing
-Recommends: python3-fastapi
+Recommends: python3-starlette
 Recommends: python3-uvicorn
-Recommends: python3-websockets
-Recommends: python3-watchdog
+Recommends: python3-watchfiles
 Recommends: python3-pystray
 # installs the Python packages modules list in python_dependencies
 Recommends: uv

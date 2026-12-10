@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `#rgb` and `#rgba` shorthand colors
 - The default base style sets `style` and `weight` for `font.normal` and `font.mono`, which the starter templates read
 - Commands for the app on the daemon's `/v1/command`, without a `pimp` subcommand: `theme get`, `module get`, `config get`, `base style get` and `gui config get` return themes, modules, the config, the base style and `gui_config.json` as the pimp-gui module wrote it. `base style set` saves the base style and applies the current theme, and `theme style set` saves a theme's style and applies it when it is the current theme
+- The daemon checks a token on every request. It makes one on its first start in `pimpmyrice/daemon_token` in the cache directory, readable only by your user, and `pimp` sends it
+- The daemon runs commands that change something one at a time, whoever sends them, and reads at once. A newer `theme set` or `random` replaces one that waits, and a `refresh` that arrives while an apply waits is dropped; `pimp` exits 1 for either, with the reason. `pimp` says what a command waits for
+- The daemon's file watcher also reloads global styles, palettes, palette generators and `config.yaml`. A style or palette the current theme names with `from_global` applies it again; `config.yaml` never applies anything
 - `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
 
 ### Changed
@@ -45,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exit status 1 means the command failed and 2 a usage error. While a command runs, anything its modules print goes to stderr. `edit` refuses to start without a terminal
 - `pimp` no longer writes a zsh completion file on every start. If you do not run `pimp completions install`, delete `~/.cache/oh-my-zsh/completions/_pimp`, which shadows the new script
 - The daemon ships in core and starts with `pimp daemon start`; the `pimp-daemon` package and command are gone. It writes its address to `server.json` next to its lock, and `pimp` connects to whatever host and port it listens on. `pimp` refuses to send a command to a daemon of another core version and suggests `pimp daemon restart`, so restart a running daemon after upgrading
-- The daemon's `/v1/cli_command` route is replaced by `/v1/command`, which takes a command model and streams JSON lines. The other `/v1` routes and the websocket do not change
+- The daemon's API is `POST /v1/command`, which takes a command model and streams JSON lines, `GET /v1/events` (server-sent events with every change and command, replayed after a reconnect), `GET /v1/themes/{name}/wallpaper`, `POST /v1/uploads` for images sent to `gen` as `upload:<id>`, and `GET /v1/hello`. `/v1/cli_command`, the other routes and the websocket are gone, so the app needs its next release. An unknown `/vN` path answers 404 with the API versions the daemon serves
+- The `daemon` extra installs starlette, uvicorn and watchfiles instead of fastapi, `uvicorn[standard]` and watchdog
 - pimpmyrice needs Python 3.12 or newer. On a distribution with an older Python, install it with `uv tool install pimpmyrice`
 - The COPR and PPA packages bundle cyclopts, rich-rst and textual-image, which Fedora and Ubuntu package too old or not at all, in `/usr/share/pimpmyrice/vendor`, and recommend the daemon's packages. COPR builds for Fedora 43 and 44 and the PPA for Ubuntu 26.04
 - Importing `pimpmyrice` does not set up logging; `pimp` and the daemon do
@@ -93,7 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `pimp theme rewrite` and `pimp module rewrite` did nothing
-- The daemon's `GET /v1/gui_config` converted `gui_config.json` to YAML on the first read and returned that first theme's colors from then on. It now returns `gui_config.json` as the pimp-gui module last wrote it
+- The daemon applied a theme again when it saved that theme's file itself, as `pimp tags add` on the current theme does. Its watcher now compares each file with memory
+- Two applies sent to the daemon at once no longer fail with "another instance is applying a theme!": the second waits
+- The daemon's `GET /v1/gui_config` converted `gui_config.json` to YAML on the first read and returned that first theme's colors from then on. `gui config get`, which replaces the route, returns `gui_config.json` as the pimp-gui module last wrote it
 - Saving a theme wrote its `tags` in a random order, so saving it again could change `theme.yaml`. Tags are now written sorted
 - The config keeps the current theme when that theme is renamed, and drops it when that theme is deleted
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja

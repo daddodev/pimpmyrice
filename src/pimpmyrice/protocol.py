@@ -1,8 +1,10 @@
 """
-The events the daemon streams back while it runs a command.
+The events the daemon streams back while it runs a command, and its answer
+to `GET /v1/hello`.
 
 Each event is one JSON object on its own line. A stream starts with `hello`,
-carries `log` and `progress` events, and ends with `result` or `error`.
+carries `queued`, `log` and `progress` events, and ends with `result` or
+`error`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,13 @@ class Hello(BaseModel):
 
     type: Literal["hello"] = "hello"
     version: str
+
+
+class QueuedEvent(BaseModel):
+    """The command waits for these commands, the running one first."""
+
+    type: Literal["queued"] = "queued"
+    ahead: list[str]
 
 
 class LogEvent(BaseModel):
@@ -52,9 +61,27 @@ class ErrorEvent(BaseModel):
 
 
 Event = Annotated[
-    Hello | LogEvent | ProgressEvent | ResultEvent | ErrorEvent,
+    Hello | QueuedEvent | LogEvent | ProgressEvent | ResultEvent | ErrorEvent,
     Field(discriminator="type"),
 ]
+
+# the prefixes this daemon serves, `/v1`
+API_VERSIONS = [1]
+
+# how `gen` names an image sent to `POST /v1/uploads`; the daemon's command
+# route replaces it with the file
+UPLOAD_PREFIX = "upload:"
+
+
+class DaemonHello(BaseModel):
+    """What `GET /v1/hello` returns."""
+
+    # the core version
+    version: str
+    api: list[int]
+    # nothing runs or waits in the queue
+    idle: bool
+
 
 _event_adapter: TypeAdapter[Event] = TypeAdapter(Event)
 

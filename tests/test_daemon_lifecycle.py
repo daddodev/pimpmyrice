@@ -1,15 +1,21 @@
 import asyncio
 import json
 import socket
+import stat
 import subprocess
+import sys
 
 import pytest
 
+from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
-from pimpmyrice.config_paths import SERVER_ADDRESS_FILE, SERVER_PID_FILE, THEMES_DIR
-from pimpmyrice.daemon import app
+from pimpmyrice.config_paths import (
+    DAEMON_TOKEN_FILE,
+    SERVER_ADDRESS_FILE,
+    SERVER_PID_FILE,
+)
+from pimpmyrice.daemon import app, context
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.daemon.watcher import ConfigDirWatchdog
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.utils import Lock
 
@@ -105,45 +111,49 @@ async def test_a_port_in_use_writes_no_address(
 
 
 @pytest.mark.asyncio
-async def test_stopping_cancels_commands_and_watcher_applies() -> None:
-    create_config_dirs()
-    ctx = DaemonContext(tray=None)
-
-    async def apply() -> None:
-        await asyncio.sleep(60)
-
-    ctx.start_task(apply())
-    [task] = ctx.tasks
-    await ctx.stop()
-    assert task.cancelled()
-
-    # a file event the watcher queued during shutdown starts nothing
-    ctx.start_task(apply())
-    assert not ctx.tasks
-
-
-@pytest.mark.asyncio
-async def test_stopping_cancels_an_apply_the_watcher_started(
+async def test_stopping_cancels_the_running_command_and_ends_the_rest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     create_config_dirs()
     ctx = DaemonContext(tray=None)
+    await ctx.start(watch=False)
     started = asyncio.Event()
-    cleaned_up: list[object] = []
+    cleaned_up: list[str] = []
 
-    async def on_filesystem_event(**event: object) -> None:
+    async def execute(_tm: object, command: c.Command, _progress: object) -> None:
         started.set()
         try:
             await asyncio.sleep(60)
         finally:
-            cleaned_up.append(event["event_type"])
+            cleaned_up.append(command.command)
 
-    monkeypatch.setattr(ctx, "on_filesystem_event", on_filesystem_event)
-    watcher = ConfigDirWatchdog(ctx)
-    # the loop that start() records, without watching any directory
-    watcher._loop = asyncio.get_running_loop()
-
-    watcher._dispatch(THEMES_DIR / "lifecycle" / "theme.yaml", "modified")
+    monkeypatch.setattr(context, "execute", execute)
+    # an apply the watcher started, and a command waiting behind it
+    ctx.submit(c.Refresh(), "watcher")
+    ctx.submit(c.ModeToggle(), "cli")
     await asyncio.wait_for(started.wait(), timeout=5)
     await ctx.stop()
-    assert cleaned_up == ["modified"]
+    assert cleaned_up == ["refresh"]
+    assert ctx.queue.idle
+
+    # a file event that arrives during shutdown starts nothing
+    ctx.submit(c.Refresh(), "watcher")
+    assert ctx.queue.idle
+
+
+def test_the_token_is_private_and_kept_across_restarts() -> None:
+    create_config_dirs()
+    DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+    with pytest.raises(Exception, match="pimp daemon restart"):
+        daemon_control.read_token()
+
+    token = daemon_control.load_token()
+    assert len(token) >= 32
+    if sys.platform != "win32":
+        assert stat.S_IMODE(DAEMON_TOKEN_FILE.stat().st_mode) == 0o600
+    assert daemon_control.load_token() == token
+    assert daemon_control.read_token() == token
+
+    # an empty file, as a crash could leave, gets a new token
+    DAEMON_TOKEN_FILE.write_text("")
+    assert daemon_control.load_token() not in ("", token)

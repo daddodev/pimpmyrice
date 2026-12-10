@@ -1,6 +1,6 @@
 # CLI, dispatcher and daemon
 
-Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (event stream), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (FastAPI server, watcher, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
+Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (event stream), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
 
 ## A command's path
 
@@ -15,7 +15,7 @@ Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon rec
 
 ## Adding or changing a command
 
-1. Add the model to `commands.py` and to the `Command` union. The daemon validates that union, so the model is part of the `/v1/command` contract. Its `kind` tells the daemon how to queue it: subclass `_Read` for a command that changes nothing, `_Apply` for `theme set`, `random` and `refresh`, whose `kind` is `full_apply` unless `modules` or `exclude_modules` limits them, and `_Command` for any other write.
+1. Add the model to `commands.py` and to the `Command` union. The daemon validates that union, so the model is part of the `/v1/command` contract. Its `kind` tells the daemon how to queue it: subclass `_Read` for a command that changes nothing, `_Apply` for `theme set` and `random`, whose `kind` is `full_apply` unless `modules` or `exclude_modules` limits them, and `_Command` for any other write. `refresh` is `refresh` only without options. The comment above `CommandKind` gives the rules, and "The queue" below applies them.
 2. Add its case to `execute`. `mypy` fails on a missing case through `assert_never`.
 3. A command that returns data returns a model from `results.py`, added to the `Result` union, with a `kind` literal. Add its rendering to `cli/render.py` in all three forms.
 4. Add the command function to `cli/app.py`, unless only the app uses the command. `theme get`, `theme style set`, `config get`, `base style get`, `base style set`, `module get` and `gui config get` have no subcommand, and their results hold themes, modules and the config as JSON dicts: `pimp` validates every result model it gets from the daemon, and importing `Theme` or `Module` would add about 100 ms to each command it sends. Its docstring is the help: a summary, a description, a `For example:` block and a numpy-style `Parameters` section. A Google-style heading such as `Examples:` makes docstring_parser read the whole docstring as Google style, which drops that block and the parameter descriptions. Values that name things get a completer.
@@ -42,29 +42,76 @@ Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwis
 
 ## Local or forwarded
 
-`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "command": ...}` to `/v1/command` with `http.client`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
+`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "source": "cli", "command": ...}` to `/v1/command` with `http.client`, with the token from `<cache>/pimpmyrice/daemon_token` as `Authorization: Bearer`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
-- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `pimp` also stops on a `hello` with another version.
+- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `pimp` also stops on a `hello` with another version. `daemon_control.version_mismatch` writes that message for both sides. The app sends no version; it checks `GET /v1/hello`.
 
 The daemon runs the command with the core code it imported at startup, so a daemon started before an upgrade needs a restart.
 
 ## Event protocol
 
-`protocol.py`: each event is one JSON object per line: `hello` (core version), `log` (a record from `logger.logrecord_to_dict`), `progress` (a `ModuleProgress`), then `result` or `error`. `EventDecoder` takes chunks of any size, including ones that split an event or hold several. `dispatch.read_events` replays `log` records at or above the local level, passes progress on, and returns the result or raises the error.
+`protocol.py`: each event is one JSON object per line: `hello` (core version), `queued` (the commands ahead, which `pimp` logs as "waiting for ..."), `log` (a record from `logger.logrecord_to_dict`), `progress` (a `ModuleProgress`), then `result` or `error`. `EventDecoder` takes chunks of any size, including ones that split an event or hold several. `dispatch.read_events` replays `log` records at or above the local level, passes progress on, and returns the result or raises the error.
 
-In the daemon, `EventStream` is a logging handler that takes the records logged in its request's context (the `request_id` context variable), from any thread, and queues them with the progress and result events. Only its `end` marker closes the stream. A command keeps running when its client disconnects. The daemon's root logger is at DEBUG and only its console handler at INFO (DEBUG with `-v`), so a `pimp -v` command gets debug records, as it would locally.
+In the daemon, `CommandStream` (`daemon/api.py`) is a logging handler that takes the records whose `request_id` context variable holds its command's log key, `command-<id>`, from any thread, and queues them with the progress and result events. It joins the root logger when the route creates it and leaves at `end`, since a short command can finish before its response starts. Only its `end` marker closes the stream. A command keeps running when its client disconnects. The daemon's root logger is at DEBUG and only its console handler at INFO (DEBUG with `-v`), so a `pimp -v` command gets debug records, as it would locally.
 
 ## The daemon
 
-`daemon/` installs with the `daemon` extra; nothing outside it imports fastapi, uvicorn, watchdog or pystray. `DaemonContext` keeps one `ThemeManager`, the websocket hub, the file watcher (`AGENTS.md`) and the tray. The app mirrors every `/v1` route and the websocket by hand, so those are a contract with the app; `/v1/command` is the only route `pimp` uses.
+`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles and pystray. Nothing outside it imports them. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which mirrors them by hand.
+
+Routes (`api.py`), each behind the token:
+
+- `POST /v1/command` takes `{"command", "source": "cli"|"app", "version"?}` and streams the events above.
+- `GET /v1/events` streams server-sent events from `event_log.py`.
+- `GET /v1/themes/{name}/wallpaper?mode=&size=thumb|full` serves a loaded theme's wallpaper, the theme's own for a missing mode, with `ETag` and a 304 for `If-None-Match`. Thumbnails come from `utils.get_thumbnail`.
+- `POST /v1/uploads` takes a raw `image/*` body up to 50 MB. `daemon/uploads.py` decodes it, applies the EXIF orientation, saves it without metadata (only the color profile stays) and returns an id. A `gen` names it as `upload:<id>`, and the command route replaces that with the file's path before it queues the command, so `ThemeManager` only sees paths. `pimp` sends an `upload:<id>` image as it is. Uploads older than an hour go at startup and on the next upload.
+- `GET /v1/hello` returns the core version, the API versions (`[1]`) and whether the queue is idle.
+
+Any other path gets a JSON 404 with `"api": [1]`, so a client of another `/vN` learns what this daemon serves.
+
+The token is 32 random bytes in `<cache>/pimpmyrice/daemon_token`, mode 0600, made on the first start (`daemon_control.load_token`). The cache directory, not the config directory, because dotfiles repositories hold the config. Requests send it as `Authorization: Bearer`. `EventSource` and `<img src>` cannot set headers, so the events and wallpaper routes also take `?token=`, and a filter drops query strings from uvicorn's access log. `RequestGuardMiddleware` runs first: an Origin outside the app's list, a Host that is not localhost or an IP address (DNS rebinding), or a body that is not JSON (an image on the uploads route) is refused.
+
+### The queue
+
+`daemon/queue.py`. Reads run at once. Every other command waits in one queue and runs alone, in arrival order, whoever sent it. Its `kind`:
+
+- `full_apply` (`theme set` and `random` for every module) replaces a waiting `full_apply` or `refresh`, which ends with "replaced by a newer apply". `pimp` exits 1 for it.
+- `refresh` (a bare `refresh`, also what the watcher sends) is dropped when a `full_apply` or `refresh` already waits, with "replaced by an apply that was already waiting", since that apply reads the current files anyway.
+- `write` waits its turn and is never replaced: `mode set`, `mode toggle`, a refresh with options, applies limited to some modules, and every other change.
+
+A command that waits gets `queued` on its stream. `run_modules` still takes `core.pid`; inside the daemon the queue means it never contends, so the lock only stops a `pimp` that runs without the daemon. Stopping the daemon cancels the running command, which kills its module commands, and ends the waiting ones with an error.
+
+### Events
+
+`ThemeManager` reports its changes to `DaemonContext._on_change`, which sends each to the event log, whatever started the command. The queue adds `command_queued`, `command_started`, `progress` and `command_finished` (`ok`, `failed` or `replaced`), each with the command's id, type and source (`cli`, `app` or `watcher`). A command that raised or logged an error is `failed`, as `pimp` exits 1 for both. Log records go only to the command's own stream. Event ids are `<start time in ms>-<n>`. The log keeps the last 1000. A client that reconnects with a `Last-Event-ID` of this run gets what it missed; one with an older or unknown id gets `resync` with the newest id. A client without an id gets a frame with only the newest id, which sets its `Last-Event-ID` without an event, then new events. So a client that reconnects before its first event still gets what it missed. A comment line every 30 s closes connections to clients that went away, and a client that stops reading loses its stream once 1000 events wait for it. Clients ignore types they do not know.
+
+### Watcher
+
+`daemon/watcher.py` runs `watchfiles.awatch` over the config directory, without `.json_schemas/` and the temporary files of `write_atomic`. Each batch is a set of paths. `_reload` calls the matching `reload_*` method, which changes memory and reports only when the file differs from it, so the daemon's own writes do nothing:
+
+| File | Then |
+| --- | --- |
+| `base_style.yaml` | apply the current theme |
+| the current theme's `theme.yaml`, or its folder | apply it, unless it is gone |
+| another theme | nothing |
+| `styles/<name>.yaml`, `palettes/<name>.yaml` | apply when the current theme or mode names it with `from_global` (`ThemeManager.uses_global`) |
+| `palette_generators/*.py` | reload them, nothing else |
+| a module's folder, `module.yaml` or a file under `templates/` | apply that module, if enabled, compatible and a theme is set |
+| `config.yaml` | take `disabled_modules`, never apply |
+| `gui_config.json` | send `gui_config_changed` |
+
+"Current" also covers the theme and mode of a running `theme set`, which built its theme_dict before the change while the config still names the old theme. A batch reloads each module once and queues one apply: a `refresh`, or a refresh limited to the changed modules. A waiting refresh covers the next ones, so a burst of saves ends in at most two applies.
+
+### Tray
+
+The tray follows `applied` changes for every module and goes back to the default colors when `config_changed` leaves no current theme. `--no-tray` turns it off.
 
 `daemon_control.py` imports none of the daemon's dependencies:
 
-- `start` refuses when the lock is held or fastapi, uvicorn or watchdog is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until the lock holder has written the requested host and port and accepts connections there. It compares addresses, not PIDs, because on Windows a venv's `python.exe` runs the interpreter as a child process. The daemon binds its port before it writes the address, so it exits without one when another program holds the port. Stopping the daemon stops the watcher, then cancels the commands whose client disconnected and the applies the watcher started, which kills their module commands.
+- `start` refuses when the lock is held or starlette, uvicorn or watchfiles is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until the lock holder has written the requested host and port and accepts connections there. It compares addresses, not PIDs, because on Windows a venv's `python.exe` runs the interpreter as a child process. The daemon binds its port before it writes the address, so it exits without one when another program holds the port.
 - The child runs `sys.executable -P -c` with a bootstrap that puts this process's `sys.path` in front: Nix wraps `pimp` in a script that sets `sys.path` itself, so `python -m pimpmyrice.daemon` would not find the package. `-P` keeps the working directory off the path. The child keeps the caller's working directory, which `PIMP_TESTING` resolves the test home from.
 - `--foreground` replaces the process with the same command.
-- `stop` sends SIGTERM to the lock's PID, never PID 0, and waits for the lock to go. uvicorn waits at most 5 s for open connections.
+- `stop` sends SIGTERM to the lock's PID, never PID 0, and waits for the lock to go. The daemon ends the event streams first, then uvicorn waits at most 5 s for commands still streaming.
 - `restart` keeps the host, port and tray setting from `server.json` unless given others.
 - The daemon writes `server.json` (host, port, tray, pid, version, start time) while it holds `server.pid` and removes it on exit. `status` and `info` read it.
 - `read_address` parses the file into `DaemonAddress` and returns None when it fails to validate or names another PID. Then `dispatch` waits and fails, `status` shows no address, and `restart` uses the defaults.

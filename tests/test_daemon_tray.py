@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 from threading import Lock
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
+from pimpmyrice.changes import Applied, ConfigChanged
 from pimpmyrice.colors import LinkPalette, Palette
-from pimpmyrice.daemon.context import DaemonContext, _ApplyReportingThemeManager
+from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.daemon.tray import DEFAULT_COLORS, TrayIcon, logo_colors, render_logo
 from pimpmyrice.theme import ThemeManager
 
@@ -89,41 +87,6 @@ def test_palette_for_picks_like_gen_theme_dict() -> None:
     assert palette_for("t", "broken", None, None, "paper") is PAPER
 
 
-def test_apply_reports_its_palette_only_after_a_full_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tm = _ApplyReportingThemeManager.__new__(_ApplyReportingThemeManager)
-    fake = fake_tm(
-        "t", "dark", {"dark": SimpleNamespace(palette=DARK)}, {"paper": PAPER}
-    )
-    # ThemeManager.themes reads and writes store.themes
-    tm.store = SimpleNamespace(themes=fake.themes)  # type: ignore[assignment]
-    tm.config, tm.palettes = fake.config, fake.palettes
-    seen: list[Palette | None] = []
-    tm.on_applied = seen.append
-
-    async def fake_apply(
-        self: Any, theme_name: str | None = None, *_: Any, **__: Any
-    ) -> None:
-        if theme_name == "broken":
-            raise RuntimeError("every module failed")
-        # the watcher swaps in an edited theme while the modules run
-        self.themes = {
-            "t": SimpleNamespace(modes={"dark": SimpleNamespace(palette=PAPER)})
-        }
-
-    monkeypatch.setattr(ThemeManager, "apply_theme", fake_apply)
-
-    asyncio.run(tm.apply_theme("t", palette_name="paper"))
-    tm.themes = fake.themes
-    asyncio.run(tm.apply_theme("t", "dark", None))
-    asyncio.run(tm.apply_theme(include_modules=["kitty"]))
-    with pytest.raises(Exception, match="every module failed"):
-        asyncio.run(tm.apply_theme("broken"))
-    # the second apply reports the palette its modules got, not the edited one
-    assert seen == [PAPER, DARK]
-
-
 class FakeTray:
     def __init__(self) -> None:
         self.palettes: list[Palette | None] = []
@@ -132,20 +95,24 @@ class FakeTray:
         self.palettes.append(palette)
 
 
-def test_tray_shows_the_last_applied_palette_while_a_theme_is_set() -> None:
+def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
     ctx = DaemonContext.__new__(DaemonContext)
     ctx.tm = fake_tm("t", "dark", {"dark": SimpleNamespace(palette=DARK)}, {})
     ctx.tray = FakeTray()  # type: ignore[assignment]
+    ctx.events = SimpleNamespace(publish=lambda _: None)  # type: ignore[assignment]
+    ctx._tray_follows = True
     tray: Any = ctx.tray
 
-    ctx.theme_applied(PAPER)
-    assert tray.palettes[-1] is PAPER
-    ctx.refresh_tray()
-    assert tray.palettes[-1] is PAPER
+    ctx._on_change(Applied(theme="t", mode="dark", palette=PAPER))
+    assert tray.palettes == [PAPER]
+    # an apply limited to some modules leaves the rest of the desktop alone
+    ctx._on_change(Applied(theme="t", mode="dark", palette=DARK, modules=["kitty"]))
+    ctx._on_change(ConfigChanged())
+    assert tray.palettes == [PAPER]
     # deleting the current theme clears config.theme
     ctx.tm.config.theme = None
-    ctx.refresh_tray()
-    assert tray.palettes[-1] is None
+    ctx._on_change(ConfigChanged())
+    assert tray.palettes == [PAPER, None]
 
 
 class FakeIcon:

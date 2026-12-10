@@ -13,16 +13,24 @@ from typing import Iterable, Iterator
 
 from pimpmyrice import commands as c
 from pimpmyrice.config_paths import SERVER_PID_FILE
-from pimpmyrice.daemon_control import connect_host, connect_url, daemon_address
+from pimpmyrice.daemon_control import (
+    connect_host,
+    connect_url,
+    daemon_address,
+    read_token,
+    version_mismatch,
+)
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.protocol import (
+    UPLOAD_PREFIX,
     ErrorEvent,
     EventDecoder,
     Hello,
     LogEvent,
     ProgressEvent,
+    QueuedEvent,
     ResultEvent,
 )
 from pimpmyrice.results import Result
@@ -31,7 +39,6 @@ from pimpmyrice.utils import is_locked
 log = logging.getLogger(__name__)
 
 COMMAND_ROUTE = "/v1/command"
-_RESTART_HINT = "run `pimp daemon restart`"
 
 
 async def dispatch(
@@ -76,7 +83,7 @@ def absolute_paths(command: c.Command) -> c.Command:
         case c.Gen():
             images = [
                 image
-                if image.startswith(("http://", "https://"))
+                if image.startswith(("http://", "https://", UPLOAD_PREFIX))
                 else str(Path(image).absolute())
                 for image in command.images
             ]
@@ -105,12 +112,16 @@ def send(
         Result | None: The command's result.
     """
     body = json.dumps(
-        {"version": version("pimpmyrice"), "command": command.model_dump(mode="json")}
+        {
+            "version": version("pimpmyrice"),
+            "source": "cli",
+            "command": command.model_dump(mode="json"),
+        }
     ).encode()
-    return read_events(_post(host, port, body), progress)
+    return read_events(_post(host, port, body, read_token()), progress)
 
 
-def _post(host: str, port: int, body: bytes) -> Iterator[bytes]:
+def _post(host: str, port: int, body: bytes, token: str) -> Iterator[bytes]:
     url = connect_url(host, port)
     log.debug(f"connecting to {url}")
     connection = http.client.HTTPConnection(connect_host(host), port, timeout=5)
@@ -125,7 +136,11 @@ def _post(host: str, port: int, body: bytes) -> Iterator[bytes]:
                 "POST",
                 COMMAND_ROUTE,
                 body=body,
-                headers={"Content-Type": "application/json", "Host": host_header},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Host": host_header,
+                },
             )
             # commands can run for minutes, so only connecting has a timeout
             if connection.sock is not None:
@@ -170,10 +185,9 @@ def read_events(chunks: Iterable[bytes], progress: ProgressSink) -> Result | Non
             match event:
                 case Hello():
                     if event.version != mine:
-                        raise Exception(
-                            f"the daemon runs pimpmyrice {event.version} and this "
-                            f"pimp {mine}: {_RESTART_HINT}"
-                        )
+                        raise Exception(version_mismatch(event.version, mine))
+                case QueuedEvent():
+                    log.info(f"waiting for {', '.join(event.ahead)}")
                 case LogEvent():
                     record = logrecord_from_dict(event.record)
                     if record.levelno >= log.getEffectiveLevel():

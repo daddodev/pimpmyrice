@@ -1,23 +1,25 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
+import socket
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Callable
 
 import uvicorn
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.routing import APIRoute
+from starlette.applications import Starlette
 from starlette.datastructures import Headers
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import PlainTextResponse, Response
+from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pimpmyrice.config_paths import SERVER_PID_FILE
-from pimpmyrice.daemon.api import build_v1_router
+from pimpmyrice.daemon.api import build_routes, http_error
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.daemon_control import remove_address, write_address
-from pimpmyrice.logger import request_id
+from pimpmyrice.daemon_control import load_token, remove_address, write_address
 from pimpmyrice.utils import Lock
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ ALLOWED_ORIGINS = [
 ]
 
 _BODY_METHODS = {"POST", "PUT", "PATCH"}
+UPLOADS_ROUTE = "/v1/uploads"
 
 
 def _is_allowed_host(host: str) -> bool:
@@ -60,18 +63,18 @@ def _is_allowed_host(host: str) -> bool:
 class RequestGuardMiddleware:
     """Block cross-site requests before they reach a route.
 
-    Browsers do not apply CORS to websockets, and CORS alone does not stop a
-    page from sending a simple POST, so requests carrying an unknown Origin
-    are rejected here. Requests without Origin (the pimp CLI, curl) pass.
-    The Host must be localhost or an IP address, which stops DNS rebinding.
-    Bodies must be JSON so that a form or text/plain post cannot reach a route.
+    CORS alone does not stop a page from sending a simple POST, so requests
+    carrying an unknown Origin are rejected here. Requests without Origin
+    (the pimp CLI, curl) pass. The Host must be localhost or an IP address,
+    which stops DNS rebinding. Bodies must be JSON, or an image on the
+    uploads route, so that a form or text/plain post cannot reach a route.
     """
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] not in {"http", "websocket"}:
+        if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
 
@@ -81,79 +84,111 @@ class RequestGuardMiddleware:
         if (origin is not None and origin not in ALLOWED_ORIGINS) or (
             host is not None and not _is_allowed_host(host)
         ):
-            if scope["type"] == "websocket":
-                await send({"type": "websocket.close", "code": 1008})
-            else:
-                await PlainTextResponse("Forbidden origin", status_code=403)(
-                    scope, receive, send
-                )
+            await PlainTextResponse("Forbidden origin", status_code=403)(
+                scope, receive, send
+            )
             return
 
-        if scope["type"] == "http" and scope["method"] in _BODY_METHODS:
+        if scope["method"] in _BODY_METHODS:
             has_body = (
                 int(headers.get("content-length") or 0) > 0
                 or "transfer-encoding" in headers
             )
-            media_type = headers.get("content-type", "").split(";")[0].strip()
-            if has_body and media_type.lower() != "application/json":
+            media_type = headers.get("content-type", "").split(";")[0].strip().lower()
+            if scope["path"] == UPLOADS_ROUTE:
+                allowed = media_type.startswith("image/")
+                expected = "an image/* type"
+            else:
+                allowed = media_type == "application/json"
+                expected = "application/json"
+            if has_body and not allowed:
                 await PlainTextResponse(
-                    "Content-Type must be application/json", status_code=415
+                    f"Content-Type must be {expected}", status_code=415
                 )(scope, receive, send)
                 return
 
         await self._app(scope, receive, send)
 
 
-class RequestContextMiddleware(BaseHTTPMiddleware):
-    async def dispatch(
-        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        token = request_id.set(f"request-{id(request)}")
-        try:
-            return await call_next(request)
-        finally:
-            request_id.reset(token)
+class _NoQueryString(logging.Filter):
+    """Drop query strings from the access log: `?token=` carries the token."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) > 2 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
 
 
-def _route_id(route: APIRoute) -> str:
-    return route.name
+class _Server(uvicorn.Server):
+    """
+    Ends the event streams as it shuts down. uvicorn waits for open
+    responses first, so a client following events would hold up
+    `pimp daemon stop` for the whole graceful timeout.
+    """
+
+    def __init__(self, config: uvicorn.Config, on_shutdown: Callable[[], None]):
+        super().__init__(config)
+        self._on_shutdown = on_shutdown
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._on_shutdown()
+        await super().shutdown(sockets=sockets)
 
 
-def create_app(ctx: DaemonContext) -> FastAPI:
+def create_app(ctx: DaemonContext, token: str, watch: bool = True) -> Starlette:
+    """
+    The daemon's ASGI app.
+
+    Args:
+        ctx (DaemonContext): The daemon.
+        token (str): The token each request must carry.
+        watch (bool): Whether to watch the config directory.
+
+    Returns:
+        Starlette: The app. Its lifespan starts and stops `ctx`.
+    """
+
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        await ctx.start()
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        await ctx.start(watch=watch)
         try:
             yield
         finally:
             await ctx.stop()
 
-    app = FastAPI(generate_unique_id_function=_route_id, lifespan=lifespan)
-    app.include_router(build_v1_router(ctx), prefix="/v1")
-    app.add_middleware(RequestContextMiddleware)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=ALLOWED_ORIGINS,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+    return Starlette(
+        routes=[Mount("/v1", routes=build_routes(ctx, token))],
+        middleware=[
+            # first, so it runs before CORS answers a preflight
+            Middleware(RequestGuardMiddleware),
+            Middleware(
+                CORSMiddleware,
+                allow_origins=ALLOWED_ORIGINS,
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+            ),
+        ],
+        exception_handlers={HTTPException: http_error},
+        lifespan=lifespan,
     )
-    # Added last so it runs first.
-    app.add_middleware(RequestGuardMiddleware)
-    return app
 
 
 async def run_server(
     host: str = "127.0.0.1", port: int = 5000, tray: TrayIcon | None = None
 ) -> None:
     ctx = DaemonContext(tray=tray)
-    app = create_app(ctx)
-
-    # without a timeout, an open websocket would hold up `pimp daemon stop`
-    config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
-    server = uvicorn.Server(config)
 
     with Lock(SERVER_PID_FILE):
+        # only the daemon that holds the lock makes the token, so a second
+        # start cannot replace the one the running daemon checks
+        app = create_app(ctx, load_token())
+        # without a timeout, a running command would hold up `pimp daemon stop`
+        config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
+        logging.getLogger("uvicorn.access").addFilter(_NoQueryString())
+        server = _Server(config, ctx.events.close)
+
         # Bind before writing the address, so that `pimp daemon start` cannot
         # take another program on the port for this daemon. uvicorn exits
         # here when the port is in use.

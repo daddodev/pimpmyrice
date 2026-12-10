@@ -2,7 +2,7 @@ import asyncio
 import logging
 import random
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import rich.pretty
 
@@ -18,7 +18,7 @@ from pimpmyrice.changes import (
     ThemeSaved,
     no_changes,
 )
-from pimpmyrice.colors import Palette
+from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs, download_file
@@ -190,6 +190,15 @@ class ThemeManager:
             self.palettes[name] = palette
         self._report(PalettesChanged())
         return True
+
+    def reload_palette_generators(self) -> None:
+        """
+        Load the palette generators again, built-in and in `palette_generators/`.
+
+        Returns:
+            None
+        """
+        self.palette_generators = self.get_palette_generators()
 
     @staticmethod
     def get_palette_generators() -> dict[str, PaletteGeneratorType]:
@@ -877,6 +886,38 @@ class ThemeManager:
             return tutils.resolve_palette(theme, mode_name, self.palettes, palette_name)
         except Exception:
             return None
+
+    def uses_global(
+        self,
+        kind: Literal["style", "palette"],
+        name: str,
+        theme_name: str | None = None,
+        mode_name: str | None = None,
+    ) -> bool:
+        """
+        Whether a theme or its mode names a global style or palette with
+        `from_global`, so that an apply reads it.
+
+        Args:
+            kind (Literal["style", "palette"]): Which kind of global.
+            name (str): Its name.
+            theme_name (str | None): Theme name. Defaults to the current one.
+            mode_name (str | None): Mode name. Defaults to the config's mode.
+
+        Returns:
+            bool: Whether an apply of the theme reads it, False with no theme.
+        """
+        theme = self.themes.get(theme_name or self.config.theme or "")
+        if theme is None or not theme.modes:
+            return False
+        mode = theme.modes[
+            tutils.resolve_mode_name(theme, mode_name or self.config.mode, warn=False)
+        ]
+        if kind == "palette":
+            return isinstance(mode.palette, LinkPalette) and (
+                mode.palette.from_global == name
+            )
+        return name in (theme.style.get("from_global"), mode.style.get("from_global"))
 
     async def show_theme(
         self, theme_name: str | None = None, mode_name: str | None = None

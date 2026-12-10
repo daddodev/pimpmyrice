@@ -1,278 +1,262 @@
+"""
+The `/v1` routes. Each checks the token. `pimp` and the app send commands
+to `/v1/command`; the other routes serve what a command cannot: the event
+stream, wallpapers for `<img src>`, and image uploads.
+"""
+
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import os
 from importlib.metadata import version
-from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ValidationError
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
+from starlette.routing import Route
 
 from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.exceptions import CommandFailed
-from pimpmyrice.logger import ContextFilter, logrecord_to_dict, request_id
+from pimpmyrice.daemon.uploads import MAX_UPLOAD_BYTES, save_upload, with_upload_files
+from pimpmyrice.daemon_control import version_mismatch
+from pimpmyrice.logger import ContextFilter, logrecord_to_dict
 from pimpmyrice.protocol import (
+    API_VERSIONS,
+    DaemonHello,
     ErrorEvent,
     Event,
     Hello,
     LogEvent,
-    ProgressEvent,
-    ResultEvent,
     encode,
 )
-from pimpmyrice.theme_utils import dump_style
+from pimpmyrice.utils import get_thumbnail
 
 log = logging.getLogger(__name__)
 
 CORE_VERSION = version("pimpmyrice")
 
+Endpoint = Callable[[Request], Awaitable[Response]]
+
 
 class CommandRequest(BaseModel):
-    """A command from `pimp`, with the core version `pimp` runs.
+    """
+    A command and who sends it.
 
-    The command is validated only once the versions match, so a command
-    that another version added gets the restart hint, not a 422.
+    `pimp` sends its core version too, and the daemon refuses a command from
+    another one. The command is validated only once the versions match, so
+    a command that another version added gets the restart hint, not a 422.
+    The app checks `/v1/hello` instead.
     """
 
-    version: str
     command: dict[str, Any]
+    source: Literal["cli", "app"] = "app"
+    version: str | None = None
 
 
-class EventStream(logging.Handler):
-    """Queue a command's events: its log records, progress and result.
+class CommandStream(logging.Handler):
+    """
+    A command's response: its log records, queue position, progress and
+    result.
 
-    The handler takes the records logged in its request's context, from any
-    thread. None in the queue ends the stream, and only `end` puts it there,
-    so no log message can end the stream early.
+    The handler takes the records that carry its command's log key, from any
+    thread, from creation until `end`: a command can finish before its
+    response starts. None in the queue ends the stream, and only `end` puts
+    it there, so no log message can end the stream early.
     """
 
-    def __init__(self, req_id: str) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
-        self._request_id = req_id
+        self.log_key: str | None = None
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._loop = asyncio.get_running_loop()
         self.addFilter(ContextFilter())
+        logging.getLogger().addHandler(self)
 
     def emit(self, record: logging.LogRecord) -> None:
-        if getattr(record, "request_id", None) == self._request_id:
+        if getattr(record, "request_id", None) == self.log_key:
             self.put(LogEvent(record=logrecord_to_dict(record)))
 
     def put(self, event: Event) -> None:
         self._put(encode(event))
 
     def end(self) -> None:
+        logging.getLogger().removeHandler(self)
         self._put(None)
 
     def _put(self, item: bytes | None) -> None:
         try:
             # thread-safe, and keeps events in order ahead of the end marker
-            self._loop.call_soon_threadsafe(self.queue.put_nowait, item)
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
         except RuntimeError:
             # the event loop closed; nobody reads the stream anymore
             pass
 
-
-async def _run_command(
-    ctx: DaemonContext, command: Command, stream: EventStream
-) -> None:
-    try:
-        result = await ctx.run_command(
-            command, lambda event: stream.put(ProgressEvent(progress=event))
-        )
-        stream.put(ResultEvent(result=result))
-    except Exception as exc:
-        log.debug("exception:", exc_info=exc)
-        result = exc.result if isinstance(exc, CommandFailed) else None
-        stream.put(ErrorEvent(message=str(exc), result=result))
-    finally:
-        stream.end()
+    async def events(self) -> AsyncIterator[bytes]:
+        """The stream's bytes, until `end`. A command outlives its client."""
+        while (item := await self._queue.get()) is not None:
+            yield item
 
 
-def build_v1_router(ctx: DaemonContext) -> APIRouter:
-    router = APIRouter()
+def _authorized(request: Request, token: str, allow_query: bool) -> bool:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    given = value if scheme.lower() == "bearer" else None
+    if given is None and allow_query:
+        given = request.query_params.get("token")
+    return given is not None and hmac.compare_digest(given.encode(), token.encode())
 
-    @router.websocket("/ws/{client_id}")
-    async def websocket_endpoint(websocket: WebSocket, client_id: int) -> None:
-        _ = client_id
-        await ctx.hub.connect(websocket)
-        await ctx.hub.send(
-            websocket,
-            {
-                "type": "config_changed",
-                "config": ctx.to_json(ctx.tm.config),
-            },
-        )
 
-        try:
-            while True:
-                await websocket.receive_text()
-        except WebSocketDisconnect:
-            pass
-        except Exception as exc:
-            log.error("Unexpected WebSocket error: %s", exc, exc_info=True)
-        finally:
-            await ctx.hub.disconnect(websocket)
+def _guarded(endpoint: Endpoint, token: str, allow_query: bool = False) -> Endpoint:
+    """
+    Check the token first.
 
-    @router.get("/tags")
-    async def get_tags() -> list[str]:
-        return sorted(ctx.tm.tags)
+    `EventSource` and `<img src>` cannot set headers, so the event stream
+    and the wallpapers also take it as `?token=`.
+    """
 
-    @router.get("/current_theme")
-    async def get_current_theme() -> Any:
-        if not ctx.tm.config.theme:
-            return None
-        if ctx.tm.config.theme not in ctx.tm.themes:
-            return None
-        return ctx.to_json(ctx.tm.themes[ctx.tm.config.theme])
-
-    @router.put("/current_theme")
-    async def set_current_theme(
-        name: str | None = None, random: str | None = None, mode: str | None = None
-    ) -> dict[str, Any]:
-        return await ctx.set_theme(name=name, random=random, mode=mode)
-
-    @router.get("/config")
-    async def get_config() -> Any:
-        return ctx.to_json(ctx.tm.config)
-
-    @router.get("/theme/{name}")
-    async def get_theme(name: str) -> Any:
-        if name not in ctx.tm.themes:
-            raise HTTPException(status_code=404, detail=f"Theme '{name}' not found")
-        return ctx.to_json(ctx.tm.themes[name])
-
-    @router.put("/theme/{name}")
-    async def update_theme(name: str, theme_data: dict[str, Any]) -> dict[str, Any]:
-        return await ctx.update_theme(name, theme_data)
-
-    @router.delete("/theme/{name}")
-    async def delete_theme(name: str) -> dict[str, str]:
-        await ctx.delete_theme(name)
-        return {"status": "success"}
-
-    @router.get("/themes")
-    async def get_themes() -> dict[str, Any]:
-        return {name: ctx.to_json(theme) for name, theme in ctx.tm.themes.items()}
-
-    @router.post("/themes")
-    async def generate_theme(image_path: str, apply: bool = False) -> dict[str, Any]:
-        return await ctx.generate_theme(image_path=image_path, apply=apply)
-
-    @router.get("/image")
-    async def get_image(path: str) -> FileResponse:
-        file_path = Path(path)
-        if not file_path.is_file():
-            raise HTTPException(status_code=404, detail=f"File not found: {path}")
-        return FileResponse(file_path)
-
-    @router.get("/base_style")
-    async def get_base_style() -> dict[str, Any]:
-        return dump_style(ctx.tm.base_style)
-
-    @router.put("/base_style")
-    async def set_base_style(keywords: dict[str, Any]) -> dict[str, str]:
-        return await ctx.save_base_style(keywords)
-
-    @router.get("/gui_config")
-    async def get_gui_config() -> dict[str, Any]:
-        return ctx.get_gui_config()
-
-    @router.post("/command")
-    async def run_command(request: CommandRequest) -> StreamingResponse:
-        stream = EventStream(request_id.get())
-        stream.put(Hello(version=CORE_VERSION))
-        command: Command | None = None
-        if request.version != CORE_VERSION:
-            # a command from another core version could mean something else
-            stream.put(
-                ErrorEvent(
-                    message=f"the daemon runs pimpmyrice {CORE_VERSION} and this "
-                    f"pimp {request.version}: run `pimp daemon restart`"
-                )
+    async def guarded(request: Request) -> Response:
+        if not _authorized(request, token, allow_query):
+            return JSONResponse(
+                {"error": "missing or wrong token"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
             )
+        return await endpoint(request)
+
+    return guarded
+
+
+def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
+    """
+    The routes under `/v1`.
+
+    Args:
+        ctx (DaemonContext): The daemon.
+        token (str): The token each request must carry.
+
+    Returns:
+        list[Route]: The routes.
+    """
+
+    async def hello(_: Request) -> Response:
+        answer = DaemonHello(
+            version=CORE_VERSION, api=API_VERSIONS, idle=ctx.queue.idle
+        )
+        return JSONResponse(answer.model_dump())
+
+    async def command(request: Request) -> Response:
+        try:
+            body = CommandRequest.model_validate_json(await request.body())
+        except ValidationError as exc:
+            raise HTTPException(422, f"invalid request: {exc}") from exc
+
+        stream = CommandStream()
+        stream.put(Hello(version=CORE_VERSION))
+        parsed: Command | None = None
+        if body.version is not None and body.version != CORE_VERSION:
+            # a command from another core version could mean something else
+            stream.put(ErrorEvent(message=version_mismatch(CORE_VERSION, body.version)))
         else:
             try:
-                command = command_adapter.validate_python(request.command)
+                parsed = with_upload_files(
+                    command_adapter.validate_python(body.command)
+                )
             except ValidationError as exc:
                 stream.put(ErrorEvent(message=f"invalid command: {exc}"))
-        if command is None:
+            except Exception as exc:
+                # an upload id that is malformed or gone
+                stream.put(ErrorEvent(message=str(exc)))
+        if parsed is None:
             stream.end()
         else:
-            logging.getLogger().addHandler(stream)
-            ctx.start_task(_run_command(ctx, command, stream))
+            stream.log_key = ctx.submit(parsed, body.source, stream).log_key
+        return StreamingResponse(stream.events(), media_type="application/x-ndjson")
 
-        async def events() -> AsyncGenerator[bytes, None]:
-            try:
-                while (item := await stream.queue.get()) is not None:
-                    yield item
-            finally:
-                logging.getLogger().removeHandler(stream)
-
-        return StreamingResponse(events(), media_type="application/x-ndjson")
-
-    @router.get("/modules")
-    async def get_modules() -> dict[str, Any]:
-        return {
-            name: module.model_dump(mode="json")
-            for name, module in ctx.tm.mm.modules.items()
-        }
-
-    @router.post("/modules/clone")
-    async def clone_modules(source: str | list[str]) -> dict[str, str]:
-        sources = [source] if isinstance(source, str) else source
-        for item in sources:
-            await ctx.tm.mm.clone_module(item)
-        await ctx.emit_modules_changed()
-        return {"status": "success", "message": "Module(s) cloned successfully"}
-
-    @router.post("/modules/create")
-    async def create_module(module_name: str) -> dict[str, str]:
-        await ctx.tm.mm.create_module(module_name)
-        await ctx.emit_modules_changed()
-        return {
-            "status": "success",
-            "message": f"Module {module_name} created successfully",
-        }
-
-    @router.delete("/modules/{module_name}")
-    async def delete_module(module_name: str) -> dict[str, str]:
-        await ctx.tm.mm.delete_module(module_name)
-        await ctx.emit_modules_changed()
-        return {
-            "status": "success",
-            "message": f"Module {module_name} deleted successfully",
-        }
-
-    @router.post("/modules/{module_name}/init")
-    async def init_module(module_name: str) -> dict[str, str]:
-        await ctx.tm.mm.init_module(module_name)
-        return {
-            "status": "success",
-            "message": f"Module {module_name} initialized successfully",
-        }
-
-    @router.post("/modules/{module_name}/command/{command_name}")
-    async def run_module_script(
-        module_name: str, command_name: str, request: Request
-    ) -> dict[str, str]:
-        payload = await request.json()
-        args = payload.get("args", [])
-        kwargs = payload.get("kwargs", {})
-        await ctx.tm.mm.run_module_script(
-            ctx.tm, module_name, command_name, *args, **kwargs
+    async def events(request: Request) -> Response:
+        return StreamingResponse(
+            ctx.events.follow(request.headers.get("last-event-id")),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
         )
-        return {
-            "status": "success",
-            "message": f"Command {command_name} executed on module {module_name} successfully",
-        }
 
-    @router.post("/modules/rewrite")
-    async def rewrite_modules(name_includes: str | None = None) -> dict[str, str]:
-        await ctx.tm.mm.rewrite_modules(name_includes)
-        await ctx.emit_modules_changed()
-        return {"status": "success", "message": "Modules rewritten successfully"}
+    async def wallpaper(request: Request) -> Response:
+        name = request.path_params["name"]
+        theme = ctx.tm.themes.get(name)
+        if theme is None:
+            raise HTTPException(404, f'theme "{name}" not found')
+        size = request.query_params.get("size", "full")
+        if size not in ("thumb", "full"):
+            raise HTTPException(400, 'size must be "thumb" or "full"')
+        # the theme's wallpaper for a missing mode, or one without its own
+        mode = theme.modes.get(request.query_params.get("mode", ""))
+        path = (mode.wallpaper if mode and mode.wallpaper else theme.wallpaper).path
+        try:
+            if size == "thumb":
+                path = await asyncio.to_thread(get_thumbnail, path)
+            stat = await asyncio.to_thread(os.stat, path)
+        except FileNotFoundError:
+            raise HTTPException(404, f'wallpaper of theme "{name}" not found')
 
-    return router
+        # cached, but checked on each use: an edit keeps the URL
+        response = FileResponse(
+            path, stat_result=stat, headers={"Cache-Control": "no-cache"}
+        )
+        etags = request.headers.get("if-none-match", "")
+        if response.headers["etag"] in (tag.strip() for tag in etags.split(",")):
+            kept = ("etag", "last-modified", "cache-control")
+            return Response(
+                status_code=304, headers={k: response.headers[k] for k in kept}
+            )
+        return response
+
+    async def upload(request: Request) -> Response:
+        too_large = HTTPException(
+            413, f"uploads are limited to {MAX_UPLOAD_BYTES} bytes"
+        )
+        try:
+            if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+                raise too_large
+        except ValueError:
+            raise HTTPException(400, "invalid Content-Length")
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise too_large
+        try:
+            upload_id = await asyncio.to_thread(save_upload, bytes(data))
+        except Exception as exc:
+            log.debug("exception:", exc_info=exc)
+            raise HTTPException(400, str(exc)) from exc
+        return JSONResponse({"id": upload_id}, status_code=201)
+
+    return [
+        Route("/hello", _guarded(hello, token)),
+        Route("/command", _guarded(command, token), methods=["POST"]),
+        Route("/events", _guarded(events, token, allow_query=True)),
+        Route(
+            "/themes/{name}/wallpaper",
+            _guarded(wallpaper, token, allow_query=True),
+        ),
+        Route("/uploads", _guarded(upload, token), methods=["POST"]),
+    ]
+
+
+async def http_error(_: Request, exc: Exception) -> Response:
+    """
+    Answer an HTTP error as JSON. A 404 lists the API versions, so a client
+    of another `/vN` learns which ones this daemon serves.
+    """
+    assert isinstance(exc, HTTPException)
+    body: dict[str, Any] = {"error": exc.detail}
+    if exc.status_code == 404:
+        body["api"] = API_VERSIONS
+    return JSONResponse(body, status_code=exc.status_code, headers=exc.headers)

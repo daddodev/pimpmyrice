@@ -10,7 +10,7 @@ This repository is `pimpmyrice` on PyPI, the `pimp` CLI and the library behind i
 4. Applying a theme calls `gen_theme_dict` (`theme_utils.py`), then `ModuleManager.run_modules` (`module.py`), which hands the modules to `run_stages` (`module_utils.py`) to run their actions.
 5. `cli/render.py` prints the result on stdout.
 
-`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`daemon/`, started by `pimp daemon start`) keeps one alive for its whole run and calls its methods directly. Its file watcher reloads the base style, a theme or a module when its file changes; global styles, palettes and palette generators stay as loaded until the daemon restarts. Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together.
+`ThemeManager` loads every theme, style, palette and module in its constructor. The daemon (`daemon/`, started by `pimp daemon start`) keeps one alive for its whole run. It runs reads at once and every other command in one queue, one at a time, and its file watcher reloads a file that changed and differs from memory (`agents_docs/cli.md`). Change files through `ThemeManager` and `ModuleManager` methods, which update memory and disk together, so the watcher sees no difference.
 
 ## Specifics
 
@@ -30,7 +30,7 @@ Users' config files, scripts, module repositories and the app depend on these:
 - the commands, arguments and options of `cli/app.py`, the `--json` output (`results.py`) and the exit codes
 - the file formats: `config.yaml`, `base_style.yaml`, `theme.yaml`, styles, palettes, `module.yaml`
 - the theme_dict keys, and the `Color` methods and properties that styles and templates call
-- the daemon's `/v1` routes and websocket, which the app mirrors by hand.
+- the daemon's `/v1` routes, the `Command` and `Result` unions and the events of `/v1/events`, which the app mirrors by hand.
 
 When you change a contract:
 

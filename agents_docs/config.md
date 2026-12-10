@@ -27,6 +27,8 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     fonts.json               font families for the theme schema, kept a day
     logs/daemon.log          output of the daemon `pimp daemon start` started last
     python/<tag>-<hash>/     packages modules list in python_dependencies (modules.md)
+    uploads/<id>.<ext>       images the app sent for `gen`, kept an hour
+    daemon_token             the daemon's token, mode 0600
 <runtime>/pimpmyrice/
     server.pid               locked by the daemon while it runs
     server.json              the daemon's host, port, version and start time
@@ -99,4 +101,4 @@ To change a format, add the conversion here and call it from the loader. The che
 
 `Lock(path)` takes an exclusive OS advisory lock on the file (`flock`, `msvcrt` on Windows), writes the current PID into it and holds it for a `with` block. It retries for 0.2 s, then raises with the holder's PID. The OS releases the lock when the holder dies, however it dies. `Lock` opens the file with `O_NOFOLLOW`, so it refuses a symlink where that flag exists; on Windows there is no such flag and the check does nothing. It never deletes the file. A forked child closes its copy, so it does not keep the lock alive.
 
-`is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`. `server.pid` belongs to the daemon, and a daemon from another install, such as the separate `pimp-daemon` of earlier versions, holds the same lock: `pimp daemon stop` stops it too.
+`is_locked(path) -> (locked, pid)` probes that lock, so a stale, garbled or reused PID never counts as locked. `core.pid` guards `run_modules`; in the daemon the queue already runs one command at a time. `server.pid` belongs to the daemon, and a daemon from another install, such as the separate `pimp-daemon` of earlier versions, holds the same lock: `pimp daemon stop` stops it too.
