@@ -194,22 +194,39 @@ def load_token() -> str:
 
 def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     """
-    Remove the token, and restart a running daemon, which makes a new one.
-    Every device has to pair again.
+    Replace the token: stop a running daemon, remove the token and start the
+    next daemon, through its unit when the unit is in use, which makes a new
+    one. Every device has to pair again.
+
+    The token goes only once no daemon runs, so a daemon that does not stop
+    keeps the token file that matches it.
 
     Args:
-        config (DaemonConfig): Settings for the restart, read before the
-            token goes.
+        config (DaemonConfig): Settings for a detached daemon, read before
+            the token goes. The unit's daemon reads them itself.
 
     Returns:
-        DaemonStatus | None: The restarted daemon, or None when none runs:
-            the next one to start makes the token.
+        DaemonStatus | None: The new daemon, or None when none ran: the next
+            one to start makes the token.
+
+    Raises:
+        Exception: If the daemon does not stop, which keeps the old token,
+            or the next one does not start.
     """
     with restarting():
-        DAEMON_TOKEN_FILE.unlink(missing_ok=True)
         if not is_locked(SERVER_PID_FILE)[0]:
+            DAEMON_TOKEN_FILE.unlink(missing_ok=True)
             return None
-        return restart_in_background(config)
+        state = unit_state()
+        if state == "active":
+            # systemctl returns once the unit's processes are gone
+            _systemctl("stop")
+        else:
+            stop_process()
+        DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+        if state is not None:
+            return start_unit()
+        return start_detached(config.host, config.port, config.tray, verbose=False)
 
 
 def connect_host(host: str) -> str:
@@ -447,7 +464,8 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
         verbose (bool): Whether to log at debug level.
 
     Returns:
-        int: The daemon's exit status.
+        int: The daemon's exit status, or 128 plus the number of the
+            signal that ended it, as a shell reports it.
 
     Raises:
         Exception: If the old daemon does not stop, the daemon extra is
@@ -464,12 +482,18 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
         except BaseException:
             process.terminate()
             raise
-    while True:
-        try:
-            return process.wait()
-        except KeyboardInterrupt:
-            # the terminal sent Ctrl+C to the daemon too, which shuts down
-            continue
+    # SIGTERM for pimp stops the daemon too, as it would after exec
+    previous = signal.signal(signal.SIGTERM, lambda *_: process.terminate())
+    try:
+        while True:
+            try:
+                code = process.wait()
+                return 128 - code if code < 0 else code
+            except KeyboardInterrupt:
+                # the terminal sent Ctrl+C to the daemon too, which shuts down
+                continue
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def stop() -> int:

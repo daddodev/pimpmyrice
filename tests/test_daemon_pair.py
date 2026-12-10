@@ -1,4 +1,5 @@
 import socket
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -59,32 +60,72 @@ def test_the_daemon_must_listen_on_the_network(
             daemon_control.remove_address()
 
 
-def test_a_reset_restarts_a_running_daemon_with_a_new_token(
+def test_a_reset_replaces_the_token_once_the_daemon_stopped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     create_config_dirs()
     config = DaemonConfig(port=5917)
-    restarts: list[tuple[DaemonConfig, bool, bool]] = []
+    events: list[str] = []
 
-    def restart(given: DaemonConfig) -> DaemonStatus:
-        token_left = DAEMON_TOKEN_FILE.exists()
-        restarts.append((given, token_left, is_locked(DAEMON_RESTART_LOCK)[0]))
+    def token() -> str:
+        return "token" if DAEMON_TOKEN_FILE.exists() else "no token"
+
+    def stop() -> int:
+        events.append(f"stopped, {token()}")
+        return 7
+
+    def start_detached(*args: Any, **_: Any) -> DaemonStatus:
+        locked = is_locked(DAEMON_RESTART_LOCK)[0]
+        events.append(f"started {args}, {token()}, locked: {locked}")
         return DaemonStatus(running=True, pid=8)
 
-    monkeypatch.setattr(daemon_control, "restart_in_background", restart)
+    monkeypatch.setattr(daemon_control, "unit_state", lambda: None)
+    monkeypatch.setattr(daemon_control, "stop_process", stop)
+    monkeypatch.setattr(daemon_control, "start_detached", start_detached)
 
     # without a daemon, the next start makes the token
     daemon_control.load_token()
     assert daemon_control.reset_token(config) is None
     assert not DAEMON_TOKEN_FILE.exists()
-    assert restarts == []
+    assert events == []
 
-    # commands wait from the removal until the new daemon answers
+    # commands wait until the new daemon answers
     daemon_control.load_token()
     with Lock(SERVER_PID_FILE):
         status = daemon_control.reset_token(config)
     assert status is not None and status.pid == 8
-    assert restarts == [(config, False, True)]
+    assert events == [
+        "stopped, token",
+        "started ('127.0.0.1', 5917, True), no token, locked: True",
+    ]
+
+    # a daemon that does not stop keeps the token it reads
+    def stuck() -> int:
+        raise Exception("the daemon (pid 7) did not stop in 10 s")
+
+    monkeypatch.setattr(daemon_control, "stop_process", stuck)
+    daemon_control.load_token()
+    with Lock(SERVER_PID_FILE), pytest.raises(Exception, match="did not stop"):
+        daemon_control.reset_token(config)
+    assert DAEMON_TOKEN_FILE.exists()
+
+    # the running unit stops and starts its own daemon
+    events.clear()
+
+    def systemctl(action: str) -> None:
+        events.append(f"systemctl {action}, {token()}")
+
+    def start_unit() -> DaemonStatus:
+        events.append(f"unit started, {token()}")
+        return DaemonStatus(running=True, pid=9)
+
+    monkeypatch.setattr(daemon_control, "unit_state", lambda: "active")
+    monkeypatch.setattr(daemon_control, "_systemctl", systemctl)
+    monkeypatch.setattr(daemon_control, "start_unit", start_unit)
+    with Lock(SERVER_PID_FILE):
+        status = daemon_control.reset_token(config)
+    assert status is not None and status.pid == 9
+    assert events == ["systemctl stop, token", "unit started, no token"]
 
 
 def test_a_reset_without_a_daemon_prints_no_link() -> None:

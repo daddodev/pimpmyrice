@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import signal
 import socket
 import stat
 import subprocess
@@ -139,8 +140,13 @@ def test_a_foreground_restart_holds_the_lock_until_the_daemon_answers(
 
     class Child:
         def wait(self) -> int:
-            events.append(f"exited, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
-            return 3
+            events.append(f"waiting, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
+            # someone stops pimp
+            signal.raise_signal(signal.SIGTERM)
+            return -signal.SIGTERM
+
+        def terminate(self) -> None:
+            events.append("terminated")
 
     def answered(*_: Any) -> DaemonStatus:
         events.append(f"answered, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
@@ -155,10 +161,20 @@ def test_a_foreground_restart_holds_the_lock_until_the_daemon_answers(
     monkeypatch.setattr(daemon_control, "stop_process", stop)
     monkeypatch.setattr(daemon_control, "_check_can_start", lambda: None)
 
+    handler = signal.getsignal(signal.SIGTERM)
     with Lock(SERVER_PID_FILE):
-        assert daemon_control.restart_foreground("127.0.0.1", 5917, False, False) == 3
-    # commands wait for the new daemon, not for it to exit
-    assert events == ["stopped", "answered, locked: True", "exited, locked: False"]
+        code = daemon_control.restart_foreground("127.0.0.1", 5917, False, False)
+    # as a shell reports it
+    assert code == 128 + signal.SIGTERM
+    # commands wait for the new daemon, not for it to exit, and SIGTERM
+    # reaches it as it would after exec
+    assert events == [
+        "stopped",
+        "answered, locked: True",
+        "waiting, locked: False",
+        "terminated",
+    ]
+    assert signal.getsignal(signal.SIGTERM) == handler
 
 
 def test_an_enabled_unit_starts_and_restarts_the_daemon(
