@@ -143,8 +143,13 @@ def send(
     except VersionMismatch as mismatch:
         restart_for_version(mismatch.daemon_version)
     except Unreachable:
-        # another pimp may be restarting the daemon
-        if not daemon_control.wait_for_restart():
+        # another pimp may be restarting the daemon, or has moved it
+        restarted = daemon_control.wait_for_restart()
+        current = daemon_control.status()
+        if not restarted and (current.host, current.port) in (
+            (host, port),
+            (None, None),
+        ):
             raise
     # the daemon refused the command or never got it, so it runs once
     return _send(body, progress, *daemon_address())

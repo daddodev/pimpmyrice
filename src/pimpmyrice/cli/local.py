@@ -152,7 +152,9 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
                 log.info(f"daemon stopped (pid {pid})")
             if action.detach:
                 return _start_detached(host, port, tray, verbose)
-    # outside the lock: on Windows this process waits for the daemon to exit
+            # a child, which answers before the lock goes
+            process = daemon_control.start_foreground(host, port, tray, verbose)
+        raise SystemExit(daemon_control.wait_foreground(process))
     if not action.detach:
         daemon_control.run_foreground(host, port, tray, verbose)
     return _start_detached(host, port, tray, verbose)

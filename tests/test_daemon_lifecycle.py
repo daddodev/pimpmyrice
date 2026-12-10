@@ -18,6 +18,7 @@ from pimpmyrice import config_file, daemon_control, dispatch
 from pimpmyrice.cli.local import Daemon, run_local
 from pimpmyrice.config_file import DaemonConfig
 from pimpmyrice.config_paths import (
+    DAEMON_RESTART_LOCK,
     DAEMON_TOKEN_FILE,
     SERVER_ADDRESS_FILE,
     SERVER_PID_FILE,
@@ -28,7 +29,7 @@ from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import no_progress
 from pimpmyrice.results import DaemonStatus
-from pimpmyrice.utils import Lock
+from pimpmyrice.utils import Lock, is_locked
 
 
 def test_a_daemon_without_an_address_is_not_guessed(
@@ -116,6 +117,21 @@ def test_start_and_restart_take_the_config_and_their_flags(
         False,
     )
     assert stopped == [7]
+
+    # in the foreground, the restart lock holds until the daemon answers
+    locked_while_starting: list[bool] = []
+
+    def start_foreground(*args: Any) -> tuple[Any, ...]:
+        locked_while_starting.append(is_locked(DAEMON_RESTART_LOCK)[0])
+        return args
+
+    monkeypatch.setattr(daemon_control, "start_foreground", start_foreground)
+    monkeypatch.setattr(daemon_control, "wait_foreground", lambda _process: 3)
+    with pytest.raises(SystemExit) as exited:
+        run_local(Daemon("restart"), verbose=False)
+    assert exited.value.code == 3
+    assert locked_while_starting == [True]
+    assert not is_locked(DAEMON_RESTART_LOCK)[0]
 
 
 def test_an_enabled_unit_starts_and_restarts_the_daemon(
@@ -318,12 +334,19 @@ def test_pimp_waits_for_a_restart_instead_of_failing(
     thread.join()
     assert sent == [5917, 5918]
 
-    # without a restart, the daemon is just unreachable
+    # a restart that ended before the failed connect moved the daemon
     sent.clear()
     assert not daemon_control.wait_for_restart()
+    moved = DaemonStatus(running=True, pid=8, host="127.0.0.1", port=5918)
+    monkeypatch.setattr(daemon_control, "status", lambda: moved)
+    dispatch.send(c.Info(), no_progress, "127.0.0.1", 5917)
+    assert sent == [5917, 5918]
+
+    # without a restart, the daemon is just unreachable
+    sent.clear()
     with pytest.raises(dispatch.Unreachable):
-        dispatch.send(c.Info(), no_progress, "127.0.0.1", 5917)
-    assert sent == [5917]
+        dispatch.send(c.Info(), no_progress, "127.0.0.1", 5918)
+    assert sent == [5918]
 
 
 def test_the_daemon_warns_without_a_display(

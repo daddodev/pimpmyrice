@@ -372,13 +372,17 @@ def start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonSta
             stderr=subprocess.STDOUT,
             **detach,
         )
+    return _wait_until_serving(process, host, port, f'see "{DAEMON_LOG_FILE}"')
 
+
+def _wait_until_serving(
+    process: subprocess.Popen[bytes], host: str, port: int, hint: str
+) -> DaemonStatus:
     deadline = time.monotonic() + _START_TIMEOUT
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise Exception(
-                f"the daemon exited with status {process.returncode}, "
-                f'see "{DAEMON_LOG_FILE}"'
+                f"the daemon exited with status {process.returncode}, {hint}"
             )
         current = status()
         # A concurrent start can have launched the daemon that holds the lock,
@@ -387,9 +391,7 @@ def start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonSta
         if current.host == host and current.port == port and _reachable(host, port):
             return current
         time.sleep(0.1)
-    raise Exception(
-        f'the daemon did not start in {_START_TIMEOUT:.0f} s, see "{DAEMON_LOG_FILE}"'
-    )
+    raise Exception(f"the daemon did not start in {_START_TIMEOUT:.0f} s, {hint}")
 
 
 def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
@@ -408,6 +410,55 @@ def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
         # Windows has no exec: os.execv starts a new process and exits
         sys.exit(subprocess.call(argv))
     os.execv(argv[0], argv)
+
+
+def start_foreground(
+    host: str, port: int, tray: bool, verbose: bool
+) -> subprocess.Popen[bytes]:
+    """
+    Start the daemon in this terminal, as a child, and wait until it accepts
+    connections. A restart uses it instead of `run_foreground`, so that it
+    can hold its lock until then.
+
+    Args:
+        host (str): Host to bind.
+        port (int): Port to bind.
+        tray (bool): Whether to show the tray icon.
+        verbose (bool): Whether to log at debug level.
+
+    Returns:
+        subprocess.Popen[bytes]: The daemon, for `wait_foreground`.
+
+    Raises:
+        Exception: If it already runs, the daemon extra is missing, or it
+            exits or does not answer within 15 seconds.
+    """
+    _check_can_start()
+    process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
+    try:
+        _wait_until_serving(process, host, port, "see its output above")
+    except BaseException:
+        process.terminate()
+        raise
+    return process
+
+
+def wait_foreground(process: subprocess.Popen[bytes]) -> int:
+    """
+    Wait until a daemon from `start_foreground` exits.
+
+    Args:
+        process (subprocess.Popen[bytes]): The daemon.
+
+    Returns:
+        int: Its exit status.
+    """
+    while True:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            # the terminal sent Ctrl+C to the daemon too, which shuts down
+            continue
 
 
 def stop() -> int:
