@@ -130,7 +130,7 @@ Packages ship the user unit `pimpmyrice.service`, whose `ExecStart` is `pimp dae
 
 `pimp daemon pair` (`Pair`, `daemon_control.pairing_link`) returns `DaemonPairing`: the daemon's URL as a phone reaches it and `pimpmyrice://pair?url=<url>&token=<token>`. Without `--url`, the daemon must run: `lan_url` takes the host from `server.json`, replaces a wildcard (`0.0.0.0`, `::`) with this machine's address on the default route (a UDP socket connected to a documentation address picks it and sends nothing), and refuses a loopback host with the `daemon.host: 0.0.0.0` hint. In a terminal, `cli/render.py` draws the link as a QR code in half blocks, black on white whatever the terminal's colors, since scanners need dark modules on a light ground; piped, it prints only the link. Without segno it prints the link and says so.
 
-`--reset` deletes the token file and, if the daemon runs, restarts it under the restart lock, so the new daemon makes a new token and every device has to pair again.
+`--reset` (`daemon_control.reset_token`) takes the restart lock, deletes the token file and, if the daemon runs, restarts it, so the new daemon makes a new token and every device has to pair again. `cli/local.py` reads config.yaml before the token goes, so a broken file fails the reset while the old daemon and token still work. Without a running daemon it prints no link, since no token exists until the next daemon starts.
 
 PyInstaller builds leave the daemon extra out, so `pimp daemon start` there prints the install hint.
 

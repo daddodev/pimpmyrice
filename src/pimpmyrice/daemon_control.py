@@ -19,7 +19,7 @@ import time
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from urllib.parse import urlencode, urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -35,6 +35,9 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.results import DaemonStatus
 from pimpmyrice.utils import Lock, is_locked
+
+if TYPE_CHECKING:
+    from pimpmyrice.config_file import DaemonConfig
 
 DAEMON_LOG_FILE = LOGS_DIR / "daemon.log"
 # The systemd user unit that packages ship. Tests use another name, so they
@@ -189,15 +192,24 @@ def load_token() -> str:
     return token
 
 
-def reset_token() -> None:
+def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     """
-    Remove the token. The daemon makes a new one at its next start, and every
-    device has to pair again.
+    Remove the token, and restart a running daemon, which makes a new one.
+    Every device has to pair again.
+
+    Args:
+        config (DaemonConfig): Settings for the restart, read before the
+            token goes.
 
     Returns:
-        None
+        DaemonStatus | None: The restarted daemon, or None when none runs:
+            the next one to start makes the token.
     """
-    DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+    with restarting():
+        DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+        if not is_locked(SERVER_PID_FILE)[0]:
+            return None
+        return restart_in_background(config)
 
 
 def connect_host(host: str) -> str:
@@ -228,10 +240,13 @@ def connect_url(host: str, port: int) -> str:
     Returns:
         str: Base URL, such as "http://127.0.0.1:5000".
     """
-    host = connect_host(host)
-    if ":" in host:
-        host = f"[{host}]"
-    return f"http://{host}:{port}"
+    return _http_url(connect_host(host), port)
+
+
+def _http_url(address: str, port: int) -> str:
+    if ":" in address:
+        address = f"[{address}]"
+    return f"http://{address}:{port}"
 
 
 def daemon_address() -> tuple[str, int]:
@@ -317,10 +332,14 @@ def daemon_argv(host: str, port: int, tray: bool, verbose: bool) -> list[str]:
     return argv
 
 
-def _check_can_start() -> None:
+def _check_not_running() -> None:
     running, pid = is_locked(SERVER_PID_FILE)
     if running:
         raise Exception(f"the daemon is already running (pid {pid})")
+
+
+def _check_can_start() -> None:
+    _check_not_running()
     if any(find_spec(package) is None for package in _REQUIRED):
         raise Exception(_INSTALL_HINT)
 
@@ -478,10 +497,21 @@ def stop() -> int:
         # systemctl returns once the unit's processes are gone
         _systemctl("stop")
         return pid
-    return _stop_process()
+    return stop_process()
 
 
-def _stop_process() -> int:
+def stop_process() -> int:
+    """
+    Stop the daemon with SIGTERM, past its systemd unit, and wait until it
+    releases its lock.
+
+    Returns:
+        int: The PID of the stopped daemon.
+
+    Raises:
+        Exception: If it does not run, is still starting, or does not stop
+            within 10 seconds.
+    """
     running, pid = is_locked(SERVER_PID_FILE)
     if not running:
         raise Exception("the daemon is not running")
@@ -606,9 +636,7 @@ def start_unit() -> DaemonStatus:
         Exception: If a daemon already runs, systemctl fails, or the daemon
             does not answer within 15 seconds.
     """
-    running, pid = is_locked(SERVER_PID_FILE)
-    if running:
-        raise Exception(f"the daemon is already running (pid {pid})")
+    _check_not_running()
     _systemctl("start")
     return _wait_for_unit(None)
 
@@ -631,7 +659,7 @@ def restart_unit(state: UnitState) -> DaemonStatus:
     """
     running, pid = is_locked(SERVER_PID_FILE)
     if running and state != "active":
-        _stop_process()
+        stop_process()
     _systemctl("restart")
     return _wait_for_unit(pid or None)
 
@@ -654,10 +682,14 @@ def _wait_for_unit(previous_pid: int | None) -> DaemonStatus:
     )
 
 
-def restart_in_background() -> DaemonStatus:
+def restart_in_background(config: DaemonConfig) -> DaemonStatus:
     """
-    Restart the daemon with the settings in config.yaml, or start it:
-    through its unit when the unit is in use, detached otherwise.
+    Restart the daemon, or start it: through its unit when the unit is in
+    use, detached otherwise.
+
+    Args:
+        config (DaemonConfig): Settings for a detached daemon. The unit's
+            daemon reads them from config.yaml itself.
 
     Returns:
         DaemonStatus: The new daemon.
@@ -665,12 +697,8 @@ def restart_in_background() -> DaemonStatus:
     state = unit_state()
     if state is not None:
         return restart_unit(state)
-
-    from pimpmyrice.config_file import read_daemon_config
-
-    config = read_daemon_config()
     if is_locked(SERVER_PID_FILE)[0]:
-        _stop_process()
+        stop_process()
     return start_detached(config.host, config.port, config.tray, verbose=False)
 
 
@@ -735,9 +763,7 @@ def lan_url(host: str, port: int) -> str:
         )
     else:
         address = host
-    if ":" in address:
-        address = f"[{address}]"
-    return f"http://{address}:{port}"
+    return _http_url(address, port)
 
 
 def _is_loopback(host: str) -> bool:

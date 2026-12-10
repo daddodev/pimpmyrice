@@ -88,7 +88,7 @@ def test_start_and_restart_take_the_config_and_their_flags(
 
     monkeypatch.setattr(daemon_control, "run_foreground", foreground)
     monkeypatch.setattr(daemon_control, "start_detached", detached)
-    monkeypatch.setattr(daemon_control, "stop", stop)
+    monkeypatch.setattr(daemon_control, "stop_process", stop)
     monkeypatch.setattr(
         daemon_control, "status", lambda: DaemonStatus(running=True, pid=7)
     )
@@ -258,7 +258,7 @@ def test_pimp_restarts_an_idle_daemon_of_another_version(
     restarted: list[bool] = []
     monkeypatch.setattr(dispatch, "_idle", lambda _host, _port: True)
     monkeypatch.setattr(
-        daemon_control, "restart_in_background", lambda: restarted.append(True)
+        daemon_control, "restart_in_background", lambda _config: restarted.append(True)
     )
 
     with caplog.at_level(logging.INFO, logger=dispatch.__name__):
@@ -279,7 +279,9 @@ def test_pimp_leaves_a_busy_daemon_of_another_version(
     sent = _version_mismatch_once(monkeypatch, "0.0.1")
     monkeypatch.setattr(dispatch, "_idle", lambda _host, _port: False)
     monkeypatch.setattr(
-        daemon_control, "restart_in_background", lambda: pytest.fail("restarted")
+        daemon_control,
+        "restart_in_background",
+        lambda _config: pytest.fail("restarted"),
     )
 
     with pytest.raises(Exception, match="0.0.1.*busy: retry once it is done"):
@@ -295,7 +297,9 @@ def test_pimp_finds_the_daemon_another_pimp_restarted(
     sent = _version_mismatch_once(monkeypatch, version("pimpmyrice"))
     monkeypatch.setattr(dispatch, "_idle", lambda _host, _port: pytest.fail("asked"))
     monkeypatch.setattr(
-        daemon_control, "restart_in_background", lambda: pytest.fail("restarted")
+        daemon_control,
+        "restart_in_background",
+        lambda _config: pytest.fail("restarted"),
     )
 
     dispatch.send(c.Info(), no_progress, "127.0.0.1", 5917)

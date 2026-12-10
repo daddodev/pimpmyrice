@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from cyclopts import App, Group, Parameter, validators
+from cyclopts import App, Group, Parameter
 from cyclopts.completion._engine import CompletionContext
 
 from pimpmyrice import completion_data as data
@@ -990,9 +990,17 @@ HOST_OPTION = Parameter(
     help="Address to listen on, instead of daemon.host in config.yaml "
     "(127.0.0.1 by default)."
 )
+
+
+def _port(_type: object, value: int | None) -> None:
+    # cyclopts.validators.Number would cost every completion its import
+    if value is not None and not 1 <= value <= 65535:
+        raise ValueError("Must be between 1 and 65535.")
+
+
 PORT_OPTION = Parameter(
     help="Port to listen on, instead of daemon.port in config.yaml (5000 by default).",
-    validator=validators.Number(gte=1, lte=65535),
+    validator=_port,
 )
 NO_TRAY_OPTION = Parameter(help="Run without the tray icon.")
 DETACH_OPTION = Parameter(

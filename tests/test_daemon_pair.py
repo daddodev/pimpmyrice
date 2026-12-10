@@ -5,10 +5,17 @@ import pytest
 import segno
 
 from pimpmyrice import daemon_control
+from pimpmyrice.cli.local import Pair, run_local
 from pimpmyrice.cli.render import qr_code
-from pimpmyrice.config_paths import SERVER_PID_FILE
+from pimpmyrice.config_file import DaemonConfig
+from pimpmyrice.config_paths import (
+    DAEMON_RESTART_LOCK,
+    DAEMON_TOKEN_FILE,
+    SERVER_PID_FILE,
+)
 from pimpmyrice.files import create_config_dirs
-from pimpmyrice.utils import Lock
+from pimpmyrice.results import DaemonStatus
+from pimpmyrice.utils import Lock, is_locked
 
 
 def test_the_link_holds_the_url_and_the_token() -> None:
@@ -50,6 +57,43 @@ def test_the_daemon_must_listen_on_the_network(
             assert daemon_control.pairing_link()[0] == "http://192.168.1.20:5917"
         finally:
             daemon_control.remove_address()
+
+
+def test_a_reset_restarts_a_running_daemon_with_a_new_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_config_dirs()
+    config = DaemonConfig(port=5917)
+    restarts: list[tuple[DaemonConfig, bool, bool]] = []
+
+    def restart(given: DaemonConfig) -> DaemonStatus:
+        token_left = DAEMON_TOKEN_FILE.exists()
+        restarts.append((given, token_left, is_locked(DAEMON_RESTART_LOCK)[0]))
+        return DaemonStatus(running=True, pid=8)
+
+    monkeypatch.setattr(daemon_control, "restart_in_background", restart)
+
+    # without a daemon, the next start makes the token
+    daemon_control.load_token()
+    assert daemon_control.reset_token(config) is None
+    assert not DAEMON_TOKEN_FILE.exists()
+    assert restarts == []
+
+    # commands wait from the removal until the new daemon answers
+    daemon_control.load_token()
+    with Lock(SERVER_PID_FILE):
+        status = daemon_control.reset_token(config)
+    assert status is not None and status.pid == 8
+    assert restarts == [(config, False, True)]
+
+
+def test_a_reset_without_a_daemon_prints_no_link() -> None:
+    create_config_dirs()
+    daemon_control.load_token()
+    # the token is gone, and only the next daemon makes one
+    reset = Pair(url="http://192.168.1.20:5000", reset=True)
+    assert run_local(reset, verbose=False) is None
+    assert not DAEMON_TOKEN_FILE.exists()
 
 
 def test_the_qr_code_draws_every_module() -> None:

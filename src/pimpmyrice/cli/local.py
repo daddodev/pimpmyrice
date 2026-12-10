@@ -148,7 +148,7 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
         # commands sent meanwhile wait for the new daemon
         with daemon_control.restarting():
             if daemon_control.status().running:
-                pid = daemon_control.stop()
+                pid = daemon_control.stop_process()
                 log.info(f"daemon stopped (pid {pid})")
             if action.detach:
                 return _start_detached(host, port, tray, verbose)
@@ -166,25 +166,22 @@ def _start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonSt
     return status
 
 
-def _pair(action: Pair) -> DaemonPairing:
+def _pair(action: Pair) -> DaemonPairing | None:
     if action.reset:
         from pimpmyrice.config_file import read_daemon_config
 
-        # the restart reads it, after the token is gone
-        read_daemon_config()
-        daemon_control.reset_token()
-        if daemon_control.status().running:
-            with daemon_control.restarting():
-                status = daemon_control.restart_in_background()
+        status = daemon_control.reset_token(read_daemon_config())
+        if status is None:
+            # no token to pair with until a daemon makes one
             log.info(
-                f"restarted the daemon (pid {status.pid}) with a new token: "
-                "every device has to pair again"
+                "removed the token, so every device has to pair again: start "
+                "the daemon, which makes a new one, then run `pimp daemon pair`"
             )
-        else:
-            log.info(
-                "removed the token: the daemon makes a new one when it starts, "
-                "and every device has to pair again"
-            )
+            return None
+        log.info(
+            f"restarted the daemon (pid {status.pid}) with a new token: "
+            "every device has to pair again"
+        )
     url, link = daemon_control.pairing_link(action.url)
     return DaemonPairing(url=url, link=link)
 

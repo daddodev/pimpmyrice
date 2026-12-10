@@ -9,7 +9,7 @@ import json
 import logging
 from importlib.metadata import version
 from pathlib import Path
-from typing import Generator, Iterable
+from typing import Iterable
 
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
@@ -156,11 +156,11 @@ def send(
 
 
 def _send(body: bytes, progress: ProgressSink, host: str, port: int) -> Result | None:
-    chunks = _post(host, port, body)
+    connection, response = _open(host, port, "POST", COMMAND_ROUTE, body)
     try:
-        return read_events(chunks, progress)
+        return read_events(iter(lambda: response.read1(65536), b""), progress)
     finally:
-        chunks.close()
+        connection.close()
 
 
 def restart_for_version(daemon_version: str) -> None:
@@ -188,7 +188,9 @@ def restart_for_version(daemon_version: str) -> None:
             raise Exception(
                 version_mismatch(current.version or daemon_version, mine, busy=True)
             )
-        daemon_control.restart_in_background()
+        from pimpmyrice.config_file import read_daemon_config
+
+        daemon_control.restart_in_background(read_daemon_config())
     log.info(f"restarted the daemon to load pimpmyrice {mine}")
 
 
@@ -270,15 +272,6 @@ def _open(
         connection.close()
         raise
     return connection, response
-
-
-def _post(host: str, port: int, body: bytes) -> Generator[bytes, None, None]:
-    connection, response = _open(host, port, "POST", COMMAND_ROUTE, body)
-    try:
-        while chunk := response.read1(65536):
-            yield chunk
-    finally:
-        connection.close()
 
 
 def read_events(chunks: Iterable[bytes], progress: ProgressSink) -> Result | None:
