@@ -36,6 +36,7 @@ Recommends: python3-starlette
 Recommends: python3-uvicorn
 Recommends: python3-watchfiles
 Recommends: python3-pystray
+# Fedora has no segno, so `pimp daemon pair` prints the link without a QR code
 # installs the Python packages modules list in python_dependencies
 Recommends: uv
 

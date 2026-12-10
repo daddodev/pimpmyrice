@@ -350,13 +350,19 @@ class Lock:
     process lock a fresh file while another still holds the old one.
     """
 
-    def __init__(self, lockfile: Path) -> None:
+    def __init__(self, lockfile: Path, wait: float = 0.2) -> None:
+        """
+        Args:
+            lockfile (Path): The lock file.
+            wait (float): Seconds to wait for another holder to let go.
+        """
         self.lockfile = lockfile
+        self._wait = wait
         self._fd: int | None = None
         self._pid = 0
 
     def __enter__(self) -> None:
-        """Take the lock, retrying briefly, then write the PID."""
+        """Take the lock, retrying for `wait` seconds, then write the PID."""
         try:
             # no symlinks: locking truncates the file
             fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o644)
@@ -368,9 +374,9 @@ class Lock:
                 f'Another user, for example root, probably owns "{culprit}".'
             ) from e
         try:
-            # Retry briefly so a concurrent `is_locked` probe, which holds the
-            # lock for microseconds, does not fail acquisition.
-            deadline = time.monotonic() + 0.2
+            # Retry at least briefly so a concurrent `is_locked` probe, which
+            # holds the lock for microseconds, does not fail acquisition.
+            deadline = time.monotonic() + self._wait
             while not _try_lock(fd, exclusive=True):
                 if time.monotonic() >= deadline:
                     raise Exception(

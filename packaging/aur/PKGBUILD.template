@@ -28,6 +28,7 @@ depends=(
     "uvicorn"
     "python-watchfiles"
     "python-pystray"
+    "python-segno"
     # installs the Python packages modules list in python_dependencies
     "uv"
 )

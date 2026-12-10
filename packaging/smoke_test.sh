@@ -19,7 +19,7 @@ pimp --help >/dev/null
 pimp completions print bash >/dev/null
 pimp info
 
-pimp daemon start --no-tray
+pimp daemon start --detach --no-tray
 pimp daemon status
 # runs in the daemon
 pimp theme list
