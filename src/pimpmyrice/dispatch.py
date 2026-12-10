@@ -24,6 +24,7 @@ from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.protocol import (
+    UPLOAD_PREFIX,
     ErrorEvent,
     EventDecoder,
     Hello,
@@ -33,7 +34,6 @@ from pimpmyrice.protocol import (
     ResultEvent,
 )
 from pimpmyrice.results import Result
-from pimpmyrice.uploads import UPLOAD_PREFIX
 from pimpmyrice.utils import is_locked
 
 log = logging.getLogger(__name__)

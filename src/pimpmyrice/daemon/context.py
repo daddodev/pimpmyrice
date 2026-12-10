@@ -11,6 +11,7 @@ from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
 from pimpmyrice.daemon.event_log import CommandProgress, EventLog, Source
 from pimpmyrice.daemon.queue import Client, CommandQueue, Job, Status
+from pimpmyrice.daemon.uploads import remove_old_uploads
 from pimpmyrice.daemon.watcher import watch_config
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
@@ -18,7 +19,6 @@ from pimpmyrice.logger import ContextFilter, request_id
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import ErrorEvent, ProgressEvent, ResultEvent
 from pimpmyrice.theme import ThemeManager
-from pimpmyrice.uploads import remove_old_uploads
 
 if TYPE_CHECKING:
     from pimpmyrice.daemon.tray import TrayIcon

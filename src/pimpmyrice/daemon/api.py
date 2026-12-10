@@ -26,6 +26,7 @@ from starlette.routing import Route
 
 from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.uploads import MAX_UPLOAD_BYTES, save_upload, with_upload_files
 from pimpmyrice.daemon_control import version_mismatch
 from pimpmyrice.logger import ContextFilter, logrecord_to_dict
 from pimpmyrice.protocol import (
@@ -37,7 +38,6 @@ from pimpmyrice.protocol import (
     LogEvent,
     encode,
 )
-from pimpmyrice.uploads import MAX_UPLOAD_BYTES, save_upload
 from pimpmyrice.utils import get_thumbnail
 
 log = logging.getLogger(__name__)
@@ -166,9 +166,14 @@ def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
             stream.put(ErrorEvent(message=version_mismatch(CORE_VERSION, body.version)))
         else:
             try:
-                parsed = command_adapter.validate_python(body.command)
+                parsed = with_upload_files(
+                    command_adapter.validate_python(body.command)
+                )
             except ValidationError as exc:
                 stream.put(ErrorEvent(message=f"invalid command: {exc}"))
+            except Exception as exc:
+                # an upload id that is malformed or gone
+                stream.put(ErrorEvent(message=str(exc)))
         if parsed is None:
             stream.end()
         else:

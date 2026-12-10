@@ -244,6 +244,11 @@ def test_uploads_lose_their_metadata_and_feed_gen(client: TestClient) -> None:
     assert isinstance(result, GenResult)
     assert result.themes == ["route_upload"]
 
+    # an id the daemon does not hold fails with the reason
+    gone = c.Gen(images=[f"upload:{'0' * 32}"])
+    with pytest.raises(CommandFailed, match="uploads are kept for an hour"):
+        read_events(post(client, gone), lambda _: None)
+
 
 def test_uploads_must_be_small_images(
     client: TestClient, monkeypatch: pytest.MonkeyPatch

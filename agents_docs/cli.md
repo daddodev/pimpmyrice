@@ -1,6 +1,6 @@
 # CLI, dispatcher and daemon
 
-Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (event stream), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, tray), `uploads.py`, `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
+Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (event stream), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
 
 ## A command's path
 
@@ -64,7 +64,7 @@ Routes (`api.py`), each behind the token:
 - `POST /v1/command` takes `{"command", "source": "cli"|"app", "version"?}` and streams the events above.
 - `GET /v1/events` streams server-sent events from `event_log.py`.
 - `GET /v1/themes/{name}/wallpaper?mode=&size=thumb|full` serves a loaded theme's wallpaper, the theme's own for a missing mode, with `ETag` and a 304 for `If-None-Match`. Thumbnails come from `utils.get_thumbnail`.
-- `POST /v1/uploads` takes a raw `image/*` body up to 50 MB. `uploads.py` decodes it, applies the EXIF orientation, saves it without metadata (only the color profile stays) and returns an id that `gen` reads as `upload:<id>`. Uploads older than an hour go at startup and on the next upload.
+- `POST /v1/uploads` takes a raw `image/*` body up to 50 MB. `daemon/uploads.py` decodes it, applies the EXIF orientation, saves it without metadata (only the color profile stays) and returns an id. A `gen` names it as `upload:<id>`, and the command route replaces that with the file's path before it queues the command, so `ThemeManager` only sees paths. `pimp` sends an `upload:<id>` image as it is. Uploads older than an hour go at startup and on the next upload.
 - `GET /v1/hello` returns the core version, the API versions (`[1]`) and whether the queue is idle.
 
 Any other path gets a JSON 404 with `"api": [1]`, so a client of another `/vN` learns what this daemon serves.

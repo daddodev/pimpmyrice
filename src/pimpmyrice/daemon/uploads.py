@@ -2,8 +2,10 @@
 Images the app sends to the daemon for `gen`, in `UPLOADS_DIR`.
 
 An upload is decoded and encoded again without its metadata, so a phone
-photo keeps no location or camera data. `gen` names it as `upload:<id>`.
-Uploads older than an hour are deleted.
+photo keeps no location or camera data. `gen` names it as `upload:<id>`,
+and the command route replaces that with the file before the command is
+queued, so the managers only see paths. Uploads older than an hour are
+deleted.
 """
 
 from __future__ import annotations
@@ -15,12 +17,13 @@ import time
 from io import BytesIO
 from pathlib import Path
 
+from pimpmyrice.commands import Command, Gen
 from pimpmyrice.config_paths import UPLOADS_DIR
+from pimpmyrice.protocol import UPLOAD_PREFIX
 
 log = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-UPLOAD_PREFIX = "upload:"
 _MAX_AGE = 3600
 _ID = re.compile(r"[0-9a-f]{32}")
 # formats kept as they are; any other image is stored as PNG
@@ -105,6 +108,28 @@ def upload_path(image: str) -> Path:
     for path in UPLOADS_DIR.glob(f"{upload_id}.*"):
         return path
     raise Exception(f'upload "{upload_id}" not found: uploads are kept for an hour')
+
+
+def with_upload_files(command: Command) -> Command:
+    """
+    Replace the `upload:<id>` images of a `gen` with their files.
+
+    Args:
+        command (Command): The command.
+
+    Returns:
+        Command: The command, with a path for each upload.
+
+    Raises:
+        Exception: If an id is malformed, or its upload is gone.
+    """
+    if not isinstance(command, Gen):
+        return command
+    images = [
+        str(upload_path(image)) if image.startswith(UPLOAD_PREFIX) else image
+        for image in command.images
+    ]
+    return command.model_copy(update={"images": images})
 
 
 def remove_old_uploads() -> None:

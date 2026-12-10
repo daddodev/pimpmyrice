@@ -68,6 +68,10 @@ Event = Annotated[
 # the prefixes this daemon serves, `/v1`
 API_VERSIONS = [1]
 
+# how `gen` names an image sent to `POST /v1/uploads`; the daemon's command
+# route replaces it with the file
+UPLOAD_PREFIX = "upload:"
+
 
 class DaemonHello(BaseModel):
     """What `GET /v1/hello` returns."""

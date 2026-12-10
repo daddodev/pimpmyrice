@@ -42,7 +42,6 @@ from pimpmyrice.theme_utils import (
     Theme,
     get_palette_generators,
 )
-from pimpmyrice.uploads import UPLOAD_PREFIX, upload_path
 from pimpmyrice.utils import Timer, not_found
 
 log = logging.getLogger(__name__)
@@ -261,7 +260,7 @@ class ThemeManager:
         Generate a theme from an image and optionally apply it.
 
         Args:
-            image (str): File path, URL or `upload:<id>`.
+            image (str): File path or URL.
             name (str | None): Theme name override. Defaults to None.
             tags (set[str] | None): Tags to set. Defaults to None.
             apply (bool): Apply after generation. Defaults to False.
@@ -272,8 +271,6 @@ class ThemeManager:
         if image.startswith(("http://", "https://")):
             file = await asyncio.to_thread(download_file, image)
             log.info(f'downloaded "{file.name}"')
-        elif image.startswith(UPLOAD_PREFIX):
-            file = upload_path(image)
         else:
             file = Path(image)
 
