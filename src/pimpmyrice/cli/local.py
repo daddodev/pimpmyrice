@@ -168,6 +168,10 @@ def _start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonSt
 
 def _pair(action: Pair) -> DaemonPairing:
     if action.reset:
+        from pimpmyrice.config_file import read_daemon_config
+
+        # the restart reads it, after the token is gone
+        read_daemon_config()
         daemon_control.reset_token()
         if daemon_control.status().running:
             with daemon_control.restarting():

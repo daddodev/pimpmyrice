@@ -110,7 +110,7 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
         case DaemonStatus():
             return _daemon(result) if rich else _daemon_plain(result)
         case DaemonPairing():
-            return _pairing(result) if rich else _plain(result.link)
+            return _pairing(result, output.out.width) if rich else _plain(result.link)
         case CompletionsInstalled():
             lines = [f"wrote {result.path}"]
             if result.rc_line:
@@ -308,14 +308,22 @@ def _daemon_plain(status: DaemonStatus) -> str:
     )
 
 
-def _pairing(result: DaemonPairing) -> RenderableType:
+def _pairing(result: DaemonPairing, width: int) -> RenderableType:
     try:
-        code: RenderableType = qr_code(result.link)
+        code = qr_code(result.link)
         hint = "scan it in the app, or paste the link"
     except ImportError:
         # segno comes with the daemon extra; some packages leave it out
         code = Text()
         hint = "paste the link in the app, or install segno for a QR code"
+    columns = len(code.plain.split("\n", 1)[0])
+    if columns > width:
+        # a wrapped code does not scan
+        code = Text()
+        hint = (
+            "paste the link in the app, or widen the terminal to "
+            f"{columns} columns for a QR code"
+        )
     return Group(code, Text(result.link), Text(hint, style="dim"))
 
 
