@@ -981,9 +981,16 @@
           "type": "string"
         },
         "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "template in templates/, defaults to <target file name>.j2",
-          "type": "string"
+          "description": "template in templates/, defaults to <target file name>.j2"
         }
       },
       "required": [

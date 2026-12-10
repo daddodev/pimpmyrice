@@ -16,7 +16,6 @@ import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -247,29 +246,6 @@ class ActionContext:
         return path
 
 
-def add_action_type_to_schema(
-    action_type: str,
-    schema: dict[str, Any],
-) -> None:
-    """
-    Mutate a JSON schema to include the action discriminator field.
-
-    Args:
-        action_type (str): Discriminator value to set.
-        schema (dict[str, Any]): Schema to mutate in place.
-
-    Returns:
-        None
-    """
-    schema["properties"]["action"] = {
-        "title": "Action type",
-        "type": "string",
-        "const": action_type,
-    }
-    if "action" not in schema.get("required", []):
-        schema.setdefault("required", []).append("action")
-
-
 class BaseAction(BaseModel):
     """Common base of module actions."""
 
@@ -288,10 +264,6 @@ class ShellAction(BaseAction):
     action: Literal["shell"]
     command: str
     detached: bool = False
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "shell")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """
@@ -331,13 +303,9 @@ class FileAction(BaseAction):
     action: Literal["file"]
     runs_on_export: ClassVar[bool] = True
     target: str
-    template: str | SkipJsonSchema[None] = Field(
+    template: str | None = Field(
         default=None,
         description="template in templates/, defaults to <target file name>.j2",
-    )
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "file")
     )
 
     @property
@@ -416,10 +384,6 @@ class PythonAction(BaseAction):
     py_file_path: str
     function_name: str
 
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "python")
-    )
-
     async def run(self, ctx: ActionContext) -> Any:
         """
         Load and invoke the configured function (sync or async).
@@ -454,10 +418,6 @@ class IfRunningAction(BaseAction):
     program_name: str
     should_be_running: bool = True
 
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "if_running")
-    )
-
     async def run(self, _ctx: ActionContext) -> None:
         """
         Check if `program_name` state matches `should_be_running`.
@@ -483,10 +443,6 @@ class LinkAction(BaseAction):
     action: Literal["link"]
     origin: str
     destination: str
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "link")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """
@@ -524,10 +480,6 @@ class AppendAction(BaseAction):
     action: Literal["append"]
     target: str
     content: str
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "append")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """
