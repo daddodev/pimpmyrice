@@ -480,12 +480,14 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
             seconds.
     """
     process: subprocess.Popen[bytes] | None = None
+    terminated = False
 
-    def forward(signum: int, _frame: object) -> None:
+    def forward(_signum: int, _frame: object) -> None:
         # SIGTERM for pimp stops the daemon too, as it would after exec
-        if process is None:
-            raise SystemExit(128 + signum)
-        process.terminate()
+        nonlocal terminated
+        terminated = True
+        if process is not None:
+            process.terminate()
 
     previous = signal.signal(signal.SIGTERM, forward)
     try:
@@ -493,7 +495,12 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
             if is_locked(SERVER_PID_FILE)[0]:
                 stop_process()
             _check_can_start()
+            if terminated:
+                return 128 + signal.SIGTERM
             process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
+            if terminated:
+                # it came while the child started, before `process` named it
+                process.terminate()
             try:
                 _wait_until_serving(process, host, port, "see its output above")
             except BaseException:
@@ -514,7 +521,8 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
 def stop() -> int:
     """
     Stop the daemon and wait until it releases its lock. While its systemd
-    unit runs, the unit stops it.
+    unit runs, the unit stops it. A restart running meanwhile finishes
+    first, since a reset holds the daemon's lock itself for a moment.
 
     Returns:
         int: The PID of the stopped daemon, 0 for a unit still starting it.
@@ -523,12 +531,13 @@ def stop() -> int:
         Exception: If it does not run, is still starting, or does not stop
             within 10 seconds.
     """
-    if unit_state() == "active":
-        pid = is_locked(SERVER_PID_FILE)[1]
-        # systemctl returns once the unit's processes are gone
-        _systemctl("stop")
-        return pid
-    return stop_process()
+    with restarting():
+        if unit_state() == "active":
+            pid = is_locked(SERVER_PID_FILE)[1]
+            # systemctl returns once the unit's processes are gone
+            _systemctl("stop")
+            return pid
+        return stop_process()
 
 
 def stop_process() -> int:
