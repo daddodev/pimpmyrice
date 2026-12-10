@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from cyclopts import App, Group, Parameter
+from cyclopts import App, Group, Parameter, validators
 from cyclopts.completion._engine import CompletionContext
 
 from pimpmyrice import completion_data as data
@@ -189,7 +189,8 @@ module_app = App(
 )
 daemon_app = App(
     name="daemon",
-    help="Start, stop and inspect the daemon.\n\nFor example: pimp daemon start",
+    help="Start, stop, inspect and pair the daemon.\n\n"
+    "For example: pimp daemon start --detach",
 )
 completions_app = App(
     name="completions",
@@ -985,9 +986,18 @@ def info() -> object:
 
 # --- daemon ---
 
-HOST_OPTION = Parameter(help="Address to listen on. Defaults to 127.0.0.1.")
-PORT_OPTION = Parameter(help="Port to listen on. Defaults to 5000.")
+HOST_OPTION = Parameter(
+    help="Address to listen on, instead of daemon.host in config.yaml "
+    "(127.0.0.1 by default)."
+)
+PORT_OPTION = Parameter(
+    help="Port to listen on, instead of daemon.port in config.yaml (5000 by default).",
+    validator=validators.Number(gte=1, lte=65535),
+)
 NO_TRAY_OPTION = Parameter(help="Run without the tray icon.")
+DETACH_OPTION = Parameter(
+    help="Run in the background, with the log in the cache folder, logs/daemon.log."
+)
 
 
 @daemon_app.command(name="start")
@@ -996,30 +1006,30 @@ def daemon_start(
     host: Annotated[str | None, HOST_OPTION] = None,
     port: Annotated[int | None, PORT_OPTION] = None,
     no_tray: Annotated[bool, NO_TRAY_OPTION] = False,
-    foreground: Annotated[
-        bool, Parameter(help="Run in this terminal instead of the background.")
-    ] = False,
+    detach: Annotated[bool, DETACH_OPTION] = False,
 ) -> object:
     """Start the daemon, which keeps themes loaded and serves the app.
 
-    The daemon installs with the daemon extra. Once it runs, pimp sends every
-    command to it. Its log is in the cache folder, logs/daemon.log.
+    Runs in this terminal until stopped, unless --detach. The daemon installs
+    with the daemon extra, and takes its address and tray setting from the
+    daemon section of config.yaml. Once it runs, pimp sends every command to
+    it. When the pimpmyrice systemd user unit is enabled, systemd starts it.
 
     For example:
 
-        pimp daemon start
-        pimp daemon start --foreground -v
+        pimp daemon start --detach
+        pimp daemon start -v
     """
     from pimpmyrice.cli import local
 
     return local.Daemon(
-        action="start", host=host, port=port, tray=not no_tray, foreground=foreground
+        action="start", host=host, port=port, no_tray=no_tray, detach=detach
     )
 
 
 @daemon_app.command(name="stop")
 def daemon_stop() -> object:
-    """Stop the daemon.
+    """Stop the daemon. While its systemd unit runs, systemd stops it.
 
     For example:
 
@@ -1036,20 +1046,23 @@ def daemon_restart(
     host: Annotated[str | None, HOST_OPTION] = None,
     port: Annotated[int | None, PORT_OPTION] = None,
     no_tray: Annotated[bool, NO_TRAY_OPTION] = False,
+    detach: Annotated[bool, DETACH_OPTION] = False,
 ) -> object:
-    """Stop the daemon and start it again, with the code installed now.
+    """Stop the daemon and start it the way start does.
 
-    Keeps the address and tray setting it ran with unless you pass others.
+    It then runs the code installed now, with the settings in config.yaml
+    read again. pimp also restarts an idle daemon of another version by
+    itself before it sends a command.
 
     For example:
 
-        pimp daemon restart
+        pimp daemon restart --detach
         pimp daemon restart --port 5001
     """
     from pimpmyrice.cli import local
 
     return local.Daemon(
-        action="restart", host=host, port=port, tray=False if no_tray else None
+        action="restart", host=host, port=port, no_tray=no_tray, detach=detach
     )
 
 
@@ -1064,6 +1077,40 @@ def daemon_status() -> object:
     from pimpmyrice.cli import local
 
     return local.Daemon(action="status")
+
+
+@daemon_app.command(name="pair")
+def daemon_pair(
+    *,
+    url: Annotated[
+        str | None,
+        Parameter(
+            help="URL the device reaches the daemon at, such as "
+            "http://192.168.1.20:5000. Defaults to this machine's address on "
+            "the network and the daemon's port."
+        ),
+    ] = None,
+    reset: Annotated[
+        bool,
+        Parameter(
+            help="Replace the token first, which unpairs every device, and "
+            "restart the daemon."
+        ),
+    ] = False,
+) -> object:
+    """Show the link and QR code that pair the app on a phone with the daemon.
+
+    The link holds the daemon's token. The daemon has to listen on the
+    network: set host: 0.0.0.0 under daemon: in config.yaml and restart it.
+
+    For example:
+
+        pimp daemon pair
+        pimp daemon pair --reset
+    """
+    from pimpmyrice.cli import local
+
+    return local.Pair(url=url, reset=reset)
 
 
 # --- completions ---

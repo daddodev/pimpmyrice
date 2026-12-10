@@ -1,5 +1,6 @@
 """
-Start, stop and inspect the daemon.
+Start, stop and inspect the daemon, directly or through its systemd user
+unit, and make the link that pairs a device with it.
 
 This module imports none of the daemon's dependencies, so `pimp daemon`
 works, and says what to install, without the daemon extra.
@@ -7,6 +8,7 @@ works, and says what to install, without the daemon extra.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 import signal
@@ -16,23 +18,28 @@ import sys
 import time
 from importlib.metadata import version
 from importlib.util import find_spec
-from typing import Any, NoReturn
+from pathlib import Path
+from typing import Any, Literal, NoReturn
+from urllib.parse import urlencode, urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from pimpmyrice.config_paths import (
+    DAEMON_RESTART_LOCK,
     DAEMON_TOKEN_FILE,
     LOGS_DIR,
     PIMP_RUNTIME_DIR,
     SERVER_ADDRESS_FILE,
     SERVER_PID_FILE,
+    TESTING,
 )
 from pimpmyrice.results import DaemonStatus
-from pimpmyrice.utils import is_locked
+from pimpmyrice.utils import Lock, is_locked
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 5000
 DAEMON_LOG_FILE = LOGS_DIR / "daemon.log"
+# The systemd user unit that packages ship. Tests use another name, so they
+# never reach the user's daemon.
+UNIT = "pimpmyrice-testing.service" if TESTING else "pimpmyrice.service"
 
 # the packages of the daemon extra that the daemon cannot run without
 _REQUIRED = ("starlette", "uvicorn", "watchfiles")
@@ -44,6 +51,8 @@ RESTART_HINT = "run `pimp daemon restart`"
 _ADDRESS_TIMEOUT = 2.0
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
+# long enough for another pimp to stop the daemon and start the next one
+_RESTART_WAIT = _STOP_TIMEOUT + _START_TIMEOUT + 5.0
 
 
 class DaemonAddress(BaseModel):
@@ -53,21 +62,19 @@ class DaemonAddress(BaseModel):
 
     host: str
     port: int
-    tray: bool
     pid: int
     version: str
     # a Unix timestamp
     started: float
 
 
-def write_address(host: str, port: int, tray: bool) -> None:
+def write_address(host: str, port: int) -> None:
     """
     Record where this daemon listens. The daemon calls it holding its lock.
 
     Args:
         host (str): Host the daemon binds.
         port (int): Port the daemon binds.
-        tray (bool): Whether the daemon shows a tray icon.
 
     Returns:
         None
@@ -77,7 +84,6 @@ def write_address(host: str, port: int, tray: bool) -> None:
     address = DaemonAddress(
         host=host,
         port=port,
-        tray=tray,
         pid=os.getpid(),
         version=version("pimpmyrice"),
         started=time.time(),
@@ -109,21 +115,27 @@ def read_address(pid: int) -> DaemonAddress | None:
     return address if address.pid == pid else None
 
 
-def version_mismatch(daemon_version: str, client_version: str) -> str:
+def version_mismatch(
+    daemon_version: str, client_version: str, busy: bool = False
+) -> str:
     """
     The error for a daemon that runs another core version than `pimp`.
 
     Args:
         daemon_version (str): The daemon's core version.
         client_version (str): The client's core version.
+        busy (bool): Whether the daemon was running or queueing commands, so
+            `pimp` did not restart it.
 
     Returns:
-        str: The message, with the restart hint.
+        str: The message, with what to do.
     """
-    return (
-        f"the daemon runs pimpmyrice {daemon_version} and this pimp "
-        f"{client_version}: {RESTART_HINT}"
+    versions = (
+        f"the daemon runs pimpmyrice {daemon_version} and this pimp {client_version}"
     )
+    if busy:
+        return f"{versions}, and it is busy: retry once it is done"
+    return f"{versions}: {RESTART_HINT}"
 
 
 def read_token() -> str:
@@ -175,6 +187,17 @@ def load_token() -> str:
         f.write(token)
     os.replace(tmp, DAEMON_TOKEN_FILE)
     return token
+
+
+def reset_token() -> None:
+    """
+    Remove the token. The daemon makes a new one at its next start, and every
+    device has to pair again.
+
+    Returns:
+        None
+    """
+    DAEMON_TOKEN_FILE.unlink(missing_ok=True)
 
 
 def connect_host(host: str) -> str:
@@ -310,7 +333,7 @@ def _reachable(host: str, port: int) -> bool:
         return False
 
 
-def start(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
+def start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
     """
     Start the daemon in the background and wait until it accepts connections.
 
@@ -389,15 +412,25 @@ def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
 
 def stop() -> int:
     """
-    Stop the daemon and wait until it releases its lock.
+    Stop the daemon and wait until it releases its lock. While its systemd
+    unit runs, the unit stops it.
 
     Returns:
-        int: The PID of the stopped daemon.
+        int: The PID of the stopped daemon, 0 for a unit still starting it.
 
     Raises:
         Exception: If it does not run, is still starting, or does not stop
             within 10 seconds.
     """
+    if unit_state() == "active":
+        pid = is_locked(SERVER_PID_FILE)[1]
+        # systemctl returns once the unit's processes are gone
+        _systemctl("stop")
+        return pid
+    return _stop_process()
+
+
+def _stop_process() -> int:
     running, pid = is_locked(SERVER_PID_FILE)
     if not running:
         raise Exception("the daemon is not running")
@@ -416,15 +449,263 @@ def stop() -> int:
     raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
 
 
-def previous_settings() -> tuple[str, int, bool]:
+def restarting() -> Lock:
     """
-    The host, port and tray setting of the running daemon, for a restart.
+    The lock a restart holds, from stopping the daemon until the next one
+    answers. `pimp` commands sent meanwhile wait for it, instead of failing
+    to connect or running without the daemon.
 
     Returns:
-        tuple[str, int, bool]: The running daemon's settings, or the defaults.
+        Lock: The lock, which waits up to 30 seconds for another restart.
     """
-    _, pid = is_locked(SERVER_PID_FILE)
-    address = read_address(pid)
-    if address is None:
-        return DEFAULT_HOST, DEFAULT_PORT, True
-    return address.host, address.port, address.tray
+    PIMP_RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    return Lock(DAEMON_RESTART_LOCK, wait=_RESTART_WAIT)
+
+
+def wait_for_restart() -> bool:
+    """
+    Wait until no restart runs.
+
+    Returns:
+        bool: Whether one ran.
+    """
+    if not is_locked(DAEMON_RESTART_LOCK)[0]:
+        return False
+    with restarting():
+        pass
+    return True
+
+
+# --- the systemd unit ---
+
+UnitState = Literal["active", "enabled"]
+
+
+def unit_state() -> UnitState | None:
+    """
+    Whether the daemon's systemd user unit is in use.
+
+    Returns:
+        UnitState | None: "active" while the unit runs, starts, stops or
+            waits to restart the daemon, "enabled" when it is enabled but
+            stopped, and None when there is no such unit or no systemd, or
+            when this process runs inside the unit, as the unit's own
+            `pimp daemon start` does.
+    """
+    if not sys.platform.startswith("linux") or _in_unit():
+        return None
+    try:
+        shown = subprocess.run(
+            ["systemctl", "--user", "show", UNIT]
+            + ["--property=LoadState,ActiveState,UnitFileState"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # a failure means no user manager, as in an ssh session
+    if shown.returncode != 0:
+        return None
+    properties: dict[str, str] = {}
+    for line in shown.stdout.splitlines():
+        key, _, value = line.partition("=")
+        properties[key] = value
+    if properties.get("LoadState") != "loaded":
+        return None
+    if properties.get("ActiveState") in (
+        "active",
+        "activating",
+        "reloading",
+        "deactivating",
+    ):
+        return "active"
+    if properties.get("UnitFileState") in ("enabled", "enabled-runtime"):
+        return "enabled"
+    return None
+
+
+def _in_unit() -> bool:
+    """Whether this process runs in the unit's control group."""
+    try:
+        groups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(line.rsplit("/", 1)[-1] == UNIT for line in groups.splitlines())
+
+
+def _systemctl(action: Literal["start", "stop", "restart"]) -> None:
+    done = subprocess.run(
+        ["systemctl", "--user", action, UNIT], capture_output=True, text=True
+    )
+    if done.returncode != 0:
+        raise Exception(
+            f"`systemctl --user {action} {UNIT}` failed: {done.stderr.strip()}"
+        )
+
+
+def start_unit() -> DaemonStatus:
+    """
+    Start the daemon's unit and wait until its daemon accepts connections.
+
+    Returns:
+        DaemonStatus: The started daemon.
+
+    Raises:
+        Exception: If a daemon already runs, systemctl fails, or the daemon
+            does not answer within 15 seconds.
+    """
+    running, pid = is_locked(SERVER_PID_FILE)
+    if running:
+        raise Exception(f"the daemon is already running (pid {pid})")
+    _systemctl("start")
+    return _wait_for_unit(None)
+
+
+def restart_unit(state: UnitState) -> DaemonStatus:
+    """
+    Restart the daemon's unit, or start it, and wait until its daemon
+    accepts connections.
+
+    Args:
+        state (UnitState): The unit's state. A daemon that runs while the
+            unit does not was started outside it, and stops first.
+
+    Returns:
+        DaemonStatus: The new daemon.
+
+    Raises:
+        Exception: If systemctl fails, or the daemon does not answer within
+            15 seconds.
+    """
+    running, pid = is_locked(SERVER_PID_FILE)
+    if running and state != "active":
+        _stop_process()
+    _systemctl("restart")
+    return _wait_for_unit(pid or None)
+
+
+def _wait_for_unit(previous_pid: int | None) -> DaemonStatus:
+    deadline = time.monotonic() + _START_TIMEOUT
+    while time.monotonic() < deadline:
+        current = status()
+        if (
+            current.pid not in (None, previous_pid)
+            and current.host is not None
+            and current.port is not None
+            and _reachable(current.host, current.port)
+        ):
+            return current
+        time.sleep(0.1)
+    raise Exception(
+        f"the daemon did not start in {_START_TIMEOUT:.0f} s, "
+        f"see `journalctl --user -u {UNIT}`"
+    )
+
+
+def restart_in_background() -> DaemonStatus:
+    """
+    Restart the daemon with the settings in config.yaml, or start it:
+    through its unit when the unit is in use, detached otherwise.
+
+    Returns:
+        DaemonStatus: The new daemon.
+    """
+    state = unit_state()
+    if state is not None:
+        return restart_unit(state)
+
+    from pimpmyrice.config_file import read_daemon_config
+
+    config = read_daemon_config()
+    if is_locked(SERVER_PID_FILE)[0]:
+        _stop_process()
+    return start_detached(config.host, config.port, config.tray, verbose=False)
+
+
+# --- pairing ---
+
+
+def pairing_link(url: str | None = None) -> tuple[str, str]:
+    """
+    The link a device scans or pastes to pair with the daemon.
+
+    Args:
+        url (str | None): The daemon's URL as the device reaches it. Defaults
+            to this machine's address on its default route and the daemon's
+            port.
+
+    Returns:
+        tuple[str, str]: The URL and the link,
+            `pimpmyrice://pair?url=<url>&token=<token>`.
+
+    Raises:
+        Exception: If `url` is not an http(s) URL, or without it, if the
+            daemon does not run or listens only on this machine; or if the
+            daemon never made a token.
+    """
+    if url is None:
+        if not is_locked(SERVER_PID_FILE)[0]:
+            raise Exception("the daemon is not running: start it, then pair")
+        url = lan_url(*daemon_address())
+    else:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise Exception(f'"{url}" is not an http or https URL')
+    query = urlencode({"url": url, "token": read_token()}, safe=":/")
+    return url, f"pimpmyrice://pair?{query}"
+
+
+def lan_url(host: str, port: int) -> str:
+    """
+    The URL other devices on the network reach a daemon at.
+
+    Args:
+        host (str): Host the daemon binds. A wildcard address means this
+            machine's address on its default route.
+        port (int): Port the daemon binds.
+
+    Returns:
+        str: Base URL, such as "http://192.168.1.20:5000".
+
+    Raises:
+        Exception: If the daemon listens only on this machine, or this
+            machine has no default route.
+    """
+    if host in ("", "0.0.0.0", "::"):
+        address = _default_route_address(
+            socket.AF_INET6 if host == "::" else socket.AF_INET
+        )
+    elif host == "localhost" or _is_loopback(host):
+        raise Exception(
+            f"the daemon listens only on this machine ({host}): set "
+            "`host: 0.0.0.0` under `daemon:` in config.yaml and "
+            f"{RESTART_HINT}"
+        )
+    else:
+        address = host
+    if ":" in address:
+        address = f"[{address}]"
+    return f"http://{address}:{port}"
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _default_route_address(family: socket.AddressFamily) -> str:
+    # documentation addresses: connecting a UDP socket sends nothing, it only
+    # picks the route and so the source address
+    probe = "2001:db8::1" if family == socket.AF_INET6 else "192.0.2.1"
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.connect((probe, 9))
+            address = str(sock.getsockname()[0])
+    except OSError:
+        address = ""
+    if not address or ipaddress.ip_address(address).is_unspecified:
+        raise Exception("this machine has no network address: pass --url")
+    return address

@@ -15,7 +15,7 @@ from rich.console import Console, Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
-from pimpmyrice.cli.local import CompletionsInstalled
+from pimpmyrice.cli.local import CompletionsInstalled, DaemonPairing
 from pimpmyrice.results import (
     ApplyResult,
     DaemonStatus,
@@ -109,6 +109,8 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
             return _info(result) if rich else _info_plain(result)
         case DaemonStatus():
             return _daemon(result) if rich else _daemon_plain(result)
+        case DaemonPairing():
+            return _pairing(result) if rich else _plain(result.link)
         case CompletionsInstalled():
             lines = [f"wrote {result.path}"]
             if result.rc_line:
@@ -304,6 +306,46 @@ def _daemon_plain(status: DaemonStatus) -> str:
             if value is not None
         ),
     )
+
+
+def _pairing(result: DaemonPairing) -> RenderableType:
+    try:
+        code: RenderableType = qr_code(result.link)
+        hint = "scan it in the app, or paste the link"
+    except ImportError:
+        # segno comes with the daemon extra; some packages leave it out
+        code = Text()
+        hint = "paste the link in the app, or install segno for a QR code"
+    return Group(code, Text(result.link), Text(hint, style="dim"))
+
+
+def qr_code(data: str) -> Text:
+    """
+    A QR code in half blocks, two modules to a character.
+
+    Its colors are fixed, black on white, because scanners need dark modules
+    on a light ground and a terminal's colors can be anything.
+
+    Args:
+        data (str): What the code holds.
+
+    Returns:
+        Text: The code, with its quiet zone.
+
+    Raises:
+        ImportError: Without segno, from the daemon extra.
+    """
+    import segno
+
+    rows = [list(row) for row in segno.make_qr(data).matrix_iter(border=4)]
+    if len(rows) % 2:
+        rows.append([0] * len(rows[0]))
+    blocks = {(1, 1): "█", (1, 0): "▀", (0, 1): "▄", (0, 0): " "}
+    lines = [
+        "".join(blocks[(top, bottom)] for top, bottom in zip(upper, lower))
+        for upper, lower in zip(rows[::2], rows[1::2])
+    ]
+    return Text("\n".join(lines), style="#000000 on #ffffff")
 
 
 def _info(result: InfoResult) -> RenderableType:

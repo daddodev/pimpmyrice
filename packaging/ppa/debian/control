@@ -23,5 +23,5 @@ Depends: ${python3:Depends}, ${misc:Depends},
          python3-attr, python3-docstring-parser, python3-pygments,
          git
 Recommends: python3-starlette, python3-uvicorn, python3-watchfiles,
-            python3-pystray, uv
+            python3-pystray, python3-segno, uv
 Description: The overkill theme manager

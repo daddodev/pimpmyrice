@@ -1,6 +1,6 @@
 """
 Commands that run in the `pimp` process and never in the daemon: editing a
-file, controlling the daemon, and shell completion scripts.
+file, controlling and pairing the daemon, and shell completion scripts.
 """
 
 from __future__ import annotations
@@ -29,11 +29,17 @@ class Edit:
 @dataclass(frozen=True)
 class Daemon:
     action: Literal["start", "stop", "restart", "status"]
+    # flags that override the `daemon:` section of config.yaml for one run
     host: str | None = None
     port: int | None = None
-    # None keeps the setting of the running daemon on restart
-    tray: bool | None = True
-    foreground: bool = False
+    no_tray: bool = False
+    detach: bool = False
+
+
+@dataclass(frozen=True)
+class Pair:
+    url: str | None = None
+    reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,7 +48,17 @@ class Completions:
     shell: Literal["bash", "zsh", "fish"] | None
 
 
-Local = Edit | Daemon | Completions
+Local = Edit | Daemon | Pair | Completions
+
+
+class DaemonPairing(BaseModel):
+    """The link that pairs a device with the daemon."""
+
+    kind: Literal["daemon_pairing"] = "daemon_pairing"
+    # the daemon's URL as the device reaches it
+    url: str
+    # pimpmyrice://pair?url=<url>&token=<token>
+    link: str
 
 
 class CompletionsInstalled(BaseModel):
@@ -58,7 +74,7 @@ class CompletionsInstalled(BaseModel):
 
 def run_local(
     action: Local, verbose: bool
-) -> DaemonStatus | CompletionsInstalled | str | None:
+) -> DaemonStatus | DaemonPairing | CompletionsInstalled | str | None:
     """
     Run a local command.
 
@@ -67,8 +83,8 @@ def run_local(
         verbose (bool): Whether `-v` was given, for the daemon's log level.
 
     Returns:
-        DaemonStatus | CompletionsInstalled | str | None: A result, text for
-            stdout, or None.
+        DaemonStatus | DaemonPairing | CompletionsInstalled | str | None: A
+            result, text for stdout, or None.
     """
     match action:
         case Edit():
@@ -78,6 +94,8 @@ def run_local(
             return None
         case Daemon():
             return _daemon(action, verbose)
+        case Pair():
+            return _pair(action)
         case Completions(action="print", shell=shell) if shell:
             return completion_script(shell)
         case Completions():
@@ -90,29 +108,79 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
             return daemon_control.status()
         case "stop":
             pid = daemon_control.stop()
-            log.info(f"daemon stopped (pid {pid})")
+            log.info(f"daemon stopped (pid {pid})" if pid else "daemon stopped")
             return None
-        case "start":
-            host = action.host or daemon_control.DEFAULT_HOST
-            port = action.port or daemon_control.DEFAULT_PORT
-            tray = action.tray is not False
-            if action.foreground:
-                daemon_control.run_foreground(host, port, tray, verbose)
-            status = daemon_control.start(host, port, tray, verbose)
-            log.info(f"daemon started (pid {status.pid})")
-            return status
-        case "restart":
-            host, port, tray = daemon_control.previous_settings()
-            if daemon_control.status().running:
-                daemon_control.stop()
-            status = daemon_control.start(
-                action.host or host,
-                action.port or port,
-                tray if action.tray is None else action.tray,
-                verbose,
+
+    unit = daemon_control.unit_state()
+    if unit is not None:
+        flags = [
+            flag
+            for flag, given in (
+                ("--host", action.host is not None),
+                ("--port", action.port is not None),
+                ("--no-tray", action.no_tray),
             )
-            log.info(f"daemon restarted (pid {status.pid})")
-            return status
+            if given
+        ]
+        if flags:
+            raise Exception(
+                f"the systemd unit {daemon_control.UNIT} runs the daemon with "
+                "the settings in config.yaml: set them under `daemon:` there "
+                f"instead of {' and '.join(flags)}"
+            )
+        if action.action == "start":
+            status = daemon_control.start_unit()
+        else:
+            with daemon_control.restarting():
+                status = daemon_control.restart_unit(unit)
+        log.info(
+            f"daemon {action.action}ed by {daemon_control.UNIT} (pid {status.pid})"
+        )
+        return status
+
+    from pimpmyrice.config_file import read_daemon_config
+
+    config = read_daemon_config()
+    host = config.host if action.host is None else action.host
+    port = config.port if action.port is None else action.port
+    tray = config.tray and not action.no_tray
+    if action.action == "restart":
+        # commands sent meanwhile wait for the new daemon
+        with daemon_control.restarting():
+            if daemon_control.status().running:
+                pid = daemon_control.stop()
+                log.info(f"daemon stopped (pid {pid})")
+            if action.detach:
+                return _start_detached(host, port, tray, verbose)
+    # outside the lock: on Windows this process waits for the daemon to exit
+    if not action.detach:
+        daemon_control.run_foreground(host, port, tray, verbose)
+    return _start_detached(host, port, tray, verbose)
+
+
+def _start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
+    status = daemon_control.start_detached(host, port, tray, verbose)
+    log.info(f"daemon started (pid {status.pid})")
+    return status
+
+
+def _pair(action: Pair) -> DaemonPairing:
+    if action.reset:
+        daemon_control.reset_token()
+        if daemon_control.status().running:
+            with daemon_control.restarting():
+                status = daemon_control.restart_in_background()
+            log.info(
+                f"restarted the daemon (pid {status.pid}) with a new token: "
+                "every device has to pair again"
+            )
+        else:
+            log.info(
+                "removed the token: the daemon makes a new one when it starts, "
+                "and every device has to pair again"
+            )
+    url, link = daemon_control.pairing_link(action.url)
+    return DaemonPairing(url=url, link=link)
 
 
 def completion_script(shell: Literal["bash", "zsh", "fish"]) -> str:

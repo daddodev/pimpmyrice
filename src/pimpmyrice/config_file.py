@@ -1,6 +1,7 @@
 """
-config.yaml: the current theme and mode, and the disabled modules. Also
-gui_config.json, which the pimp-gui module writes and pimp only reads.
+config.yaml: the current theme and mode, the disabled modules and the
+daemon's settings. Also gui_config.json, which the pimp-gui module writes and
+pimp only reads.
 
 Another pimp process or the daemon may save the file at any time, so
 `ConfigFile` never writes its copy in memory over the file. Each change
@@ -14,7 +15,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pimpmyrice.changes import ChangeSink, ConfigChanged, no_changes
 from pimpmyrice.config_paths import CONFIG_FILE, GUI_CONFIG_FILE
@@ -24,12 +25,21 @@ from pimpmyrice.migrations import migrate_json_to_yaml
 log = logging.getLogger(__name__)
 
 
+class DaemonConfig(BaseModel):
+    """How `pimp daemon start` runs the daemon. Its flags override these."""
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=5000, ge=1, le=65535)
+    tray: bool = True
+
+
 class ThemeConfig(BaseModel):
-    """User configuration: theme selection, mode and disabled modules."""
+    """User configuration: theme selection, mode, disabled modules, daemon."""
 
     theme: str | None = None
     mode: str = "dark"
     disabled_modules: list[str] = []
+    daemon: DaemonConfig = DaemonConfig()
 
 
 def _read() -> ThemeConfig:
@@ -40,13 +50,31 @@ def _read() -> ThemeConfig:
     return ThemeConfig(**load_yaml(CONFIG_FILE))
 
 
+def _save(config: ThemeConfig) -> None:
+    """Save the config. A `daemon:` section is written only once it is set."""
+    data = config.model_dump(mode="json")
+    if "daemon" not in config.model_fields_set:
+        del data["daemon"]
+    save_yaml(CONFIG_FILE, data)
+
+
+def read_daemon_config() -> DaemonConfig:
+    """
+    The `daemon:` section of config.yaml.
+
+    Returns:
+        DaemonConfig: The section, or its defaults when it is missing.
+    """
+    return _read().daemon
+
+
 def _edit(edit: Callable[[dict[str, Any]], None]) -> ThemeConfig:
     """Edit the file's content in place, validate it, save it and return it."""
     migrate_json_to_yaml(CONFIG_FILE)
     data = load_yaml(CONFIG_FILE) if CONFIG_FILE.exists() else {}
     edit(data)
     config = ThemeConfig(**data)
-    save_yaml(CONFIG_FILE, config.model_dump(mode="json"))
+    _save(config)
     return config
 
 
@@ -68,7 +96,7 @@ class ConfigFile:
         """
         self.config = _read()
         if not CONFIG_FILE.exists():
-            save_yaml(CONFIG_FILE, self.config.model_dump(mode="json"))
+            _save(self.config)
         self._listeners: list[Callable[[list[str]], None]] = []
         self._report = changes
 

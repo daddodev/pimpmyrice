@@ -9,9 +9,10 @@ import json
 import logging
 from importlib.metadata import version
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Generator, Iterable
 
 from pimpmyrice import commands as c
+from pimpmyrice import daemon_control
 from pimpmyrice.config_paths import SERVER_PID_FILE
 from pimpmyrice.daemon_control import (
     connect_host,
@@ -25,6 +26,7 @@ from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.protocol import (
     UPLOAD_PREFIX,
+    DaemonHello,
     ErrorEvent,
     EventDecoder,
     Hello,
@@ -39,6 +41,19 @@ from pimpmyrice.utils import is_locked
 log = logging.getLogger(__name__)
 
 COMMAND_ROUTE = "/v1/command"
+HELLO_ROUTE = "/v1/hello"
+
+
+class VersionMismatch(Exception):
+    """The daemon runs another core version, and refused the command."""
+
+    def __init__(self, daemon_version: str) -> None:
+        super().__init__(version_mismatch(daemon_version, version("pimpmyrice")))
+        self.daemon_version = daemon_version
+
+
+class Unreachable(Exception):
+    """Connecting to the daemon failed, so it got nothing."""
 
 
 async def dispatch(
@@ -57,6 +72,8 @@ async def dispatch(
     Returns:
         Result | None: The command's result.
     """
+    # between two daemons of a restart, the command would run here
+    daemon_control.wait_for_restart()
     if is_locked(SERVER_PID_FILE)[0]:
         host, port = daemon_address()
         return send(absolute_paths(command), progress, host, port)
@@ -102,6 +119,9 @@ def send(
     """
     Post a command to the daemon and read its events.
 
+    A daemon of another core version refuses the command. If it is idle,
+    `pimp` restarts it with this core and sends the command again.
+
     Args:
         command (Command): The command, with absolute paths.
         progress (ProgressSink): Gets each module's progress.
@@ -118,45 +138,138 @@ def send(
             "command": command.model_dump(mode="json"),
         }
     ).encode()
-    return read_events(_post(host, port, body, read_token()), progress)
+    try:
+        return _send(body, progress, host, port)
+    except VersionMismatch as mismatch:
+        restart_for_version(mismatch.daemon_version)
+    except Unreachable:
+        # another pimp may be restarting the daemon
+        if not daemon_control.wait_for_restart():
+            raise
+    # the daemon refused the command or never got it, so it runs once
+    return _send(body, progress, *daemon_address())
 
 
-def _post(host: str, port: int, body: bytes, token: str) -> Iterator[bytes]:
+def _send(body: bytes, progress: ProgressSink, host: str, port: int) -> Result | None:
+    chunks = _post(host, port, body)
+    try:
+        return read_events(chunks, progress)
+    finally:
+        chunks.close()
+
+
+def restart_for_version(daemon_version: str) -> None:
+    """
+    Restart a daemon of another core version with this one, unless another
+    `pimp` did that first.
+
+    Args:
+        daemon_version (str): The version the daemon reported.
+
+    Returns:
+        None
+
+    Raises:
+        Exception: If the daemon runs or queues commands, which a restart
+            would end, or the restart fails.
+    """
+    mine = version("pimpmyrice")
+    # one pimp restarts at a time; the others find the new daemon
+    with daemon_control.restarting():
+        current = daemon_control.status()
+        if current.version == mine:
+            return
+        if current.running and not _idle(current.host, current.port):
+            raise Exception(
+                version_mismatch(current.version or daemon_version, mine, busy=True)
+            )
+        daemon_control.restart_in_background()
+    log.info(f"restarted the daemon to load pimpmyrice {mine}")
+
+
+def _idle(host: str | None, port: int | None) -> bool:
+    """Whether the daemon has nothing running or queued. False when unsure."""
+    if host is None or port is None:
+        return False
+    try:
+        connection, response = _open(host, port, "GET", HELLO_ROUTE, None)
+        try:
+            return DaemonHello.model_validate_json(response.read()).idle
+        finally:
+            connection.close()
+    except Exception as exc:
+        log.debug("could not ask the daemon whether it is idle", exc_info=exc)
+        return False
+
+
+def _open(
+    host: str, port: int, method: str, route: str, body: bytes | None
+) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    """
+    Send a request to the daemon, with its token.
+
+    Args:
+        host (str): Host the daemon binds.
+        port (int): Port the daemon binds.
+        method (str): "GET" or "POST".
+        route (str): Path, such as "/v1/hello".
+        body (bytes | None): JSON body.
+
+    Returns:
+        tuple: The open connection, for the caller to close, and the
+            response, whose status is 200. A POST's response has no timeout.
+
+    Raises:
+        Unreachable: If connecting fails.
+        Exception: If the request fails, or the daemon answers another
+            status.
+    """
     url = connect_url(host, port)
     log.debug(f"connecting to {url}")
     connection = http.client.HTTPConnection(connect_host(host), port, timeout=5)
     try:
         try:
             connection.connect()
+        except OSError:
+            # The daemon holds its lock, so it is alive. Running the command
+            # here as well could apply two themes at once.
+            raise Unreachable(
+                f"the daemon is running but not reachable at {url}"
+            ) from None
+        try:
             # the address it reached, so the Host header passes the daemon's
             # host check whatever name the daemon was started with
             peer = str(connection.sock.getpeername()[0])
             host_header = f"[{peer}]:{port}" if ":" in peer else f"{peer}:{port}"
-            connection.request(
-                "POST",
-                COMMAND_ROUTE,
-                body=body,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "Host": host_header,
-                },
-            )
+            headers = {
+                "Authorization": f"Bearer {read_token()}",
+                "Host": host_header,
+            }
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            connection.request(method, route, body=body, headers=headers)
             # commands can run for minutes, so only connecting has a timeout
-            if connection.sock is not None:
+            if method == "POST" and connection.sock is not None:
                 connection.sock.settimeout(None)
             response = connection.getresponse()
-        except OSError:
-            # The daemon holds its lock, so it is alive. Running the command
-            # here as well could apply two themes at once.
+        except OSError as exc:
+            # the daemon may have got the command, so it is not sent again
             raise Exception(
-                f"the daemon is running but not reachable at {url}"
+                f"lost the connection to the daemon at {url}: {exc}"
             ) from None
 
         if response.status != 200:
             detail = response.read().decode(errors="replace")
             raise Exception(f"the daemon returned status {response.status}: {detail}")
+    except BaseException:
+        connection.close()
+        raise
+    return connection, response
 
+
+def _post(host: str, port: int, body: bytes) -> Generator[bytes, None, None]:
+    connection, response = _open(host, port, "POST", COMMAND_ROUTE, body)
+    try:
         while chunk := response.read1(65536):
             yield chunk
     finally:
@@ -185,7 +298,7 @@ def read_events(chunks: Iterable[bytes], progress: ProgressSink) -> Result | Non
             match event:
                 case Hello():
                     if event.version != mine:
-                        raise Exception(version_mismatch(event.version, mine))
+                        raise VersionMismatch(event.version)
                 case QueuedEvent():
                     log.info(f"waiting for {', '.join(event.ahead)}")
                 case LogEvent():

@@ -4,7 +4,7 @@ Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local com
 
 ## A command's path
 
-1. `cli/app.py` turns argv into what to run. Each command function returns a model from `commands.py` (runs on a `ThemeManager`) or a local action from `cli/local.py` (`Edit`, `Daemon`, `Completions`, which never reach the daemon).
+1. `cli/app.py` turns argv into what to run. Each command function returns a model from `commands.py` (runs on a `ThemeManager`) or a local action from `cli/local.py` (`Edit`, `Daemon`, `Pair`, `Completions`, which never reach the daemon).
 2. The meta launcher in `cli/app.py` takes the global options (`--json`, `-v`, `--no-image`, `--yes`) anywhere on the line and calls `cli/run.py:launch`.
 3. `launch` sets up logging on stderr, runs a local action itself, or asks before a delete and calls `dispatch`.
 4. `dispatch` sends the command to the daemon when a process holds `server.pid`, and otherwise builds a `ThemeManager` and calls `execute`.
@@ -45,9 +45,11 @@ Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwis
 `dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "source": "cli", "command": ...}` to `/v1/command` with `http.client`, with the token from `<cache>/pimpmyrice/daemon_token` as `Authorization: Bearer`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
-- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `pimp` also stops on a `hello` with another version. `daemon_control.version_mismatch` writes that message for both sides. The app sends no version; it checks `GET /v1/hello`.
+- The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `daemon_control.version_mismatch` writes that message. The app sends no version; it checks `GET /v1/hello`.
 
-The daemon runs the command with the core code it imported at startup, so a daemon started before an upgrade needs a restart.
+The daemon runs the command with the core code it imported at startup, so a daemon started before an upgrade runs old code. `read_events` raises `VersionMismatch` on a `hello` with another version, and `send` calls `restart_for_version`: under the restart lock it asks `GET /v1/hello` whether the daemon is idle, restarts it with `daemon_control.restart_in_background` (the systemd unit, or a detached daemon with the settings in config.yaml), logs "restarted the daemon to load pimpmyrice X" and sends the command again. The daemon refused it unread, so it runs once. A busy daemon, or one that cannot say, is left alone and the command fails with "retry once it is done". A pimp that finds the daemon already on its version after waiting for the lock sends the command without restarting.
+
+Every restart (`restart_for_version`, `pimp daemon restart`, `pair --reset`) holds `restart.lock` (`daemon_control.restarting`) from stopping the old daemon until the new one answers. `dispatch` waits for that lock before it checks `server.pid`, so a command in the gap between the two daemons does not run locally. A failed connect raises `Unreachable`, and `send` sends again once a restart held the lock: the daemon never got the request. A connection lost after the request is sent is not retried, since the daemon may have queued the command.
 
 ## Event protocol
 
@@ -57,7 +59,7 @@ In the daemon, `CommandStream` (`daemon/api.py`) is a logging handler that takes
 
 ## The daemon
 
-`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles and pystray. Nothing outside it imports them. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which mirrors them by hand.
+`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles, pystray and segno (the QR code of `pimp daemon pair`, imported only by `cli/render.py`). Nothing outside it imports the first four. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which mirrors them by hand.
 
 Routes (`api.py`), each behind the token:
 
@@ -104,17 +106,31 @@ A command that waits gets `queued` on its stream. `run_modules` still takes `cor
 
 ### Tray
 
-The tray follows `applied` changes for every module and goes back to the default colors when `config_changed` leaves no current theme. `--no-tray` turns it off.
+The tray follows `applied` changes for every module and goes back to the default colors when `config_changed` leaves no current theme. `--no-tray` and `daemon.tray: false` turn it off.
 
-`daemon_control.py` imports none of the daemon's dependencies:
+`daemon_control.py` imports none of the daemon's dependencies. `cli/local.py` reads the `daemon:` section of config.yaml (`config_file.read_daemon_config`: host, port, tray) and lays the `--host`, `--port` and `--no-tray` flags over it for one run.
 
-- `start` refuses when the lock is held or starlette, uvicorn or watchfiles is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until the lock holder has written the requested host and port and accepts connections there. It compares addresses, not PIDs, because on Windows a venv's `python.exe` runs the interpreter as a child process. The daemon binds its port before it writes the address, so it exits without one when another program holds the port.
+- `pimp daemon start` runs the daemon in the foreground: `run_foreground` replaces the process with the daemon's command (on Windows, which has no exec, it waits for it). `--detach` calls `start_detached`, which refuses when the lock is held or starlette, uvicorn or watchfiles is missing (it names the install command), spawns the daemon detached with its output in `<cache>/logs/daemon.log`, and waits until the lock holder has written the requested host and port and accepts connections there. It compares addresses, not PIDs, because on Windows a venv's `python.exe` runs the interpreter as a child process. The daemon binds its port before it writes the address, so it exits without one when another program holds the port.
 - The child runs `sys.executable -P -c` with a bootstrap that puts this process's `sys.path` in front: Nix wraps `pimp` in a script that sets `sys.path` itself, so `python -m pimpmyrice.daemon` would not find the package. `-P` keeps the working directory off the path. The child keeps the caller's working directory, which `PIMP_TESTING` resolves the test home from.
-- `--foreground` replaces the process with the same command.
 - `stop` sends SIGTERM to the lock's PID, never PID 0, and waits for the lock to go. The daemon ends the event streams first, then uvicorn waits at most 5 s for commands still streaming.
-- `restart` keeps the host, port and tray setting from `server.json` unless given others.
-- The daemon writes `server.json` (host, port, tray, pid, version, start time) while it holds `server.pid` and removes it on exit. `status` and `info` read it.
-- `read_address` parses the file into `DaemonAddress` and returns None when it fails to validate or names another PID. Then `dispatch` waits and fails, `status` shows no address, and `restart` uses the defaults.
+- `restart` stops a running daemon under the restart lock and starts the next one as `start` does, with the config read again. A foreground restart releases the lock before the daemon runs, because on Windows `pimp` waits for it.
+- The daemon writes `server.json` (host, port, pid, version, start time) while it holds `server.pid` and removes it on exit. `status`, `info` and `pair` read it.
+- `read_address` parses the file into `DaemonAddress` and returns None when it fails to validate or names another PID. Then `dispatch` waits and fails, and `status` shows no address.
+- At startup the daemon warns when `DISPLAY` and `WAYLAND_DISPLAY` are both unset (not on macOS or Windows): module commands run in the daemon's environment, whoever sends the command.
+
+### The systemd unit
+
+Packages ship the user unit `pimpmyrice.service`, whose `ExecStart` is `pimp daemon start`. `unit_state` asks `systemctl --user show` for it: "active" while it runs, starts, stops or waits to restart, "enabled" when it is enabled but stopped, None without systemd, a user manager or the unit. It is also None inside the unit's own control group (`/proc/self/cgroup`), so the unit's `pimp daemon start` runs the daemon itself instead of calling systemctl again. Under `PIMP_TESTING` the unit is `pimpmyrice-testing.service`.
+
+- `start` with the unit enabled or active runs `systemctl --user start` and waits for a daemon that answers. `restart` runs `systemctl --user restart`, after stopping a daemon started outside the unit. `stop` goes through systemctl only while the unit is active, so a daemon started by hand still stops when the unit is only enabled.
+- `--host`, `--port` and `--no-tray` fail under the unit: systemd cannot pass them on, and the message points to the `daemon:` section. `--detach` changes nothing there.
+- A start that does not answer within 15 s fails with `journalctl --user -u pimpmyrice.service`.
+
+### Pairing
+
+`pimp daemon pair` (`Pair`, `daemon_control.pairing_link`) returns `DaemonPairing`: the daemon's URL as a phone reaches it and `pimpmyrice://pair?url=<url>&token=<token>`. Without `--url`, the daemon must run: `lan_url` takes the host from `server.json`, replaces a wildcard (`0.0.0.0`, `::`) with this machine's address on the default route (a UDP socket connected to a documentation address picks it and sends nothing), and refuses a loopback host with the `daemon.host: 0.0.0.0` hint. In a terminal, `cli/render.py` draws the link as a QR code in half blocks, black on white whatever the terminal's colors, since scanners need dark modules on a light ground; piped, it prints only the link. Without segno it prints the link and says so.
+
+`--reset` deletes the token file and, if the daemon runs, restarts it under the restart lock, so the new daemon makes a new token and every device has to pair again.
 
 PyInstaller builds leave the daemon extra out, so `pimp daemon start` there prints the install hint.
 

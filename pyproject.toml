@@ -40,6 +40,7 @@ daemon = [
     "uvicorn",
     "watchfiles",
     "pystray",
+    "segno",
 ]
 tui = [
     "textual",

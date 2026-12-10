@@ -92,6 +92,8 @@ CORE_PID_FILE = PIMP_RUNTIME_DIR / "core.pid"
 SERVER_PID_FILE = PIMP_RUNTIME_DIR / "server.pid"
 # the daemon's host, port, version and start time, while it runs
 SERVER_ADDRESS_FILE = PIMP_RUNTIME_DIR / "server.json"
+# held while a pimp restarts the daemon to load its own version
+DAEMON_RESTART_LOCK = PIMP_RUNTIME_DIR / "restart.lock"
 
 # Cache / logs
 TEMP_DOWNLOADS_DIR = PIMP_CACHE_DIR / "downloads"

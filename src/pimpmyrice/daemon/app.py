@@ -193,7 +193,7 @@ async def run_server(
         # take another program on the port for this daemon. uvicorn exits
         # here when the port is in use.
         sock = config.bind_socket()
-        write_address(host, port, tray is not None)
+        write_address(host, port)
         try:
             await server.serve(sockets=[sock])
         finally:
