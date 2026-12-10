@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The daemon runs commands that change something one at a time, whoever sends them, and reads at once. A newer `theme set` or `random` replaces one that waits, and a `refresh` that arrives while an apply waits is dropped; `pimp` exits 1 for either, with the reason. `pimp` says what a command waits for
 - The daemon's file watcher also reloads global styles, palettes, palette generators and `config.yaml`. A style or palette the current theme names with `from_global` applies it again; `config.yaml` never applies anything
 - `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
+- The Nix flake has packages for aarch64-linux and aarch64-darwin
 
 ### Changed
 
@@ -110,6 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log records from the daemon that arrived split across chunks, or joined in one, were lost
 - `--out` was forwarded to the daemon as a relative path
 - The wheel installed a second, unused copy of the assets in `<prefix>/pimpmyrice/assets`, which failed the `.rpm` build
+- The Nix package showed no tray icon on Wayland, because its `pimp` wrapper set no `GI_TYPELIB_PATH` for Gtk and AyatanaAppIndicator3
+- `pimp module install` in the Nix package failed on systems without git. The package brings its own git, and a git on `PATH` comes first
 - `module init` overwrote an existing `.bkp` copy of the original config
 - `module enable`, `disable`, `rewrite` and `create` saved default values, and could save a module skipped for its `os` list as disabled
 - Installing a module without apply actions reported "no modules to run!"

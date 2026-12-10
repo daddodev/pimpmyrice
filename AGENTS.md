@@ -46,7 +46,7 @@ When you change a contract:
 
 ## Checks
 
-`nix develop`, from the repository root, runs `uv sync --dev --extra daemon` and activates `.venv`. Its shell hook exits unless `.git` is a directory, so in a linked git worktree, where `.git` is a file, run `uv sync --dev --extra daemon` once and prefix commands with `uv run`. The tests and mypy need the daemon extra. These are the local equivalents of the CI jobs in `.github/workflows/push.yaml`, which add `--diff` to the ruff format and isort checks and `--junitxml` to pytest:
+`nix develop`, from the repository root, runs `uv sync --dev --extra daemon` and activates `.venv`. Without Nix, run `uv sync --dev --extra daemon` once. The tests and mypy need the daemon extra. These are the local equivalents of the CI jobs in `.github/workflows/push.yaml`, which add `--diff` to the ruff format and isort checks and `--junitxml` to pytest:
 
 ```sh
 uv run ruff check src/pimpmyrice tests
@@ -57,6 +57,7 @@ uv run pytest
 ```
 
 - mypy runs in strict mode.
+- The `nix` CI job runs `nix flake check`, which builds the flake's package with nixpkgs' Python packages, not uv.lock's. Run it after changing `flake.nix`, `flake.lock` or the dependencies in `pyproject.toml`. The locked nixpkgs must have every dependency, at a version that meets its bounds.
 - Run pytest from the repository root. `tests/conftest.py` sets `PIMP_TESTING` and points every config, cache and runtime path into `tests/files` before any `pimpmyrice` import, and stops the session if a path lands outside it. Leave that setup in `conftest.py`; a test file that imports `pimpmyrice` relies on it.
 - `test_install_module` in `tests/test_theme.py` clones `alacritty` from GitHub, so pytest needs network. `conftest.py` deletes `tests/files` when a session starts, without following symlinks, and `test_theme.py` deletes it when the session ends; after running other test files alone, delete it yourself.
 
