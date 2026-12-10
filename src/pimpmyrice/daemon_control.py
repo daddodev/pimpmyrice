@@ -210,20 +210,27 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
             one to start makes the token.
 
     Raises:
-        Exception: If the daemon does not stop, which keeps the old token,
-            or the next one does not start.
+        Exception: If the daemon does not stop, or another one holds its
+            lock, which keeps the old token, or the next one does not start.
     """
     with restarting():
-        if not is_locked(SERVER_PID_FILE)[0]:
-            DAEMON_TOKEN_FILE.unlink(missing_ok=True)
-            return None
-        state = unit_state()
+        running = is_locked(SERVER_PID_FILE)[0]
+        state = unit_state() if running else None
         if state == "active":
             # systemctl returns once the unit's processes are gone
             _systemctl("stop")
-        else:
+        elif running:
             stop_process()
-        DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+        try:
+            # a daemon reads the token only once it holds this lock
+            with Lock(SERVER_PID_FILE):
+                DAEMON_TOKEN_FILE.unlink(missing_ok=True)
+        except Exception as exc:
+            raise Exception(
+                f"could not remove the token, so it still pairs: {exc}"
+            ) from None
+        if not running:
+            return None
         if state is not None:
             return start_unit()
         return start_detached(config.host, config.port, config.tray, verbose=False)
@@ -472,28 +479,36 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
             missing, or the new one exits or does not answer within 15
             seconds.
     """
-    with restarting():
-        if is_locked(SERVER_PID_FILE)[0]:
-            stop_process()
-        _check_can_start()
-        process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
-        try:
-            _wait_until_serving(process, host, port, "see its output above")
-        except BaseException:
-            process.terminate()
-            raise
-    # SIGTERM for pimp stops the daemon too, as it would after exec
-    previous = signal.signal(signal.SIGTERM, lambda *_: process.terminate())
+    process: subprocess.Popen[bytes] | None = None
+
+    def forward(signum: int, _frame: object) -> None:
+        # SIGTERM for pimp stops the daemon too, as it would after exec
+        if process is None:
+            raise SystemExit(128 + signum)
+        process.terminate()
+
+    previous = signal.signal(signal.SIGTERM, forward)
     try:
+        with restarting():
+            if is_locked(SERVER_PID_FILE)[0]:
+                stop_process()
+            _check_can_start()
+            process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
+            try:
+                _wait_until_serving(process, host, port, "see its output above")
+            except BaseException:
+                process.terminate()
+                raise
         while True:
             try:
                 code = process.wait()
-                return 128 - code if code < 0 else code
             except KeyboardInterrupt:
                 # the terminal sent Ctrl+C to the daemon too, which shuts down
                 continue
+            return 128 - code if code < 0 else code
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        # None: the handler was set outside Python
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
 
 
 def stop() -> int:

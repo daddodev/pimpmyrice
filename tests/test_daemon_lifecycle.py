@@ -139,14 +139,18 @@ def test_a_foreground_restart_holds_the_lock_until_the_daemon_answers(
     events: list[str] = []
 
     class Child:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
         def wait(self) -> int:
             events.append(f"waiting, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
-            # someone stops pimp
-            signal.raise_signal(signal.SIGTERM)
-            return -signal.SIGTERM
+            return 3
 
         def terminate(self) -> None:
             events.append("terminated")
+            self.returncode = -signal.SIGTERM
 
     def answered(*_: Any) -> DaemonStatus:
         events.append(f"answered, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
@@ -164,17 +168,30 @@ def test_a_foreground_restart_holds_the_lock_until_the_daemon_answers(
     handler = signal.getsignal(signal.SIGTERM)
     with Lock(SERVER_PID_FILE):
         code = daemon_control.restart_foreground("127.0.0.1", 5917, False, False)
-    # as a shell reports it
-    assert code == 128 + signal.SIGTERM
-    # commands wait for the new daemon, not for it to exit, and SIGTERM
-    # reaches it as it would after exec
-    assert events == [
-        "stopped",
-        "answered, locked: True",
-        "waiting, locked: False",
-        "terminated",
-    ]
+    assert code == 3
+    # commands wait for the new daemon, not for it to exit
+    assert events == ["stopped", "answered, locked: True", "waiting, locked: False"]
+
+    # SIGTERM for pimp reaches the daemon as it would after exec, from the
+    # stop of the old daemon to the exit of the new one
+    def term(*_: Any) -> Any:
+        signal.raise_signal(signal.SIGTERM)
+
+    events.clear()
+    monkeypatch.setattr(daemon_control, "stop_process", term)
+    with pytest.raises(SystemExit) as exited, Lock(SERVER_PID_FILE):
+        daemon_control.restart_foreground("127.0.0.1", 5917, False, False)
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert events == []
+
+    events.clear()
+    monkeypatch.setattr(daemon_control, "stop_process", stop)
+    monkeypatch.setattr(daemon_control, "_wait_until_serving", term)
+    daemon_control.restart_foreground("127.0.0.1", 5917, False, False)
+    assert events == ["terminated", "waiting, locked: False"]
+
     assert signal.getsignal(signal.SIGTERM) == handler
+    assert not is_locked(DAEMON_RESTART_LOCK)[0]
 
 
 def test_an_enabled_unit_starts_and_restarts_the_daemon(
