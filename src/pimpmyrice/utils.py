@@ -474,8 +474,9 @@ def get_thumbnail(image_path: Path, max_px: int = 512) -> Path:
     log.debug(f"generating thumbnail for {image_path}")
 
     # A temporary file renamed into place: the daemon may serve this
-    # thumbnail while an apply makes it. The suffix keeps the image format.
-    tmp = thumb_path.with_name(f".{secrets.token_hex(4)}.{thumb_path.name}")
+    # thumbnail while an apply makes it. The suffix keeps the image format,
+    # and the short name fits wherever the thumbnail's own name fits.
+    tmp = thumb_path.with_name(f".{secrets.token_hex(8)}{thumb_path.suffix}")
     try:
         with Image.open(image_path) as img:
             img.thumbnail((max_px, max_px))
