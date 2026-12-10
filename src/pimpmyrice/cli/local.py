@@ -145,23 +145,16 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
     port = config.port if action.port is None else action.port
     tray = config.tray and not action.no_tray
     if action.action == "restart":
+        if not action.detach:
+            code = daemon_control.restart_foreground(host, port, tray, verbose)
+            raise SystemExit(code)
         # commands sent meanwhile wait for the new daemon
         with daemon_control.restarting():
-            if daemon_control.status().running:
-                pid = daemon_control.stop_process()
-                log.info(f"daemon stopped (pid {pid})")
-            if action.detach:
-                return _start_detached(host, port, tray, verbose)
-            # a child, which answers before the lock goes
-            process = daemon_control.start_foreground(host, port, tray, verbose)
-        raise SystemExit(daemon_control.wait_foreground(process))
-    if not action.detach:
+            status = daemon_control.restart_detached(host, port, tray, verbose)
+    elif action.detach:
+        status = daemon_control.start_detached(host, port, tray, verbose)
+    else:
         daemon_control.run_foreground(host, port, tray, verbose)
-    return _start_detached(host, port, tray, verbose)
-
-
-def _start_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
-    status = daemon_control.start_detached(host, port, tray, verbose)
     log.info(f"daemon started (pid {status.pid})")
     return status
 

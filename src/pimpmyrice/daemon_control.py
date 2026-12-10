@@ -431,13 +431,14 @@ def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
     os.execv(argv[0], argv)
 
 
-def start_foreground(
-    host: str, port: int, tray: bool, verbose: bool
-) -> subprocess.Popen[bytes]:
+def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
     """
-    Start the daemon in this terminal, as a child, and wait until it accepts
-    connections. A restart uses it instead of `run_foreground`, so that it
-    can hold its lock until then.
+    Stop the daemon if it runs, past its unit, start the next one in this
+    terminal and wait until it exits.
+
+    The restart lock holds until the new daemon accepts connections, so
+    the daemon runs as a child: exec, as `run_foreground` does, would drop
+    the lock before then.
 
     Args:
         host (str): Host to bind.
@@ -446,32 +447,23 @@ def start_foreground(
         verbose (bool): Whether to log at debug level.
 
     Returns:
-        subprocess.Popen[bytes]: The daemon, for `wait_foreground`.
+        int: The daemon's exit status.
 
     Raises:
-        Exception: If it already runs, the daemon extra is missing, or it
-            exits or does not answer within 15 seconds.
+        Exception: If the old daemon does not stop, the daemon extra is
+            missing, or the new one exits or does not answer within 15
+            seconds.
     """
-    _check_can_start()
-    process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
-    try:
-        _wait_until_serving(process, host, port, "see its output above")
-    except BaseException:
-        process.terminate()
-        raise
-    return process
-
-
-def wait_foreground(process: subprocess.Popen[bytes]) -> int:
-    """
-    Wait until a daemon from `start_foreground` exits.
-
-    Args:
-        process (subprocess.Popen[bytes]): The daemon.
-
-    Returns:
-        int: Its exit status.
-    """
+    with restarting():
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop_process()
+        _check_can_start()
+        process = subprocess.Popen(daemon_argv(host, port, tray, verbose))
+        try:
+            _wait_until_serving(process, host, port, "see its output above")
+        except BaseException:
+            process.terminate()
+            raise
     while True:
         try:
             return process.wait()
@@ -697,9 +689,26 @@ def restart_in_background(config: DaemonConfig) -> DaemonStatus:
     state = unit_state()
     if state is not None:
         return restart_unit(state)
+    return restart_detached(config.host, config.port, config.tray, verbose=False)
+
+
+def restart_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonStatus:
+    """
+    Stop the daemon if it runs, past its unit, and start the next one
+    detached. The caller holds `restarting()`.
+
+    Args:
+        host (str): Host to bind.
+        port (int): Port to bind.
+        tray (bool): Whether to show the tray icon.
+        verbose (bool): Whether to log at debug level.
+
+    Returns:
+        DaemonStatus: The new daemon.
+    """
     if is_locked(SERVER_PID_FILE)[0]:
         stop_process()
-    return start_detached(config.host, config.port, config.tray, verbose=False)
+    return start_detached(host, port, tray, verbose)
 
 
 # --- pairing ---

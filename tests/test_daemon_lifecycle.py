@@ -70,6 +70,7 @@ class Ran(Exception):
 def test_start_and_restart_take_the_config_and_their_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    create_config_dirs()
     config = DaemonConfig(host="0.0.0.0", port=5917, tray=True)
     monkeypatch.setattr(config_file, "read_daemon_config", lambda: config)
     monkeypatch.setattr(daemon_control, "unit_state", lambda: None)
@@ -89,9 +90,6 @@ def test_start_and_restart_take_the_config_and_their_flags(
     monkeypatch.setattr(daemon_control, "run_foreground", foreground)
     monkeypatch.setattr(daemon_control, "start_detached", detached)
     monkeypatch.setattr(daemon_control, "stop_process", stop)
-    monkeypatch.setattr(
-        daemon_control, "status", lambda: DaemonStatus(running=True, pid=7)
-    )
 
     def started(action: Daemon) -> tuple[Any, ...]:
         with pytest.raises(Ran) as ran:
@@ -109,29 +107,58 @@ def test_start_and_restart_take_the_config_and_their_flags(
     )
     assert stopped == []
     # a restart reads the config again; it never copies the running settings
-    assert started(Daemon("restart", host="127.0.0.1", detach=True)) == (
-        "detached",
-        "127.0.0.1",
-        5917,
-        True,
-        False,
-    )
+    with Lock(SERVER_PID_FILE):
+        assert started(Daemon("restart", host="127.0.0.1", detach=True)) == (
+            "detached",
+            "127.0.0.1",
+            5917,
+            True,
+            False,
+        )
     assert stopped == [7]
 
-    # in the foreground, the restart lock holds until the daemon answers
-    locked_while_starting: list[bool] = []
+    # in the foreground, pimp exits with the daemon's status
+    restarted: list[tuple[Any, ...]] = []
 
-    def start_foreground(*args: Any) -> tuple[Any, ...]:
-        locked_while_starting.append(is_locked(DAEMON_RESTART_LOCK)[0])
-        return args
+    def restart_foreground(*args: Any) -> int:
+        restarted.append(args)
+        return 3
 
-    monkeypatch.setattr(daemon_control, "start_foreground", start_foreground)
-    monkeypatch.setattr(daemon_control, "wait_foreground", lambda _process: 3)
+    monkeypatch.setattr(daemon_control, "restart_foreground", restart_foreground)
     with pytest.raises(SystemExit) as exited:
-        run_local(Daemon("restart"), verbose=False)
+        run_local(Daemon("restart", port=5918), verbose=False)
     assert exited.value.code == 3
-    assert locked_while_starting == [True]
-    assert not is_locked(DAEMON_RESTART_LOCK)[0]
+    assert restarted == [("0.0.0.0", 5918, True, False)]
+
+
+def test_a_foreground_restart_holds_the_lock_until_the_daemon_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_config_dirs()
+    events: list[str] = []
+
+    class Child:
+        def wait(self) -> int:
+            events.append(f"exited, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
+            return 3
+
+    def answered(*_: Any) -> DaemonStatus:
+        events.append(f"answered, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
+        return DaemonStatus(running=True)
+
+    def stop() -> int:
+        events.append("stopped")
+        return 7
+
+    monkeypatch.setattr(subprocess, "Popen", lambda _argv: Child())
+    monkeypatch.setattr(daemon_control, "_wait_until_serving", answered)
+    monkeypatch.setattr(daemon_control, "stop_process", stop)
+    monkeypatch.setattr(daemon_control, "_check_can_start", lambda: None)
+
+    with Lock(SERVER_PID_FILE):
+        assert daemon_control.restart_foreground("127.0.0.1", 5917, False, False) == 3
+    # commands wait for the new daemon, not for it to exit
+    assert events == ["stopped", "answered, locked: True", "exited, locked: False"]
 
 
 def test_an_enabled_unit_starts_and_restarts_the_daemon(
