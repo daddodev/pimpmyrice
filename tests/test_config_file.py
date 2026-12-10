@@ -1,9 +1,10 @@
 import pytest
+from pydantic import ValidationError
 
 from pimpmyrice import config_file
-from pimpmyrice.config_file import ConfigFile
+from pimpmyrice.config_file import ConfigFile, DaemonConfig, ThemeConfig
 from pimpmyrice.config_paths import CONFIG_FILE
-from pimpmyrice.files import create_config_dirs, load_yaml
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 
 
 @pytest.fixture
@@ -77,9 +78,32 @@ def test_a_failed_save_leaves_memory_as_it_was(
     with pytest.raises(OSError):
         this.save_theme_and_mode("not saved", "light")
 
-    assert this.config.model_dump() == {
-        "theme": None,
-        "mode": "dark",
-        "disabled_modules": [],
-    }
+    assert this.config == ThemeConfig()
     assert seen == []
+
+
+def test_the_daemon_section_is_optional_and_kept(
+    two_processes: tuple[ConfigFile, ConfigFile],
+) -> None:
+    this, _ = two_processes
+    this.save_theme_and_mode("applied", "dark")
+    # pimp adds no section the user did not write
+    assert "daemon" not in load_yaml(CONFIG_FILE)
+    assert config_file.read_daemon_config() == DaemonConfig()
+
+    save_yaml(CONFIG_FILE, {**load_yaml(CONFIG_FILE), "daemon": {"port": 5917}})
+    this.save_theme_and_mode("other", "light")
+    assert load_yaml(CONFIG_FILE)["daemon"] == {
+        "host": "127.0.0.1",
+        "port": 5917,
+        "tray": True,
+    }
+    assert config_file.read_daemon_config().port == 5917
+
+    save_yaml(CONFIG_FILE, {"daemon": {"port": 0}})
+    try:
+        with pytest.raises(ValidationError):
+            config_file.read_daemon_config()
+    finally:
+        # later tests load the config
+        CONFIG_FILE.unlink()

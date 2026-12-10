@@ -8,10 +8,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+import sys
 from contextlib import nullcontext
 
 from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
-from pimpmyrice.daemon_control import DEFAULT_HOST, DEFAULT_PORT
 from pimpmyrice.logger import set_up_logging
 from pimpmyrice.utils import is_locked
 
@@ -44,11 +45,33 @@ async def serve(host: str, port: int, tray: bool) -> None:
         await run_server(host=host, port=port, tray=icon)
 
 
+def warn_without_display() -> None:
+    """
+    Warn when module commands would not reach the graphical session.
+
+    Module commands run in the daemon's environment, whoever sends the
+    command. A daemon that systemd started before the session exported its
+    variables has neither display variable.
+
+    Returns:
+        None
+    """
+    if sys.platform in ("darwin", "win32"):
+        return
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        log.warning(
+            "DISPLAY and WAYLAND_DISPLAY are unset, so module commands may not "
+            "reach the desktop: start the daemon from the graphical session, "
+            "or run `dbus-update-activation-environment --systemd --all` in it "
+            "and restart the daemon"
+        )
+
+
 def main() -> None:
     """Parse the daemon's arguments and serve."""
     parser = argparse.ArgumentParser(prog="pimpmyrice.daemon")
-    parser.add_argument("--host", default=DEFAULT_HOST)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
@@ -63,6 +86,7 @@ def main() -> None:
     if running:
         log.error(f"the daemon is already running (pid {pid})")
         raise SystemExit(1)
+    warn_without_display()
 
     try:
         asyncio.run(serve(args.host, args.port, not args.no_tray))

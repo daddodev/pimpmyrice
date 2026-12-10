@@ -13,7 +13,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
 
 ```
 <config>/pimpmyrice/
-    config.yaml              current theme and mode, disabled_modules
+    config.yaml              current theme and mode, disabled_modules, daemon settings
     base_style.yaml          a default for every style keyword
     themes/<name>/           theme.yaml and wallpapers
     styles/<name>.yaml       global styles
@@ -25,7 +25,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     downloads/               images fetched by `pimp gen URL`
     thumbnails/<theme>/      512 px wallpaper thumbnails; _external/ for others
     fonts.json               font families for the theme schema, kept a day
-    logs/daemon.log          output of the daemon `pimp daemon start` started last
+    logs/daemon.log          output of the last daemon pimp started in the background, outside the systemd unit
     python/<tag>-<hash>/     packages modules list in python_dependencies (modules.md)
     uploads/<id>.<ext>       images the app sent for `gen`, kept an hour
     daemon_token             the daemon's token, mode 0600
@@ -56,7 +56,9 @@ Read and write config files with `files.py`.
 
 ## config.yaml
 
-`ThemeConfig` holds `theme`, `mode` and `disabled_modules`. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
+`ThemeConfig` holds `theme`, `mode`, `disabled_modules` and `daemon`. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
+
+`daemon:` (`DaemonConfig`: `host`, default 127.0.0.1, `port`, default 5000, `tray`, default true) says how `pimp daemon start` and `restart` run the daemon. Their flags override it for one run, except while the systemd unit is enabled or running: the unit's daemon reads only this section, so `start` and `restart` refuse `--host`, `--port` and `--no-tray`. A missing section means the defaults, and `ConfigFile` writes the section only when the file has one, so pimp adds nothing to a user's file. The daemon does not act on it: a change takes effect at the next start or restart. The watcher's reload of `config.yaml` takes only `disabled_modules`.
 
 `ConfigFile` owns the file and the copy in memory, `ConfigFile.config`, which is also `ThemeManager.config`. The CLI and the daemon can both save the file, so `ConfigFile` never writes its copy over it. Each change reads the file, edits it and saves it:
 
