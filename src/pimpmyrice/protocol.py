@@ -1,6 +1,8 @@
 """
-The events the daemon streams back while it runs a command, and its answer
-to `GET /v1/hello`.
+The bodies of the daemon's `/v1` routes, other than the events of
+`GET /v1/events`: a command request, the events the daemon streams back
+while it runs the command, the answers of `GET /v1/hello` and
+`POST /v1/uploads`, and the error body.
 
 Each event is one JSON object on its own line. A stream starts with `hello`,
 carries `queued`, `log` and `progress` events, and ends with `result` or
@@ -11,10 +13,29 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter
 
+from pimpmyrice.commands import Command
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import Result
+
+
+class CommandRequest(BaseModel):
+    """
+    The body of `POST /v1/command`: a command and who sends it.
+
+    `pimp` sends its core version too, and the daemon refuses a command from
+    another one. The command is validated only once the versions match, so
+    a command that another version added gets the restart hint, not a 422.
+    The app checks `/v1/hello` instead.
+    """
+
+    # kept as sent; the JSON Schema says what it holds
+    command: Annotated[
+        dict[str, Any], BeforeValidator(lambda v: v, json_schema_input_type=Command)
+    ]
+    source: Literal["cli", "app"] = "app"
+    version: str | None = None
 
 
 class Hello(BaseModel):
@@ -60,7 +81,8 @@ class ErrorEvent(BaseModel):
     result: Result | None = None
 
 
-Event = Annotated[
+# a type statement, so schemas/api-v1.json names the union
+type CommandEvent = Annotated[
     Hello | QueuedEvent | LogEvent | ProgressEvent | ResultEvent | ErrorEvent,
     Field(discriminator="type"),
 ]
@@ -83,15 +105,29 @@ class DaemonHello(BaseModel):
     idle: bool
 
 
-_event_adapter: TypeAdapter[Event] = TypeAdapter(Event)
+class Upload(BaseModel):
+    """What `POST /v1/uploads` returns: `gen` takes the image as `upload:<id>`."""
+
+    id: str
 
 
-def encode(event: Event) -> bytes:
+class ApiError(BaseModel):
+    """The body of an error response."""
+
+    error: str
+    # the API versions this daemon serves, only on a 404
+    api: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+_event_adapter: TypeAdapter[CommandEvent] = TypeAdapter(CommandEvent)
+
+
+def encode(event: CommandEvent) -> bytes:
     """
     Encode an event as one line of JSON.
 
     Args:
-        event (Event): The event.
+        event (CommandEvent): The event.
 
     Returns:
         bytes: The JSON object and a newline.
@@ -111,7 +147,7 @@ class EventDecoder:
     def __init__(self) -> None:
         self._buffer = b""
 
-    def feed(self, chunk: bytes) -> list[Event]:
+    def feed(self, chunk: bytes) -> list[CommandEvent]:
         """
         Add a chunk and return the events it completes.
 
@@ -119,7 +155,7 @@ class EventDecoder:
             chunk (bytes): The next bytes of the stream.
 
         Returns:
-            list[Event]: The complete events, in order.
+            list[CommandEvent]: The complete events, in order.
         """
         self._buffer += chunk
         *lines, self._buffer = self._buffer.split(b"\n")

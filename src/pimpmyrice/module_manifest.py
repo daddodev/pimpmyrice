@@ -236,10 +236,14 @@ def create_module_dir(name: str) -> Path:
         name=name,
         on_events=OnEvents(
             theme_apply=[
-                IfRunningAction(program_name="someprogram"),
-                FileAction(target="{{MODULE_DIR}}/example_output/config"),
-                ShellAction(command="somecommand"),
-                PythonAction(py_file_path="apply.py", function_name="main"),
+                IfRunningAction(action="if_running", program_name="someprogram"),
+                FileAction(
+                    action="file", target="{{MODULE_DIR}}/example_output/config"
+                ),
+                ShellAction(action="shell", command="somecommand"),
+                PythonAction(
+                    action="python", py_file_path="apply.py", function_name="main"
+                ),
             ]
         ),
     )

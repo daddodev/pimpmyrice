@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `#rgb` and `#rgba` shorthand colors
 - The default base style sets `style` and `weight` for `font.normal` and `font.mono`, which the starter templates read
 - Commands for the app on the daemon's `/v1/command`, without a `pimp` subcommand: `theme get`, `module get`, `config get`, `base style get` and `gui config get` return themes, modules, the config, the base style and `gui_config.json` as the pimp-gui module wrote it. `base style set` saves the base style and applies the current theme, and `theme style set` saves a theme's style and applies it when it is the current theme
+- `schemas/api-v1.json`, the JSON Schema of the daemon's `/v1` API: the command request, the events of both streams and the other response bodies. Clients can generate their types from it
 - The daemon checks a token on every request. It makes one on its first start in `pimpmyrice/daemon_token` in the cache directory, readable only by your user, and `pimp` sends it
 - The daemon runs commands that change something one at a time, whoever sends them, and reads at once. A newer `theme set` or `random` replaces one that waits, and a `refresh` that arrives while an apply waits is dropped; `pimp` exits 1 for either, with the reason. `pimp` says what a command waits for
 - The daemon's file watcher also reloads global styles, palettes, palette generators and `config.yaml`. A style or palette the current theme names with `from_global` applies it again; `config.yaml` never applies anything

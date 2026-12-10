@@ -30,11 +30,12 @@ Users' config files, scripts, module repositories and the app depend on these:
 - the commands, arguments and options of `cli/app.py`, the `--json` output (`results.py`) and the exit codes
 - the file formats: `config.yaml`, `base_style.yaml`, `theme.yaml`, styles, palettes, `module.yaml`
 - the theme_dict keys, and the `Color` methods and properties that styles and templates call
-- the daemon's `/v1` routes, the `Command` and `Result` unions and the events of `/v1/events`, which the app mirrors by hand.
+- the daemon's `/v1` API: its routes, the `Command` and `Result` unions and the events. The app generates its types from `schemas/api-v1.json` (`agents_docs/cli.md`).
 
 When you change a contract:
 
 - Convert old files with a one-way migration on load (`agents_docs/config.md`), so the models describe only the new shape.
+- Write `schemas/api-v1.json` again after a change to the `/v1` API: `uv run python -m pimpmyrice.api_schema > schemas/api-v1.json`.
 - Add a line to the Added, Changed or Fixed list of the top `CHANGELOG.md` section, the one whose heading says `Unreleased`.
 - Update the user docs in the website repository's `content/docs`.
 

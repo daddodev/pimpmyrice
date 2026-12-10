@@ -99,7 +99,7 @@ Module templates and commands render with plain Jinja and `StrictUndefined`, out
 | `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
 | `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |
 
-A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json_schema_extra` that `add_action_type_to_schema` provides and `async def run(self, ctx: ActionContext)`. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
+A new action subclasses `BaseAction` with `action: Literal["<name>"]` and no default, which `exclude_defaults` would drop from module.yaml, the `json_schema_extra` that `add_action_type_to_schema` provides and `async def run(self, ctx: ActionContext)`. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
 
 ## Install, clone, init and delete
 
@@ -128,7 +128,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 
 ## Scripts
 
-`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [SCRIPT_ARGS...]` and the daemon's `/v1/modules/{module}/command/{script}` route run them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first: the CLI calls `fn(tm, script_args=[...])`, and the daemon calls `fn(tm, *args, **kwargs)` with values from the request body.
+`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [SCRIPT_ARGS...]`, the `module script` command, runs them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first and is called as `fn(tm, script_args=[...])`, by `pimp` or by the daemon.
 
 ## Export
 

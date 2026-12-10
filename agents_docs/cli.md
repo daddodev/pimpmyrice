@@ -1,6 +1,6 @@
 # CLI, dispatcher and daemon
 
-Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (event stream), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
+Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (request, event stream and other route bodies), `api_schema.py` (`schemas/api-v1.json`), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
 
 ## A command's path
 
@@ -20,7 +20,7 @@ Exit codes: 0, 1 when the command raised or logged at ERROR (replayed daemon rec
 3. A command that returns data returns a model from `results.py`, added to the `Result` union, with a `kind` literal. Add its rendering to `cli/render.py` in all three forms.
 4. Add the command function to `cli/app.py`, unless only the app uses the command. `theme get`, `theme style set`, `config get`, `base style get`, `base style set`, `module get` and `gui config get` have no subcommand, and their results hold themes, modules and the config as JSON dicts: `pimp` validates every result model it gets from the daemon, and importing `Theme` or `Module` would add about 100 ms to each command it sends. Its docstring is the help: a summary, a description, a `For example:` block and a numpy-style `Parameters` section. A Google-style heading such as `Examples:` makes docstring_parser read the whole docstring as Google style, which drops that block and the parameter descriptions. Values that name things get a completer.
 5. Run it in the test home (`AGENTS.md`), piped and in a terminal (`script -q -c "pimp ..." /dev/null` gives a pty).
-6. Update the changelog and the website docs, as for any contract.
+6. Write `schemas/api-v1.json` again ("The API schema" below), and update the changelog and the website docs, as for any contract.
 
 ## cli/app.py and Tab speed
 
@@ -42,7 +42,7 @@ Deletes ask on stderr when stdin is a terminal and fail without `--yes` otherwis
 
 ## Local or forwarded
 
-`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts `{"version": core version, "source": "cli", "command": ...}` to `/v1/command` with `http.client`, with the token from `<cache>/pimpmyrice/daemon_token` as `Authorization: Bearer`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
+`dispatch` reads the daemon's host and port from `server.json` (`daemon_control.daemon_address`) when its PID matches the lock. It waits up to 2 s for the file, because a starting daemon takes the lock first, and then fails rather than guess an address that another daemon could hold. The old pimp-daemon writes no file, so the error suggests `pimp daemon restart`. `dispatch` makes the image, export and clone paths absolute, because the daemon runs in its own working directory, then posts a `CommandRequest` (`protocol.py`) with its core version and the source `cli` to `/v1/command` with `http.client`, with the token from `<cache>/pimpmyrice/daemon_token` as `Authorization: Bearer`. It sends the address it reached as the `Host` header, so the daemon's host check passes whatever name the daemon was started with. Only connecting has a timeout.
 
 - A daemon that holds its lock but refuses the connection is an error, and the command does not run locally: two processes could apply at once.
 - The daemon sends `hello` first. A request from another core version gets `hello` and an `error`, and the command does not run. The route checks the version before it validates the command, so a command that only a newer pimp knows also gets the restart hint. `daemon_control.version_mismatch` writes that message. The app sends no version; it checks `GET /v1/hello`.
@@ -59,11 +59,11 @@ In the daemon, `CommandStream` (`daemon/api.py`) is a logging handler that takes
 
 ## The daemon
 
-`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles, pystray and segno (the QR code of `pimp daemon pair`, imported only by `cli/render.py`). Nothing outside it imports the first four. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which mirrors them by hand.
+`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles, pystray and segno (the QR code of `pimp daemon pair`, imported only by `cli/render.py`). Nothing outside it imports the first four. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which generates its types from `schemas/api-v1.json`.
 
 Routes (`api.py`), each behind the token:
 
-- `POST /v1/command` takes `{"command", "source": "cli"|"app", "version"?}` and streams the events above.
+- `POST /v1/command` takes a `CommandRequest`, `{"command", "source": "cli"|"app", "version"?}`, and streams the events above.
 - `GET /v1/events` streams server-sent events from `event_log.py`.
 - `GET /v1/themes/{name}/wallpaper?mode=&size=thumb|full` serves a loaded theme's wallpaper, the theme's own for a missing mode, with `ETag` and a 304 for `If-None-Match`. Thumbnails come from `utils.get_thumbnail`.
 - `POST /v1/uploads` takes a raw `image/*` body up to 50 MB. `daemon/uploads.py` decodes it, applies the EXIF orientation, saves it without metadata (only the color profile stays) and returns an id. A `gen` names it as `upload:<id>`, and the command route replaces that with the file's path before it queues the command, so `ThemeManager` only sees paths. `pimp` sends an `upload:<id>` image as it is. Uploads older than an hour go at startup and on the next upload.
@@ -72,6 +72,15 @@ Routes (`api.py`), each behind the token:
 Any other path gets a JSON 404 with `"api": [1]`, so a client of another `/vN` learns what this daemon serves.
 
 The token is 32 random bytes in `<cache>/pimpmyrice/daemon_token`, mode 0600, made on the first start (`daemon_control.load_token`). The cache directory, not the config directory, because dotfiles repositories hold the config. Requests send it as `Authorization: Bearer`. `EventSource` and `<img src>` cannot set headers, so the events and wallpaper routes also take `?token=`, and a filter drops query strings from uvicorn's access log. `RequestGuardMiddleware` runs first: an Origin outside the app's list, a Host that is not localhost or an IP address (DNS rebinding), or a body that is not JSON (an image on the uploads route) is refused.
+
+### The API schema
+
+`schemas/api-v1.json` is the JSON Schema of the `/v1` API. `api_schema.py` builds it, and the app turns it into TypeScript with json-schema-to-typescript. Its root lists the messages (`command_request`, `command_event`, `daemon_event`, `hello`, `upload`, `error`), its description lists the routes, and `$defs` holds every type. `tests/test_api_schema.py` fails when the file differs from the models, so each change to the API shows in review. Write it again with `uv run python -m pimpmyrice.api_schema > schemas/api-v1.json`.
+
+- The unions `Command`, `Result`, `CommandEvent`, `Change` and `DaemonEvent` are `type` statements, so the schema gives each a definition and the app a named type.
+- `command_request` is described as pydantic validates it. What the daemon sends is described as pydantic serializes it, with every field required, since the daemon sends defaults too. A body dumped with `exclude_none` or `exclude_defaults` breaks that; a field left out when empty takes `exclude_if`, as `ApiError.api` does.
+- Some fields hold plain dicts: `CommandRequest.command` until the version check, and the themes, modules and config of the app's read results, so that `pimp` never imports `Theme` or `Module`. Their annotations name the model the schema shows: `BeforeValidator(json_schema_input_type=Command)` and `results._JsonOf`.
+- `api_schema._tidy` drops property titles, which json-schema-to-typescript turns into one type alias each, and requires each tagged union's tag in its models, since pydantic needs it to pick one.
 
 ### The queue
 

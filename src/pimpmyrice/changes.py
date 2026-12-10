@@ -84,7 +84,8 @@ class PalettesChanged(BaseModel):
     type: Literal["palettes_changed"] = "palettes_changed"
 
 
-Change = Annotated[
+# a type statement, so schemas/api-v1.json names the union
+type Change = Annotated[
     Applied
     | ConfigChanged
     | ThemeSaved

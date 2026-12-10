@@ -5,7 +5,6 @@ Run a command in the daemon when one runs, here otherwise.
 from __future__ import annotations
 
 import http.client
-import json
 import logging
 from importlib.metadata import version
 from pathlib import Path
@@ -26,6 +25,7 @@ from pimpmyrice.logger import logrecord_from_dict
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.protocol import (
     UPLOAD_PREFIX,
+    CommandRequest,
     DaemonHello,
     ErrorEvent,
     EventDecoder,
@@ -131,13 +131,15 @@ def send(
     Returns:
         Result | None: The command's result.
     """
-    body = json.dumps(
-        {
-            "version": version("pimpmyrice"),
-            "source": "cli",
-            "command": command.model_dump(mode="json"),
-        }
-    ).encode()
+    body = (
+        CommandRequest(
+            command=command.model_dump(mode="json"),
+            source="cli",
+            version=version("pimpmyrice"),
+        )
+        .model_dump_json()
+        .encode()
+    )
     try:
         return _send(body, progress, host, port)
     except VersionMismatch as mismatch:
