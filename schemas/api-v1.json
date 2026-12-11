@@ -65,6 +65,7 @@
       "properties": {
         "action": {
           "const": "append",
+          "default": "append",
           "type": "string"
         },
         "target": {
@@ -975,6 +976,7 @@
       "properties": {
         "action": {
           "const": "file",
+          "default": "file",
           "type": "string"
         },
         "target": {
@@ -1154,6 +1156,7 @@
       "properties": {
         "action": {
           "const": "if_running",
+          "default": "if_running",
           "type": "string"
         },
         "program_name": {
@@ -1250,6 +1253,7 @@
       "properties": {
         "action": {
           "const": "link",
+          "default": "link",
           "type": "string"
         },
         "origin": {
@@ -2235,6 +2239,7 @@
       "properties": {
         "action": {
           "const": "python",
+          "default": "python",
           "type": "string"
         },
         "py_file_path": {
@@ -2535,6 +2540,7 @@
       "properties": {
         "action": {
           "const": "shell",
+          "default": "shell",
           "type": "string"
         },
         "command": {

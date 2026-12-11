@@ -6,27 +6,22 @@ types from it with json-schema-to-typescript.
 the file differs, so each change to the API shows in review. After changing
 a command, a result, an event or another body of a route, write it again:
 
-    uv run python -m pimpmyrice.api_schema > schemas/api-v1.json
+    uv run python -m pimpmyrice.daemon.api_schema > schemas/api-v1.json
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from typing import Any
 
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode
 from pydantic_core import core_schema
 
+from pimpmyrice.daemon.api import ApiError, Upload
 from pimpmyrice.daemon.event_log import DaemonEvent
-from pimpmyrice.protocol import (
-    ApiError,
-    CommandEvent,
-    CommandRequest,
-    DaemonHello,
-    Upload,
-)
+from pimpmyrice.protocol import CommandEvent, CommandRequest, DaemonHello
+from pimpmyrice.schemas import require_tags, schema_nodes
 
 DESCRIPTION = """\
 The daemon's `/v1` API. Each property of the root names a message and \
@@ -86,50 +81,6 @@ class _Generator(GenerateJsonSchema):
         return super().field_is_required(field, total)
 
 
-def _objects(node: Any) -> Iterator[dict[str, Any]]:
-    """Every object schema in a JSON value."""
-    if isinstance(node, list):
-        for item in node:
-            yield from _objects(item)
-    elif isinstance(node, dict):
-        if node.get("type") == "object" or "oneOf" in node:
-            yield node
-        for value in node.values():
-            yield from _objects(value)
-
-
-def _union_models(
-    union: dict[str, Any], definitions: dict[str, Any]
-) -> Iterator[dict[str, Any]]:
-    """The models of a tagged union, through the unions it holds."""
-    for choice in union["oneOf"]:
-        model = definitions[choice["$ref"].removeprefix("#/$defs/")]
-        if "oneOf" in model:
-            yield from _union_models(model, definitions)
-        else:
-            yield model
-
-
-def _tidy(definitions: dict[str, Any]) -> None:
-    """
-    Fit the definitions to json-schema-to-typescript and to what the daemon
-    reads.
-
-    A property keeps no title: json-schema-to-typescript would turn each
-    into a type alias. The tag of a tagged union is required in each of its
-    models, even where the model has a default for it: pydantic needs it to
-    pick the model.
-    """
-    for node in _objects(definitions):
-        for prop in node.get("properties", {}).values():
-            prop.pop("title", None)
-        if "discriminator" in node:
-            tag = node["discriminator"]["propertyName"]
-            for model in _union_models(node, definitions):
-                required = {tag, *model.get("required", [])}
-                model["required"] = [k for k in model["properties"] if k in required]
-
-
 def api_schema() -> dict[str, Any]:
     """
     Build the JSON Schema of the `/v1` API.
@@ -140,7 +91,12 @@ def api_schema() -> dict[str, Any]:
     """
     inputs = [(key, mode, TypeAdapter(t)) for key, t, mode in _MESSAGES]
     schemas, definitions = TypeAdapter.json_schemas(inputs, schema_generator=_Generator)
-    _tidy(definitions["$defs"])
+    # json-schema-to-typescript turns each property title into a type alias
+    for node in schema_nodes(definitions):
+        if node.get("type") == "object":
+            for prop in node.get("properties", {}).values():
+                prop.pop("title", None)
+    require_tags(definitions)
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ApiV1",

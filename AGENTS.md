@@ -35,7 +35,7 @@ Users' config files, scripts, module repositories and the app depend on these:
 When you change a contract:
 
 - Convert old files with a one-way migration on load (`agents_docs/config.md`), so the models describe only the new shape.
-- Write `schemas/api-v1.json` again after a change to the `/v1` API: `uv run python -m pimpmyrice.api_schema > schemas/api-v1.json`.
+- Write `schemas/api-v1.json` again after a change to the `/v1` API: `uv run python -m pimpmyrice.daemon.api_schema > schemas/api-v1.json`.
 - Add a line to the Added, Changed or Fixed list of the top `CHANGELOG.md` section, the one whose heading says `Unreleased`.
 - Update the user docs in the website repository's `content/docs`.
 

@@ -1,8 +1,7 @@
 """
-The bodies of the daemon's `/v1` routes, other than the events of
-`GET /v1/events`: a command request, the events the daemon streams back
-while it runs the command, the answers of `GET /v1/hello` and
-`POST /v1/uploads`, and the error body.
+What `pimp` and the daemon exchange: a command request, the events the
+daemon streams back while it runs the command, and its answer to
+`GET /v1/hello`.
 
 Each event is one JSON object on its own line. A stream starts with `hello`,
 carries `queued`, `log` and `progress` events, and ends with `result` or
@@ -103,20 +102,6 @@ class DaemonHello(BaseModel):
     api: list[int]
     # nothing runs or waits in the queue
     idle: bool
-
-
-class Upload(BaseModel):
-    """What `POST /v1/uploads` returns: `gen` takes the image as `upload:<id>`."""
-
-    id: str
-
-
-class ApiError(BaseModel):
-    """The body of an error response."""
-
-    error: str
-    # the API versions this daemon serves, only on a 404
-    api: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 _event_adapter: TypeAdapter[CommandEvent] = TypeAdapter(CommandEvent)

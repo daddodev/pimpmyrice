@@ -99,7 +99,7 @@ Module templates and commands render with plain Jinja and `StrictUndefined`, out
 | `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
 | `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |
 
-A new action subclasses `BaseAction` with `action: Literal["<name>"]` and no default, which `exclude_defaults` would drop from module.yaml, and `async def run(self, ctx: ActionContext)`. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
+A new action subclasses `BaseAction` with `action: Literal["<name>"] = "<name>"` and `async def run(self, ctx: ActionContext)`. `save_manifest` writes `action` into module.yaml although it is a default, and `schemas.require_tags` makes it required in `module.json`: the action union picks the model by it. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
 
 ## Install, clone, init and delete
 

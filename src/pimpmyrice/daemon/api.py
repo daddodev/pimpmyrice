@@ -13,7 +13,7 @@ import os
 from importlib.metadata import version
 from typing import AsyncIterator, Awaitable, Callable
 
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import (
@@ -31,14 +31,12 @@ from pimpmyrice.daemon_control import version_mismatch
 from pimpmyrice.logger import ContextFilter, logrecord_to_dict
 from pimpmyrice.protocol import (
     API_VERSIONS,
-    ApiError,
     CommandEvent,
     CommandRequest,
     DaemonHello,
     ErrorEvent,
     Hello,
     LogEvent,
-    Upload,
     encode,
 )
 from pimpmyrice.utils import get_thumbnail
@@ -48,6 +46,20 @@ log = logging.getLogger(__name__)
 CORE_VERSION = version("pimpmyrice")
 
 Endpoint = Callable[[Request], Awaitable[Response]]
+
+
+class Upload(BaseModel):
+    """What `POST /v1/uploads` returns: `gen` takes the image as `upload:<id>`."""
+
+    id: str
+
+
+class ApiError(BaseModel):
+    """The body of an error response."""
+
+    error: str
+    # the API versions this daemon serves, only on a 404
+    api: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CommandStream(logging.Handler):

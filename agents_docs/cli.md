@@ -1,6 +1,6 @@
 # CLI, dispatcher and daemon
 
-Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (request, event stream and other route bodies), `api_schema.py` (`schemas/api-v1.json`), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
+Code: `cli/` (cyclopts app, launcher, renderers, live display, images, local commands), `commands.py` (command models), `results.py` (result models), `execute.py`, `dispatch.py`, `protocol.py` (command request, event stream and hello), `progress.py`, `completion_data.py`, `daemon_control.py`, `daemon/` (Starlette server, queue, event log, watcher, uploads, tray, `/v1` JSON Schema), `edit_args.py`. User docs in the website repository: `content/docs/commands/`.
 
 ## A command's path
 
@@ -75,12 +75,13 @@ The token is 32 random bytes in `<cache>/pimpmyrice/daemon_token`, mode 0600, ma
 
 ### The API schema
 
-`schemas/api-v1.json` is the JSON Schema of the `/v1` API. `api_schema.py` builds it, and the app turns it into TypeScript with json-schema-to-typescript. Its root lists the messages (`command_request`, `command_event`, `daemon_event`, `hello`, `upload`, `error`), its description lists the routes, and `$defs` holds every type. `tests/test_api_schema.py` fails when the file differs from the models, so each change to the API shows in review. Write it again with `uv run python -m pimpmyrice.api_schema > schemas/api-v1.json`.
+`schemas/api-v1.json` is the JSON Schema of the `/v1` API. `daemon/api_schema.py` builds it, and the app turns it into TypeScript with json-schema-to-typescript. Its root lists the messages (`command_request`, `command_event`, `daemon_event`, `hello`, `upload`, `error`), its description lists the routes, and `$defs` holds every type. `tests/test_api_schema.py` fails when the file differs from the models, so each change to the API shows in review. Write it again with `uv run python -m pimpmyrice.daemon.api_schema > schemas/api-v1.json`.
 
 - The unions `Command`, `Result`, `CommandEvent`, `Change` and `DaemonEvent` are `type` statements, so the schema gives each a definition and the app a named type.
 - `command_request` is described as pydantic validates it. What the daemon sends is described as pydantic serializes it, with every field required, since the daemon sends defaults too. A body dumped with `exclude_none` or `exclude_defaults` breaks that; a field left out when empty takes `exclude_if`, as `ApiError.api` does.
 - Some fields hold plain dicts: `CommandRequest.command` until the version check, and the themes, modules and config of the app's read results, so that `pimp` never imports `Theme` or `Module`. Their annotations name the model the schema shows: `BeforeValidator(json_schema_input_type=Command)` and `results._JsonOf`.
-- `api_schema._tidy` drops property titles, which json-schema-to-typescript turns into one type alias each, and requires each tagged union's tag in its models, since pydantic needs it to pick one.
+- `api_schema` drops property titles, which json-schema-to-typescript turns into one type alias each. `schemas.require_tags` makes each tagged union's tag required in its models, since pydantic picks the model by it; `module.json` gets the same pass.
+- `CommandRequest` and `DaemonHello` live in `protocol.py`, since `pimp` uses them too. `Upload` and `ApiError` live in `daemon/api.py`, next to the routes that build them.
 
 ### The queue
 

@@ -251,8 +251,6 @@ class BaseAction(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Each action narrows it to a literal without a default, so that
-    # `exclude_defaults` keeps it: every action in module.yaml needs it.
     action: str
     # whether the action runs on export, when `ActionContext.out_dir` is set
     runs_on_export: ClassVar[bool] = False
@@ -261,7 +259,7 @@ class BaseAction(BaseModel):
 class ShellAction(BaseAction):
     """Execute a shell command, optionally detached."""
 
-    action: Literal["shell"]
+    action: Literal["shell"] = "shell"
     command: str
     detached: bool = False
 
@@ -300,7 +298,7 @@ class ShellAction(BaseAction):
 class FileAction(BaseAction):
     """Render a template file and write it to a target path."""
 
-    action: Literal["file"]
+    action: Literal["file"] = "file"
     runs_on_export: ClassVar[bool] = True
     target: str
     template: str | None = Field(
@@ -380,7 +378,7 @@ class FileAction(BaseAction):
 class PythonAction(BaseAction):
     """Invoke an async Python function from a module file."""
 
-    action: Literal["python"]
+    action: Literal["python"] = "python"
     py_file_path: str
     function_name: str
 
@@ -414,7 +412,7 @@ class PythonAction(BaseAction):
 class IfRunningAction(BaseAction):
     """Conditionally gate execution based on a process running/not running."""
 
-    action: Literal["if_running"]
+    action: Literal["if_running"] = "if_running"
     program_name: str
     should_be_running: bool = True
 
@@ -440,7 +438,7 @@ class IfRunningAction(BaseAction):
 class LinkAction(BaseAction):
     """Create a symbolic link from module-managed origin to destination."""
 
-    action: Literal["link"]
+    action: Literal["link"] = "link"
     origin: str
     destination: str
 
@@ -477,7 +475,7 @@ class LinkAction(BaseAction):
 class AppendAction(BaseAction):
     """Append a string content to a destination file."""
 
-    action: Literal["append"]
+    action: Literal["append"] = "append"
     target: str
     content: str
 
