@@ -27,7 +27,8 @@ dependencies = [
     "psutil",
     "numpy",
     "pillow",
-    "pydantic",
+    # `exclude_if` on fields
+    "pydantic>=2.12",
     "typing_extensions",
     "ruamel.yaml>=0.17.21",
     # installs the python_dependencies of modules
