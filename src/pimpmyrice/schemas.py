@@ -4,6 +4,7 @@ import json
 import logging
 import subprocess
 import time
+from collections.abc import Iterator
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -42,6 +43,60 @@ def create_dynamic_model(name: str, source: dict[str, Any]) -> BaseModel:
     model: BaseModel = create_model(name, **fields)
 
     return model
+
+
+def schema_nodes(node: Any) -> Iterator[dict[str, Any]]:
+    """
+    Every object in a JSON Schema, depth first.
+
+    Args:
+        node (Any): A schema, or any value inside one.
+
+    Returns:
+        Iterator[dict[str, Any]]: The objects.
+    """
+    if isinstance(node, list):
+        for item in node:
+            yield from schema_nodes(item)
+    elif isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from schema_nodes(value)
+
+
+def _union_models(
+    union: dict[str, Any], definitions: dict[str, Any]
+) -> Iterator[dict[str, Any]]:
+    """The models of a tagged union, through the unions it holds."""
+    for choice in union["oneOf"]:
+        model = definitions[choice["$ref"].removeprefix("#/$defs/")]
+        if "oneOf" in model:
+            yield from _union_models(model, definitions)
+        else:
+            yield model
+
+
+def require_tags(schema: dict[str, Any]) -> None:
+    """
+    Mark the tag of each tagged union as required in its models.
+
+    A model gives its tag a default, as `ShellAction().action` and
+    `ThemeSet().command` do, so pydantic leaves it out of `required`. A
+    file or request still needs it: pydantic picks the model by it.
+
+    Args:
+        schema (dict[str, Any]): A schema with its `$defs`, changed in place.
+
+    Returns:
+        None
+    """
+    definitions = schema.get("$defs", {})
+    for node in schema_nodes(schema):
+        if "oneOf" in node and "discriminator" in node:
+            tag = node["discriminator"]["propertyName"]
+            for model in _union_models(node, definitions):
+                required = {tag, *model.get("required", [])}
+                model["required"] = [k for k in model["properties"] if k in required]
 
 
 FONTS_CACHE_FILE = PIMP_CACHE_DIR / "fonts.json"
@@ -244,6 +299,7 @@ def generate_module_json_schema() -> None:
         None
     """
     module_schema = Module.model_json_schema()
+    require_tags(module_schema)
 
     schema_path = JSON_SCHEMA_DIR / "module.json"
     save_json(schema_path, module_schema)

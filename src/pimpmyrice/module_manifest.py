@@ -16,7 +16,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from pimpmyrice.config_paths import CLIENT_OS, MODULES_DIR, Os
 from pimpmyrice.files import load_yaml, save_yaml, write_atomic
@@ -27,6 +27,7 @@ from pimpmyrice.migrations import (
     migrate_module_enabled,
 )
 from pimpmyrice.module_utils import (
+    BaseAction,
     FileAction,
     IfRunningAction,
     Module,
@@ -141,7 +142,7 @@ def _clean_dump(data: dict[str, Any]) -> dict[str, Any]:
     Remove empty/default values from a module dump.
 
     `save_manifest` dumps with `exclude_defaults=True`, which drops action
-    defaults. This also removes:
+    defaults, and puts each action's tag back. This also removes:
     - enabled, which lives in the config file
     - os with all OS values (default)
     - Empty on_events sub-fields
@@ -190,6 +191,20 @@ def _clean_dump(data: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _dump_actions(actions: Sequence[BaseAction]) -> list[dict[str, Any]]:
+    """
+    Dump actions without their defaults, except the tag: `action` tells
+    module.yaml's actions apart.
+    """
+    return [
+        {
+            "action": action.action,
+            **action.model_dump(mode="json", exclude_defaults=True),
+        }
+        for action in actions
+    ]
+
+
 def save_manifest(module: Module, module_dir: Path | None = None) -> None:
     """
     Write a module's `module.yaml`, leaving out defaults.
@@ -203,6 +218,13 @@ def save_manifest(module: Module, module_dir: Path | None = None) -> None:
         None
     """
     dump = module.model_dump(mode="json", exclude_defaults=True)
+    dump["on_events"] = {
+        stage: _dump_actions(getattr(module.on_events, stage))
+        for stage in OnEvents.model_fields
+    }
+    dump["scripts"] = {
+        name: _dump_actions(actions) for name, actions in module.scripts.items()
+    }
     save_yaml(
         (module_dir or MODULES_DIR / module.name) / "module.yaml", _clean_dump(dump)
     )

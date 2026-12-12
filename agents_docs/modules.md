@@ -42,7 +42,7 @@ scripts:
 
 `load_modules` logs a module that fails to load and loads the rest. `load_module` rereads `disabled_modules` from disk each time, and keeps a SHA-256 of each file in the module's `templates/` (`module_manifest.hash_templates`). `reload_module` compares the manifest and those hashes with the loaded module and reports `module_saved` only on a difference (`themes.md`, changes and reloads). `create_module`, `clone_module` into the modules folder and `rewrite_modules` report `module_saved`, and `delete_module` reports `module_deleted`.
 
-`save_manifest(module, module_dir)`, which `rewrite_modules` and `create_module_dir` call, writes `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `BaseAction._keep_action` puts each action's `action` key back, since it is a default but every action needs it. The dump is then cleaned on the top level and in `on_events`: `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts go. An explicit `os: []` stays, since without it the module would load as compatible with every OS, and so does an empty action list inside `scripts`. `tests/test_module_manifest.py` saves a module that sets every field and loads it back equal; extend its `FULL` dict when you add a field to `Module`.
+`save_manifest(module, module_dir)`, which `rewrite_modules` and `create_module_dir` call, writes `module.yaml` from `model_dump(exclude_defaults=True)`, which drops defaults at every level. `_dump_actions` puts each action's `action` key back first, since it is a default but every action needs it. The dump is then cleaned on the top level and in `on_events`: `name`, `enabled`, an `os` list naming every OS, empty events, an empty `scripts` and other empty top-level lists and dicts go. An explicit `os: []` stays, since without it the module would load as compatible with every OS, and so does an empty action list inside `scripts`. `tests/test_module_manifest.py` saves a module that sets every field and loads it back equal; extend its `FULL` dict when you add a field to `Module`.
 
 ## Stages and `after`
 
@@ -99,7 +99,7 @@ Module templates and commands render with plain Jinja and `StrictUndefined`, out
 | `link` | `origin`, `destination` | Symlinks `destination` to `origin`. A relative `origin` resolves against `files/`. Fails if `destination` exists. |
 | `append` | `target`, `content` | Appends `content` to an existing file unless the file already contains it. |
 
-A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json_schema_extra` that `add_action_type_to_schema` provides and `async def run(self, ctx: ActionContext)`. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
+A new action subclasses `BaseAction` with `action: Literal["<name>"] = "<name>"` and `async def run(self, ctx: ActionContext)`. `save_manifest` writes `action` into module.yaml although it is a default, and `schemas.require_tags` makes it required in `module.json`: the action union picks the model by it. Set `runs_on_export = True` only if it writes its output through `ctx.output_path`. Add it to the matching union: `ModuleInitAction`, `ModuleLifecycleAction` or `ModuleScriptAction`. `execute_script` runs only `python` actions and raises on the others.
 
 ## Install, clone, init and delete
 
@@ -128,7 +128,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"]`, the `json
 
 ## Scripts
 
-`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [SCRIPT_ARGS...]` and the daemon's `/v1/modules/{module}/command/{script}` route run them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first: the CLI calls `fn(tm, script_args=[...])`, and the daemon calls `fn(tm, *args, **kwargs)` with values from the request body.
+`scripts` maps a name to a list of actions. `pimp module script MODULE SCRIPT [SCRIPT_ARGS...]`, the `module script` command, runs them, on disabled modules too. Only `python` actions run, and other types raise. The function gets the `ThemeManager` first and is called as `fn(tm, script_args=[...])`, by `pimp` or by the daemon.
 
 ## Export
 

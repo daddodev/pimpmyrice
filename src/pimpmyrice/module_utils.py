@@ -16,7 +16,6 @@ import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -38,10 +37,8 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
-    SerializerFunctionWrapHandler,
     computed_field,
     field_validator,
-    model_serializer,
 )
 from pydantic.json_schema import SkipJsonSchema
 
@@ -249,29 +246,6 @@ class ActionContext:
         return path
 
 
-def add_action_type_to_schema(
-    action_type: str,
-    schema: dict[str, Any],
-) -> None:
-    """
-    Mutate a JSON schema to include the action discriminator field.
-
-    Args:
-        action_type (str): Discriminator value to set.
-        schema (dict[str, Any]): Schema to mutate in place.
-
-    Returns:
-        None
-    """
-    schema["properties"]["action"] = {
-        "title": "Action type",
-        "type": "string",
-        "const": action_type,
-    }
-    if "action" not in schema.get("required", []):
-        schema.setdefault("required", []).append("action")
-
-
 class BaseAction(BaseModel):
     """Common base of module actions."""
 
@@ -281,24 +255,13 @@ class BaseAction(BaseModel):
     # whether the action runs on export, when `ActionContext.out_dir` is set
     runs_on_export: ClassVar[bool] = False
 
-    @model_serializer(mode="wrap")
-    def _keep_action(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # `exclude_defaults` would drop the `action` discriminator, which every
-        # action in module.yaml needs.
-        data: dict[str, Any] = handler(self)
-        return {"action": self.action, **data}
-
 
 class ShellAction(BaseAction):
     """Execute a shell command, optionally detached."""
 
-    action: Literal["shell"] = Field(default="shell")
+    action: Literal["shell"] = "shell"
     command: str
     detached: bool = False
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "shell")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """
@@ -335,16 +298,12 @@ class ShellAction(BaseAction):
 class FileAction(BaseAction):
     """Render a template file and write it to a target path."""
 
-    action: Literal["file"] = Field(default="file")
+    action: Literal["file"] = "file"
     runs_on_export: ClassVar[bool] = True
     target: str
-    template: str | SkipJsonSchema[None] = Field(
+    template: str | None = Field(
         default=None,
         description="template in templates/, defaults to <target file name>.j2",
-    )
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "file")
     )
 
     @property
@@ -419,13 +378,9 @@ class FileAction(BaseAction):
 class PythonAction(BaseAction):
     """Invoke an async Python function from a module file."""
 
-    action: Literal["python"] = Field(default="python")
+    action: Literal["python"] = "python"
     py_file_path: str
     function_name: str
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "python")
-    )
 
     async def run(self, ctx: ActionContext) -> Any:
         """
@@ -457,13 +412,9 @@ class PythonAction(BaseAction):
 class IfRunningAction(BaseAction):
     """Conditionally gate execution based on a process running/not running."""
 
-    action: Literal["if_running"] = Field(default="if_running")
+    action: Literal["if_running"] = "if_running"
     program_name: str
     should_be_running: bool = True
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "if_running")
-    )
 
     async def run(self, _ctx: ActionContext) -> None:
         """
@@ -487,13 +438,9 @@ class IfRunningAction(BaseAction):
 class LinkAction(BaseAction):
     """Create a symbolic link from module-managed origin to destination."""
 
-    action: Literal["link"] = Field(default="link")
+    action: Literal["link"] = "link"
     origin: str
     destination: str
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "link")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """
@@ -528,13 +475,9 @@ class LinkAction(BaseAction):
 class AppendAction(BaseAction):
     """Append a string content to a destination file."""
 
-    action: Literal["append"] = Field(default="append")
+    action: Literal["append"] = "append"
     target: str
     content: str
-
-    model_config = ConfigDict(
-        json_schema_extra=partial(add_action_type_to_schema, "append")
-    )
 
     async def run(self, ctx: ActionContext) -> None:
         """

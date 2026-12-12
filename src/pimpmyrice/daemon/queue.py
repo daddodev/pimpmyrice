@@ -19,7 +19,7 @@ from pimpmyrice.daemon.event_log import (
     DaemonEvent,
     Source,
 )
-from pimpmyrice.protocol import ErrorEvent, Event, QueuedEvent
+from pimpmyrice.protocol import CommandEvent, ErrorEvent, QueuedEvent
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ COVERED = "replaced by an apply that was already waiting"
 class Client(Protocol):
     """The response stream of the client that sent a command."""
 
-    def put(self, event: Event) -> None: ...
+    def put(self, event: CommandEvent) -> None: ...
 
     def end(self) -> None: ...
 
@@ -57,7 +57,7 @@ class Job:
         """The `request_id` its log records carry, which picks its stream."""
         return f"command-{self.id}"
 
-    def put(self, event: Event) -> None:
+    def put(self, event: CommandEvent) -> None:
         if self.client is not None:
             self.client.put(event)
 

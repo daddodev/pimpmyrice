@@ -261,7 +261,8 @@ class GuiConfigGet(_Read):
     command: Literal["gui config get"] = "gui config get"
 
 
-Command = Annotated[
+# a type statement, so schemas/api-v1.json names the union
+type Command = Annotated[
     ThemeSet
     | Random
     | Refresh

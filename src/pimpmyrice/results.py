@@ -11,9 +11,38 @@ daemon, and importing the models those come from would slow each command.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from dataclasses import dataclass
+from importlib import import_module
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from pydantic import GetJsonSchemaHandler
+    from pydantic.json_schema import JsonSchemaValue
+    from pydantic_core import CoreSchema
+
+
+@dataclass(frozen=True)
+class _JsonOf:
+    """
+    Marks a dict that holds a model in its JSON form. Only the JSON Schema
+    imports the model, to describe the dict.
+    """
+
+    module: str
+    model: str
+
+    def __get_pydantic_json_schema__(
+        self, _: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        model: type[BaseModel] = getattr(import_module(self.module), self.model)
+        return handler(model.__pydantic_core_schema__)
+
+
+ThemeJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.theme_utils", "Theme")]
+ModuleJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.module_utils", "Module")]
+ConfigJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.config_file", "ThemeConfig")]
 
 
 class ModuleRun(BaseModel):
@@ -151,16 +180,14 @@ class ThemesResult(BaseModel):
     """Themes, by name."""
 
     kind: Literal["themes"] = "themes"
-    # each a `theme_utils.Theme` in its JSON form
-    themes: dict[str, dict[str, Any]]
+    themes: dict[str, ThemeJson]
 
 
 class ConfigResult(BaseModel):
     """The config in memory."""
 
     kind: Literal["config"] = "config"
-    # a `config_file.ThemeConfig` in its JSON form
-    config: dict[str, Any]
+    config: ConfigJson
 
 
 class BaseStyleResult(BaseModel):
@@ -174,8 +201,7 @@ class ModulesResult(BaseModel):
     """Modules, by name."""
 
     kind: Literal["modules"] = "modules"
-    # each a `module_utils.Module` in its JSON form, with `enabled`
-    modules: dict[str, dict[str, Any]]
+    modules: dict[str, ModuleJson]
 
 
 class GuiConfigResult(BaseModel):
@@ -185,7 +211,8 @@ class GuiConfigResult(BaseModel):
     config: dict[str, Any]
 
 
-Result = Annotated[
+# a type statement, so schemas/api-v1.json names the union
+type Result = Annotated[
     ApplyResult
     | GenResult
     | ExportResult

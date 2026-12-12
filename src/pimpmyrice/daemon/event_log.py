@@ -14,9 +14,9 @@ import asyncio
 import threading
 import time
 from collections import deque
-from typing import AsyncIterator, Literal
+from typing import Annotated, AsyncIterator, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pimpmyrice.changes import Change
 from pimpmyrice.progress import ModuleProgress
@@ -72,15 +72,17 @@ class Resync(BaseModel):
     type: Literal["resync"] = "resync"
 
 
-DaemonEvent = (
+# a type statement, so schemas/api-v1.json names the union
+type DaemonEvent = Annotated[
     Change
     | CommandQueued
     | CommandStarted
     | CommandProgress
     | CommandFinished
     | GuiConfigChanged
-    | Resync
-)
+    | Resync,
+    Field(discriminator="type"),
+]
 
 _KEPT = 1000
 # a comment line, so a connection to a client that went away fails within

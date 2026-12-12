@@ -1,0 +1,3384 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ApiV1",
+  "description": "The daemon's `/v1` API. Each property of the root names a message and where it travels; the root is not a message.\n\nEvery route needs the token as `Authorization: Bearer <token>`. `GET /v1/events` and the wallpaper route also take it as `?token=`.\n\n- `POST /v1/command` takes a `command_request` and answers with NDJSON, one `command_event` per line: `hello` first, then `queued`, `log` and `progress`, and `result` or `error` last.\n- `GET /v1/events` streams server-sent events. Each has the id `<daemon start time>-<n>` and a `daemon_event` as data. A client that reconnects with `Last-Event-ID` gets the events it missed, or `resync` when the daemon no longer has them.\n- `GET /v1/hello` answers with a `hello`.\n- `GET /v1/themes/{name}/wallpaper?mode=<mode>&size=thumb|full` answers with the image, its `ETag` and `Last-Modified`, or with 304 and no body when `If-None-Match` names its `ETag`.\n- `POST /v1/uploads` takes a raw `image/*` body up to 50 MB and answers 201 with an `upload`.\n\nA route answers an error with an `error` body. An unknown path gets 404 with the API versions the daemon serves. A request from an unknown Origin or Host gets 403, and a body whose `Content-Type` is not `application/json`, or not `image/*` on `/v1/uploads`, gets 415, both in plain text. A command body that is not valid JSON gets 422 with an `error` body.\n\nNew commands, event types and optional fields can appear within `/v1`. Clients ignore event types they do not know.",
+  "type": "object",
+  "properties": {
+    "command_request": {
+      "$ref": "#/$defs/CommandRequest"
+    },
+    "command_event": {
+      "$ref": "#/$defs/CommandEvent"
+    },
+    "daemon_event": {
+      "$ref": "#/$defs/DaemonEvent"
+    },
+    "hello": {
+      "$ref": "#/$defs/DaemonHello"
+    },
+    "upload": {
+      "$ref": "#/$defs/Upload"
+    },
+    "error": {
+      "$ref": "#/$defs/ApiError"
+    }
+  },
+  "required": [
+    "command_request",
+    "command_event",
+    "daemon_event",
+    "hello",
+    "upload",
+    "error"
+  ],
+  "$defs": {
+    "ApiError": {
+      "description": "The body of an error response.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "api": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "ApiError",
+      "type": "object"
+    },
+    "AppendAction": {
+      "additionalProperties": false,
+      "description": "Append a string content to a destination file.",
+      "properties": {
+        "action": {
+          "const": "append",
+          "default": "append",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "content"
+      ],
+      "title": "AppendAction",
+      "type": "object"
+    },
+    "Applied": {
+      "description": "A theme applied to the modules, with the palette they got.",
+      "properties": {
+        "type": {
+          "const": "applied",
+          "default": "applied",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "palette": {
+          "$ref": "#/$defs/Palette"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "theme",
+        "mode",
+        "palette",
+        "modules",
+        "exclude_modules"
+      ],
+      "title": "Applied",
+      "type": "object"
+    },
+    "ApplyResult": {
+      "description": "A theme applied to the modules.",
+      "properties": {
+        "kind": {
+          "const": "apply",
+          "default": "apply",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "elapsed": {
+          "type": "number"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModuleRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "theme",
+        "mode",
+        "elapsed",
+        "modules"
+      ],
+      "title": "ApplyResult",
+      "type": "object"
+    },
+    "BaseStyleChanged": {
+      "description": "The base style changed.",
+      "properties": {
+        "type": {
+          "const": "base_style_changed",
+          "default": "base_style_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "BaseStyleChanged",
+      "type": "object"
+    },
+    "BaseStyleGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "base style get",
+          "default": "base style get",
+          "type": "string"
+        }
+      },
+      "title": "BaseStyleGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "BaseStyleResult": {
+      "description": "The base style.",
+      "properties": {
+        "kind": {
+          "const": "base_style",
+          "default": "base_style",
+          "type": "string"
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "style"
+      ],
+      "title": "BaseStyleResult",
+      "type": "object"
+    },
+    "BaseStyleSet": {
+      "additionalProperties": false,
+      "description": "Replace the base style, and apply the current theme.",
+      "properties": {
+        "command": {
+          "const": "base style set",
+          "default": "base style set",
+          "type": "string"
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "command",
+        "style"
+      ],
+      "title": "BaseStyleSet",
+      "type": "object"
+    },
+    "BgFgColors": {
+      "properties": {
+        "bg": {
+          "format": "color",
+          "type": "string"
+        },
+        "fg": {
+          "format": "color",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bg",
+        "fg"
+      ],
+      "title": "BgFgColors",
+      "type": "object"
+    },
+    "Change": {
+      "discriminator": {
+        "mapping": {
+          "applied": "#/$defs/Applied",
+          "base_style_changed": "#/$defs/BaseStyleChanged",
+          "config_changed": "#/$defs/ConfigChanged",
+          "module_deleted": "#/$defs/ModuleDeleted",
+          "module_saved": "#/$defs/ModuleSaved",
+          "palettes_changed": "#/$defs/PalettesChanged",
+          "styles_changed": "#/$defs/StylesChanged",
+          "theme_deleted": "#/$defs/ThemeDeleted",
+          "theme_saved": "#/$defs/ThemeSaved"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Applied"
+        },
+        {
+          "$ref": "#/$defs/ConfigChanged"
+        },
+        {
+          "$ref": "#/$defs/ThemeSaved"
+        },
+        {
+          "$ref": "#/$defs/ThemeDeleted"
+        },
+        {
+          "$ref": "#/$defs/ModuleSaved"
+        },
+        {
+          "$ref": "#/$defs/ModuleDeleted"
+        },
+        {
+          "$ref": "#/$defs/BaseStyleChanged"
+        },
+        {
+          "$ref": "#/$defs/StylesChanged"
+        },
+        {
+          "$ref": "#/$defs/PalettesChanged"
+        }
+      ]
+    },
+    "Command": {
+      "discriminator": {
+        "mapping": {
+          "base style get": "#/$defs/BaseStyleGet",
+          "base style set": "#/$defs/BaseStyleSet",
+          "config get": "#/$defs/ConfigGet",
+          "gen": "#/$defs/Gen",
+          "gui config get": "#/$defs/GuiConfigGet",
+          "info": "#/$defs/Info",
+          "mode list": "#/$defs/ModeList",
+          "mode set": "#/$defs/ModeSet",
+          "mode toggle": "#/$defs/ModeToggle",
+          "module clone": "#/$defs/ModuleClone",
+          "module create": "#/$defs/ModuleCreate",
+          "module delete": "#/$defs/ModuleDelete",
+          "module disable": "#/$defs/ModuleDisable",
+          "module enable": "#/$defs/ModuleEnable",
+          "module get": "#/$defs/ModuleGet",
+          "module init": "#/$defs/ModuleInit",
+          "module install": "#/$defs/ModuleInstall",
+          "module list": "#/$defs/ModuleList",
+          "module rewrite": "#/$defs/ModuleRewrite",
+          "module script": "#/$defs/ModuleScript",
+          "palette list": "#/$defs/PaletteList",
+          "random": "#/$defs/Random",
+          "refresh": "#/$defs/Refresh",
+          "style list": "#/$defs/StyleList",
+          "tags add": "#/$defs/TagsAdd",
+          "tags list": "#/$defs/TagsList",
+          "tags remove": "#/$defs/TagsRemove",
+          "theme delete": "#/$defs/ThemeDelete",
+          "theme export": "#/$defs/ThemeExport",
+          "theme get": "#/$defs/ThemeGet",
+          "theme list": "#/$defs/ThemeList",
+          "theme regen": "#/$defs/ThemeRegen",
+          "theme rename": "#/$defs/ThemeRename",
+          "theme rewrite": "#/$defs/ThemeRewrite",
+          "theme set": "#/$defs/ThemeSet",
+          "theme show": "#/$defs/ThemeShow",
+          "theme style set": "#/$defs/ThemeStyleSet"
+        },
+        "propertyName": "command"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ThemeSet"
+        },
+        {
+          "$ref": "#/$defs/Random"
+        },
+        {
+          "$ref": "#/$defs/Refresh"
+        },
+        {
+          "$ref": "#/$defs/ThemeExport"
+        },
+        {
+          "$ref": "#/$defs/Gen"
+        },
+        {
+          "$ref": "#/$defs/ThemeRename"
+        },
+        {
+          "$ref": "#/$defs/ThemeDelete"
+        },
+        {
+          "$ref": "#/$defs/ThemeList"
+        },
+        {
+          "$ref": "#/$defs/ThemeRegen"
+        },
+        {
+          "$ref": "#/$defs/ThemeRewrite"
+        },
+        {
+          "$ref": "#/$defs/ThemeShow"
+        },
+        {
+          "$ref": "#/$defs/ModeSet"
+        },
+        {
+          "$ref": "#/$defs/ModeToggle"
+        },
+        {
+          "$ref": "#/$defs/ModeList"
+        },
+        {
+          "$ref": "#/$defs/StyleList"
+        },
+        {
+          "$ref": "#/$defs/PaletteList"
+        },
+        {
+          "$ref": "#/$defs/TagsAdd"
+        },
+        {
+          "$ref": "#/$defs/TagsRemove"
+        },
+        {
+          "$ref": "#/$defs/TagsList"
+        },
+        {
+          "$ref": "#/$defs/ModuleInstall"
+        },
+        {
+          "$ref": "#/$defs/ModuleClone"
+        },
+        {
+          "$ref": "#/$defs/ModuleInit"
+        },
+        {
+          "$ref": "#/$defs/ModuleScript"
+        },
+        {
+          "$ref": "#/$defs/ModuleCreate"
+        },
+        {
+          "$ref": "#/$defs/ModuleDelete"
+        },
+        {
+          "$ref": "#/$defs/ModuleEnable"
+        },
+        {
+          "$ref": "#/$defs/ModuleDisable"
+        },
+        {
+          "$ref": "#/$defs/ModuleList"
+        },
+        {
+          "$ref": "#/$defs/ModuleRewrite"
+        },
+        {
+          "$ref": "#/$defs/Info"
+        },
+        {
+          "$ref": "#/$defs/ThemeGet"
+        },
+        {
+          "$ref": "#/$defs/ThemeStyleSet"
+        },
+        {
+          "$ref": "#/$defs/ConfigGet"
+        },
+        {
+          "$ref": "#/$defs/BaseStyleGet"
+        },
+        {
+          "$ref": "#/$defs/BaseStyleSet"
+        },
+        {
+          "$ref": "#/$defs/ModuleGet"
+        },
+        {
+          "$ref": "#/$defs/GuiConfigGet"
+        }
+      ]
+    },
+    "CommandEvent": {
+      "discriminator": {
+        "mapping": {
+          "error": "#/$defs/ErrorEvent",
+          "hello": "#/$defs/Hello",
+          "log": "#/$defs/LogEvent",
+          "progress": "#/$defs/ProgressEvent",
+          "queued": "#/$defs/QueuedEvent",
+          "result": "#/$defs/ResultEvent"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Hello"
+        },
+        {
+          "$ref": "#/$defs/QueuedEvent"
+        },
+        {
+          "$ref": "#/$defs/LogEvent"
+        },
+        {
+          "$ref": "#/$defs/ProgressEvent"
+        },
+        {
+          "$ref": "#/$defs/ResultEvent"
+        },
+        {
+          "$ref": "#/$defs/ErrorEvent"
+        }
+      ]
+    },
+    "CommandFinished": {
+      "description": "The command ended. A `replaced` command never ran: a newer apply took\nits place, or an apply that already waited does what it would have done.",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "cli",
+            "app",
+            "watcher"
+          ],
+          "type": "string"
+        },
+        "type": {
+          "const": "command_finished",
+          "default": "command_finished",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "replaced"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "source",
+        "type",
+        "status"
+      ],
+      "title": "CommandFinished",
+      "type": "object"
+    },
+    "CommandProgress": {
+      "description": "A module's progress in the command's apply.",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "cli",
+            "app",
+            "watcher"
+          ],
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "default": "progress",
+          "type": "string"
+        },
+        "progress": {
+          "$ref": "#/$defs/ModuleProgress"
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "source",
+        "type",
+        "progress"
+      ],
+      "title": "CommandProgress",
+      "type": "object"
+    },
+    "CommandQueued": {
+      "description": "A state-changing command joined the queue.",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "cli",
+            "app",
+            "watcher"
+          ],
+          "type": "string"
+        },
+        "type": {
+          "const": "command_queued",
+          "default": "command_queued",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "source",
+        "type"
+      ],
+      "title": "CommandQueued",
+      "type": "object"
+    },
+    "CommandRequest": {
+      "description": "The body of `POST /v1/command`: a command and who sends it.\n\n`pimp` sends its core version too, and the daemon refuses a command from\nanother one. The command is validated only once the versions match, so\na command that another version added gets the restart hint, not a 422.\nThe app checks `/v1/hello` instead.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/Command"
+        },
+        "source": {
+          "default": "app",
+          "enum": [
+            "cli",
+            "app"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "CommandRequest",
+      "type": "object"
+    },
+    "CommandStarted": {
+      "description": "The command started.",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "cli",
+            "app",
+            "watcher"
+          ],
+          "type": "string"
+        },
+        "type": {
+          "const": "command_started",
+          "default": "command_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "source",
+        "type"
+      ],
+      "title": "CommandStarted",
+      "type": "object"
+    },
+    "ConfigChanged": {
+      "description": "The config in memory changed: the current theme or mode, or the disabled\nmodules, which decide each module's `enabled`.",
+      "properties": {
+        "type": {
+          "const": "config_changed",
+          "default": "config_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ConfigChanged",
+      "type": "object"
+    },
+    "ConfigGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "config get",
+          "default": "config get",
+          "type": "string"
+        }
+      },
+      "title": "ConfigGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ConfigResult": {
+      "description": "The config in memory.",
+      "properties": {
+        "kind": {
+          "const": "config",
+          "default": "config",
+          "type": "string"
+        },
+        "config": {
+          "description": "User configuration: theme selection, mode, disabled modules, daemon.",
+          "properties": {
+            "theme": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "mode": {
+              "default": "dark",
+              "type": "string"
+            },
+            "disabled_modules": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "daemon": {
+              "$ref": "#/$defs/DaemonConfig",
+              "default": {
+                "host": "127.0.0.1",
+                "port": 5000,
+                "tray": true
+              }
+            }
+          },
+          "required": [
+            "theme",
+            "mode",
+            "disabled_modules",
+            "daemon"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "config"
+      ],
+      "title": "ConfigResult",
+      "type": "object"
+    },
+    "DaemonConfig": {
+      "description": "How `pimp daemon start` runs the daemon. Its flags override these.",
+      "properties": {
+        "host": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 5000,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tray": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "tray"
+      ],
+      "title": "DaemonConfig",
+      "type": "object"
+    },
+    "DaemonEvent": {
+      "discriminator": {
+        "mapping": {
+          "applied": "#/$defs/Change",
+          "base_style_changed": "#/$defs/Change",
+          "command_finished": "#/$defs/CommandFinished",
+          "command_queued": "#/$defs/CommandQueued",
+          "command_started": "#/$defs/CommandStarted",
+          "config_changed": "#/$defs/Change",
+          "gui_config_changed": "#/$defs/GuiConfigChanged",
+          "module_deleted": "#/$defs/Change",
+          "module_saved": "#/$defs/Change",
+          "palettes_changed": "#/$defs/Change",
+          "progress": "#/$defs/CommandProgress",
+          "resync": "#/$defs/Resync",
+          "styles_changed": "#/$defs/Change",
+          "theme_deleted": "#/$defs/Change",
+          "theme_saved": "#/$defs/Change"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Change"
+        },
+        {
+          "$ref": "#/$defs/CommandQueued"
+        },
+        {
+          "$ref": "#/$defs/CommandStarted"
+        },
+        {
+          "$ref": "#/$defs/CommandProgress"
+        },
+        {
+          "$ref": "#/$defs/CommandFinished"
+        },
+        {
+          "$ref": "#/$defs/GuiConfigChanged"
+        },
+        {
+          "$ref": "#/$defs/Resync"
+        }
+      ]
+    },
+    "DaemonHello": {
+      "description": "What `GET /v1/hello` returns.",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "api": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "idle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "api",
+        "idle"
+      ],
+      "title": "DaemonHello",
+      "type": "object"
+    },
+    "DaemonStatus": {
+      "description": "Whether the daemon runs, and where.",
+      "properties": {
+        "kind": {
+          "const": "daemon_status",
+          "default": "daemon_status",
+          "type": "string"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "uptime": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "running",
+        "pid",
+        "host",
+        "port",
+        "version",
+        "uptime"
+      ],
+      "title": "DaemonStatus",
+      "type": "object"
+    },
+    "ErrorEvent": {
+      "description": "The command failed, with what it produced before failing, if anything.",
+      "properties": {
+        "type": {
+          "const": "error",
+          "default": "error",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Result"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "result"
+      ],
+      "title": "ErrorEvent",
+      "type": "object"
+    },
+    "ExportResult": {
+      "description": "A theme exported to a directory.",
+      "properties": {
+        "kind": {
+          "const": "export",
+          "default": "export",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "title": "ExportResult",
+      "type": "object"
+    },
+    "FileAction": {
+      "additionalProperties": false,
+      "description": "Render a template file and write it to a target path.",
+      "properties": {
+        "action": {
+          "const": "file",
+          "default": "file",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "template in templates/, defaults to <target file name>.j2"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "template"
+      ],
+      "title": "FileAction",
+      "type": "object"
+    },
+    "Gen": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "gen",
+          "default": "gen",
+          "type": "string"
+        },
+        "images": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "apply": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "command",
+        "images"
+      ],
+      "title": "Gen",
+      "type": "object"
+    },
+    "GenResult": {
+      "description": "Themes generated from images.",
+      "properties": {
+        "kind": {
+          "const": "gen",
+          "default": "gen",
+          "type": "string"
+        },
+        "themes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplyResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "themes",
+        "applied"
+      ],
+      "title": "GenResult",
+      "type": "object"
+    },
+    "GuiConfigChanged": {
+      "description": "The pimp-gui module wrote `gui_config.json`.",
+      "properties": {
+        "type": {
+          "const": "gui_config_changed",
+          "default": "gui_config_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GuiConfigChanged",
+      "type": "object"
+    },
+    "GuiConfigGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "gui config get",
+          "default": "gui config get",
+          "type": "string"
+        }
+      },
+      "title": "GuiConfigGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "GuiConfigResult": {
+      "description": "The app's settings and colors, as the pimp-gui module wrote them.",
+      "properties": {
+        "kind": {
+          "const": "gui_config",
+          "default": "gui_config",
+          "type": "string"
+        },
+        "config": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "config"
+      ],
+      "title": "GuiConfigResult",
+      "type": "object"
+    },
+    "Hello": {
+      "description": "The daemon's core version.",
+      "properties": {
+        "type": {
+          "const": "hello",
+          "default": "hello",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "title": "Hello",
+      "type": "object"
+    },
+    "IfRunningAction": {
+      "additionalProperties": false,
+      "description": "Conditionally gate execution based on a process running/not running.",
+      "properties": {
+        "action": {
+          "const": "if_running",
+          "default": "if_running",
+          "type": "string"
+        },
+        "program_name": {
+          "type": "string"
+        },
+        "should_be_running": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "program_name",
+        "should_be_running"
+      ],
+      "title": "IfRunningAction",
+      "type": "object"
+    },
+    "Info": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "info",
+          "default": "info",
+          "type": "string"
+        }
+      },
+      "title": "Info",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "InfoResult": {
+      "description": "The state of pimp at a glance.",
+      "properties": {
+        "kind": {
+          "const": "info",
+          "default": "info",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "palette": {
+          "items": {
+            "$ref": "#/$defs/PaletteColor"
+          },
+          "type": "array"
+        },
+        "themes": {
+          "type": "integer"
+        },
+        "modules": {
+          "type": "integer"
+        },
+        "enabled_modules": {
+          "type": "integer"
+        },
+        "daemon": {
+          "$ref": "#/$defs/DaemonStatus"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "theme",
+        "mode",
+        "palette",
+        "themes",
+        "modules",
+        "enabled_modules",
+        "daemon"
+      ],
+      "title": "InfoResult",
+      "type": "object"
+    },
+    "LinkAction": {
+      "additionalProperties": false,
+      "description": "Create a symbolic link from module-managed origin to destination.",
+      "properties": {
+        "action": {
+          "const": "link",
+          "default": "link",
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "origin",
+        "destination"
+      ],
+      "title": "LinkAction",
+      "type": "object"
+    },
+    "LinkPalette": {
+      "properties": {
+        "from_global": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_global"
+      ],
+      "title": "LinkPalette",
+      "type": "object"
+    },
+    "LogEvent": {
+      "description": "A log record, as `logger.logrecord_to_dict` makes it.",
+      "properties": {
+        "type": {
+          "const": "log",
+          "default": "log",
+          "type": "string"
+        },
+        "record": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "record"
+      ],
+      "title": "LogEvent",
+      "type": "object"
+    },
+    "Mode": {
+      "description": "Theme mode configuration (palette, wallpaper, and style).",
+      "properties": {
+        "palette": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkPalette"
+            },
+            {
+              "$ref": "#/$defs/Palette"
+            }
+          ]
+        },
+        "wallpaper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wallpaper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "palette",
+        "wallpaper",
+        "style"
+      ],
+      "title": "Mode",
+      "type": "object"
+    },
+    "ModeList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "mode list",
+          "default": "mode list",
+          "type": "string"
+        }
+      },
+      "title": "ModeList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ModeSet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "mode set",
+          "default": "mode set",
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "mode"
+      ],
+      "title": "ModeSet",
+      "type": "object"
+    },
+    "ModeToggle": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "mode toggle",
+          "default": "mode toggle",
+          "type": "string"
+        }
+      },
+      "title": "ModeToggle",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "Module": {
+      "additionalProperties": false,
+      "description": "Module definition with lifecycle hooks and scripts.",
+      "properties": {
+        "os": {
+          "default": [
+            "linux",
+            "windows",
+            "mac"
+          ],
+          "items": {
+            "$ref": "#/$defs/Os"
+          },
+          "type": "array"
+        },
+        "after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "python_dependencies": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "on_events": {
+          "$ref": "#/$defs/OnEvents"
+        },
+        "scripts": {
+          "additionalProperties": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "file": "#/$defs/FileAction",
+                  "if_running": "#/$defs/IfRunningAction",
+                  "python": "#/$defs/PythonAction",
+                  "shell": "#/$defs/ShellAction"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ShellAction"
+                },
+                {
+                  "$ref": "#/$defs/FileAction"
+                },
+                {
+                  "$ref": "#/$defs/PythonAction"
+                },
+                {
+                  "$ref": "#/$defs/IfRunningAction"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "enabled": {
+          "description": "Whether the module is enabled: not in the config's disabled_modules.",
+          "readOnly": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "os",
+        "after",
+        "python_dependencies",
+        "on_events",
+        "scripts",
+        "enabled"
+      ],
+      "title": "Module",
+      "type": "object"
+    },
+    "ModuleClone": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module clone",
+          "default": "module clone",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "out": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "command",
+        "sources"
+      ],
+      "title": "ModuleClone",
+      "type": "object"
+    },
+    "ModuleCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module create",
+          "default": "module create",
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "module"
+      ],
+      "title": "ModuleCreate",
+      "type": "object"
+    },
+    "ModuleDelete": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module delete",
+          "default": "module delete",
+          "type": "string"
+        },
+        "modules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "modules"
+      ],
+      "title": "ModuleDelete",
+      "type": "object"
+    },
+    "ModuleDeleted": {
+      "description": "A module is gone.",
+      "properties": {
+        "type": {
+          "const": "module_deleted",
+          "default": "module_deleted",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "ModuleDeleted",
+      "type": "object"
+    },
+    "ModuleDisable": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module disable",
+          "default": "module disable",
+          "type": "string"
+        },
+        "modules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "modules"
+      ],
+      "title": "ModuleDisable",
+      "type": "object"
+    },
+    "ModuleEnable": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module enable",
+          "default": "module enable",
+          "type": "string"
+        },
+        "modules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "modules"
+      ],
+      "title": "ModuleEnable",
+      "type": "object"
+    },
+    "ModuleGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module get",
+          "default": "module get",
+          "type": "string"
+        },
+        "names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "ModuleGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ModuleInit": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module init",
+          "default": "module init",
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "module"
+      ],
+      "title": "ModuleInit",
+      "type": "object"
+    },
+    "ModuleInstall": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module install",
+          "default": "module install",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "sources"
+      ],
+      "title": "ModuleInstall",
+      "type": "object"
+    },
+    "ModuleList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module list",
+          "default": "module list",
+          "type": "string"
+        }
+      },
+      "title": "ModuleList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ModuleListResult": {
+      "description": "Every module.",
+      "properties": {
+        "kind": {
+          "const": "module_list",
+          "default": "module_list",
+          "type": "string"
+        },
+        "modules": {
+          "items": {
+            "$ref": "#/$defs/ModuleSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "modules"
+      ],
+      "title": "ModuleListResult",
+      "type": "object"
+    },
+    "ModuleProgress": {
+      "description": "A step of one module during an apply.\n\nA module reports \"started\" once, when its first stage begins, then one\nof \"finished\", \"failed\" or \"skipped\" when it will run no more stages.",
+      "properties": {
+        "module": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "started",
+            "finished",
+            "failed",
+            "skipped"
+          ],
+          "type": "string"
+        },
+        "elapsed": {
+          "default": 0.0,
+          "type": "number"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "module",
+        "status",
+        "elapsed",
+        "error"
+      ],
+      "title": "ModuleProgress",
+      "type": "object"
+    },
+    "ModuleRewrite": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module rewrite",
+          "default": "module rewrite",
+          "type": "string"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ModuleRewrite",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ModuleRun": {
+      "description": "How one module ended an apply.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "finished",
+            "failed",
+            "skipped"
+          ],
+          "type": "string"
+        },
+        "elapsed": {
+          "type": "number"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "elapsed",
+        "error"
+      ],
+      "title": "ModuleRun",
+      "type": "object"
+    },
+    "ModuleSaved": {
+      "description": "A module was added, or its manifest or templates changed.",
+      "properties": {
+        "type": {
+          "const": "module_saved",
+          "default": "module_saved",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "ModuleSaved",
+      "type": "object"
+    },
+    "ModuleScript": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "module script",
+          "default": "module script",
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "script": {
+          "type": "string"
+        },
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "module",
+        "script"
+      ],
+      "title": "ModuleScript",
+      "type": "object"
+    },
+    "ModuleSummary": {
+      "description": "A module's state and where it came from.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "compatible": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "compatible",
+        "origin"
+      ],
+      "title": "ModuleSummary",
+      "type": "object"
+    },
+    "ModulesResult": {
+      "description": "Modules, by name.",
+      "properties": {
+        "kind": {
+          "const": "modules",
+          "default": "modules",
+          "type": "string"
+        },
+        "modules": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Module"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "modules"
+      ],
+      "title": "ModulesResult",
+      "type": "object"
+    },
+    "NameListResult": {
+      "description": "A list of names: modes, styles, palettes or tags.",
+      "properties": {
+        "kind": {
+          "const": "names",
+          "default": "names",
+          "type": "string"
+        },
+        "of": {
+          "type": "string"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "names",
+        "current"
+      ],
+      "title": "NameListResult",
+      "type": "object"
+    },
+    "OnEvents": {
+      "additionalProperties": false,
+      "description": "Lifecycle hooks for module execution.",
+      "properties": {
+        "module_install": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "append": "#/$defs/AppendAction",
+                "link": "#/$defs/LinkAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LinkAction"
+              },
+              {
+                "$ref": "#/$defs/AppendAction"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "before_theme_apply": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileAction",
+                "if_running": "#/$defs/IfRunningAction",
+                "python": "#/$defs/PythonAction",
+                "shell": "#/$defs/ShellAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ShellAction"
+              },
+              {
+                "$ref": "#/$defs/FileAction"
+              },
+              {
+                "$ref": "#/$defs/PythonAction"
+              },
+              {
+                "$ref": "#/$defs/IfRunningAction"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "theme_apply": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileAction",
+                "if_running": "#/$defs/IfRunningAction",
+                "python": "#/$defs/PythonAction",
+                "shell": "#/$defs/ShellAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ShellAction"
+              },
+              {
+                "$ref": "#/$defs/FileAction"
+              },
+              {
+                "$ref": "#/$defs/PythonAction"
+              },
+              {
+                "$ref": "#/$defs/IfRunningAction"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "after_theme_apply": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileAction",
+                "if_running": "#/$defs/IfRunningAction",
+                "python": "#/$defs/PythonAction",
+                "shell": "#/$defs/ShellAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ShellAction"
+              },
+              {
+                "$ref": "#/$defs/FileAction"
+              },
+              {
+                "$ref": "#/$defs/PythonAction"
+              },
+              {
+                "$ref": "#/$defs/IfRunningAction"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "theme_applied": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileAction",
+                "if_running": "#/$defs/IfRunningAction",
+                "python": "#/$defs/PythonAction",
+                "shell": "#/$defs/ShellAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ShellAction"
+              },
+              {
+                "$ref": "#/$defs/FileAction"
+              },
+              {
+                "$ref": "#/$defs/PythonAction"
+              },
+              {
+                "$ref": "#/$defs/IfRunningAction"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "themes_changed": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FileAction",
+                "if_running": "#/$defs/IfRunningAction",
+                "python": "#/$defs/PythonAction",
+                "shell": "#/$defs/ShellAction"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ShellAction"
+              },
+              {
+                "$ref": "#/$defs/FileAction"
+              },
+              {
+                "$ref": "#/$defs/PythonAction"
+              },
+              {
+                "$ref": "#/$defs/IfRunningAction"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "module_install",
+        "before_theme_apply",
+        "theme_apply",
+        "after_theme_apply",
+        "theme_applied",
+        "themes_changed"
+      ],
+      "title": "OnEvents",
+      "type": "object"
+    },
+    "Os": {
+      "enum": [
+        "linux",
+        "windows",
+        "mac"
+      ],
+      "title": "Os",
+      "type": "string"
+    },
+    "Palette": {
+      "properties": {
+        "term": {
+          "$ref": "#/$defs/TermColors"
+        },
+        "normal": {
+          "$ref": "#/$defs/BgFgColors"
+        },
+        "primary": {
+          "$ref": "#/$defs/BgFgColors"
+        },
+        "secondary": {
+          "$ref": "#/$defs/BgFgColors"
+        }
+      },
+      "required": [
+        "term",
+        "normal",
+        "primary",
+        "secondary"
+      ],
+      "title": "Palette",
+      "type": "object"
+    },
+    "PaletteColor": {
+      "description": "A named palette color, such as \"primary.bg\".",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "hex": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "hex"
+      ],
+      "title": "PaletteColor",
+      "type": "object"
+    },
+    "PaletteList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "palette list",
+          "default": "palette list",
+          "type": "string"
+        }
+      },
+      "title": "PaletteList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "PalettesChanged": {
+      "description": "A global palette was added, changed or removed.",
+      "properties": {
+        "type": {
+          "const": "palettes_changed",
+          "default": "palettes_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "PalettesChanged",
+      "type": "object"
+    },
+    "ProgressEvent": {
+      "description": "A module's progress during an apply.",
+      "properties": {
+        "type": {
+          "const": "progress",
+          "default": "progress",
+          "type": "string"
+        },
+        "progress": {
+          "$ref": "#/$defs/ModuleProgress"
+        }
+      },
+      "required": [
+        "type",
+        "progress"
+      ],
+      "title": "ProgressEvent",
+      "type": "object"
+    },
+    "PythonAction": {
+      "additionalProperties": false,
+      "description": "Invoke an async Python function from a module file.",
+      "properties": {
+        "action": {
+          "const": "python",
+          "default": "python",
+          "type": "string"
+        },
+        "py_file_path": {
+          "type": "string"
+        },
+        "function_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "py_file_path",
+        "function_name"
+      ],
+      "title": "PythonAction",
+      "type": "object"
+    },
+    "QueuedEvent": {
+      "description": "The command waits for these commands, the running one first.",
+      "properties": {
+        "type": {
+          "const": "queued",
+          "default": "queued",
+          "type": "string"
+        },
+        "ahead": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "ahead"
+      ],
+      "title": "QueuedEvent",
+      "type": "object"
+    },
+    "Random": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "styles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "print_theme_dict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "command": {
+          "const": "random",
+          "default": "random",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "Random",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "Refresh": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "styles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "print_theme_dict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "command": {
+          "const": "refresh",
+          "default": "refresh",
+          "type": "string"
+        }
+      },
+      "title": "Refresh",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "Result": {
+      "discriminator": {
+        "mapping": {
+          "apply": "#/$defs/ApplyResult",
+          "base_style": "#/$defs/BaseStyleResult",
+          "config": "#/$defs/ConfigResult",
+          "daemon_status": "#/$defs/DaemonStatus",
+          "export": "#/$defs/ExportResult",
+          "gen": "#/$defs/GenResult",
+          "gui_config": "#/$defs/GuiConfigResult",
+          "info": "#/$defs/InfoResult",
+          "module_list": "#/$defs/ModuleListResult",
+          "modules": "#/$defs/ModulesResult",
+          "names": "#/$defs/NameListResult",
+          "theme_list": "#/$defs/ThemeListResult",
+          "theme_show": "#/$defs/ThemeShowResult",
+          "themes": "#/$defs/ThemesResult"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ApplyResult"
+        },
+        {
+          "$ref": "#/$defs/GenResult"
+        },
+        {
+          "$ref": "#/$defs/ExportResult"
+        },
+        {
+          "$ref": "#/$defs/ThemeListResult"
+        },
+        {
+          "$ref": "#/$defs/NameListResult"
+        },
+        {
+          "$ref": "#/$defs/ModuleListResult"
+        },
+        {
+          "$ref": "#/$defs/ThemeShowResult"
+        },
+        {
+          "$ref": "#/$defs/DaemonStatus"
+        },
+        {
+          "$ref": "#/$defs/InfoResult"
+        },
+        {
+          "$ref": "#/$defs/ThemesResult"
+        },
+        {
+          "$ref": "#/$defs/ConfigResult"
+        },
+        {
+          "$ref": "#/$defs/BaseStyleResult"
+        },
+        {
+          "$ref": "#/$defs/ModulesResult"
+        },
+        {
+          "$ref": "#/$defs/GuiConfigResult"
+        }
+      ]
+    },
+    "ResultEvent": {
+      "description": "The command finished. `result` is None for commands without one.",
+      "properties": {
+        "type": {
+          "const": "result",
+          "default": "result",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Result"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "result"
+      ],
+      "title": "ResultEvent",
+      "type": "object"
+    },
+    "Resync": {
+      "description": "The client missed events: it reads everything again.",
+      "properties": {
+        "type": {
+          "const": "resync",
+          "default": "resync",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Resync",
+      "type": "object"
+    },
+    "ShellAction": {
+      "additionalProperties": false,
+      "description": "Execute a shell command, optionally detached.",
+      "properties": {
+        "action": {
+          "const": "shell",
+          "default": "shell",
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "detached": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "command",
+        "detached"
+      ],
+      "title": "ShellAction",
+      "type": "object"
+    },
+    "StyleList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "style list",
+          "default": "style list",
+          "type": "string"
+        }
+      },
+      "title": "StyleList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "StylesChanged": {
+      "description": "A global style was added, changed or removed.",
+      "properties": {
+        "type": {
+          "const": "styles_changed",
+          "default": "styles_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "StylesChanged",
+      "type": "object"
+    },
+    "TagsAdd": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "tags add",
+          "default": "tags add",
+          "type": "string"
+        },
+        "themes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "themes",
+        "tags"
+      ],
+      "title": "TagsAdd",
+      "type": "object"
+    },
+    "TagsList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "tags list",
+          "default": "tags list",
+          "type": "string"
+        }
+      },
+      "title": "TagsList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "TagsRemove": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "tags remove",
+          "default": "tags remove",
+          "type": "string"
+        },
+        "themes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "tags"
+      ],
+      "title": "TagsRemove",
+      "type": "object"
+    },
+    "TermColors": {
+      "properties": {
+        "color0": {
+          "format": "color",
+          "type": "string"
+        },
+        "color1": {
+          "format": "color",
+          "type": "string"
+        },
+        "color2": {
+          "format": "color",
+          "type": "string"
+        },
+        "color3": {
+          "format": "color",
+          "type": "string"
+        },
+        "color4": {
+          "format": "color",
+          "type": "string"
+        },
+        "color5": {
+          "format": "color",
+          "type": "string"
+        },
+        "color6": {
+          "format": "color",
+          "type": "string"
+        },
+        "color7": {
+          "format": "color",
+          "type": "string"
+        },
+        "color8": {
+          "format": "color",
+          "type": "string"
+        },
+        "color9": {
+          "format": "color",
+          "type": "string"
+        },
+        "color10": {
+          "format": "color",
+          "type": "string"
+        },
+        "color11": {
+          "format": "color",
+          "type": "string"
+        },
+        "color12": {
+          "format": "color",
+          "type": "string"
+        },
+        "color13": {
+          "format": "color",
+          "type": "string"
+        },
+        "color14": {
+          "format": "color",
+          "type": "string"
+        },
+        "color15": {
+          "format": "color",
+          "type": "string"
+        }
+      },
+      "required": [
+        "color0",
+        "color1",
+        "color2",
+        "color3",
+        "color4",
+        "color5",
+        "color6",
+        "color7",
+        "color8",
+        "color9",
+        "color10",
+        "color11",
+        "color12",
+        "color13",
+        "color14",
+        "color15"
+      ],
+      "title": "TermColors",
+      "type": "object"
+    },
+    "Theme": {
+      "description": "Theme definition: composition of modes, style and metadata.",
+      "properties": {
+        "path": {
+          "format": "path",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "wallpaper": {
+          "$ref": "#/$defs/Wallpaper"
+        },
+        "modes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Mode"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "last_modified": {
+          "default": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "wallpaper",
+        "modes",
+        "style",
+        "tags",
+        "last_modified"
+      ],
+      "title": "Theme",
+      "type": "object"
+    },
+    "ThemeDelete": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme delete",
+          "default": "theme delete",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "theme"
+      ],
+      "title": "ThemeDelete",
+      "type": "object"
+    },
+    "ThemeDeleted": {
+      "description": "A theme is gone.",
+      "properties": {
+        "type": {
+          "const": "theme_deleted",
+          "default": "theme_deleted",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "ThemeDeleted",
+      "type": "object"
+    },
+    "ThemeExport": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "styles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "print_theme_dict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "command": {
+          "const": "theme export",
+          "default": "theme export",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "out_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "theme",
+        "out_dir"
+      ],
+      "title": "ThemeExport",
+      "type": "object"
+    },
+    "ThemeGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme get",
+          "default": "theme get",
+          "type": "string"
+        },
+        "names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "ThemeGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeList": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme list",
+          "default": "theme list",
+          "type": "string"
+        }
+      },
+      "title": "ThemeList",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeListResult": {
+      "description": "Every theme, and which one is applied.",
+      "properties": {
+        "kind": {
+          "const": "theme_list",
+          "default": "theme_list",
+          "type": "string"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "themes": {
+          "items": {
+            "$ref": "#/$defs/ThemeSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "current",
+        "themes"
+      ],
+      "title": "ThemeListResult",
+      "type": "object"
+    },
+    "ThemeRegen": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme regen",
+          "default": "theme regen",
+          "type": "string"
+        },
+        "themes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "ThemeRegen",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeRename": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme rename",
+          "default": "theme rename",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "new_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "theme",
+        "new_name"
+      ],
+      "title": "ThemeRename",
+      "type": "object"
+    },
+    "ThemeRewrite": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme rewrite",
+          "default": "theme rewrite",
+          "type": "string"
+        },
+        "themes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ThemeRewrite",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeSaved": {
+      "description": "A theme was created or changed. A rename reports the old name deleted.",
+      "properties": {
+        "type": {
+          "const": "theme_saved",
+          "default": "theme_saved",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "ThemeSaved",
+      "type": "object"
+    },
+    "ThemeSet": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "styles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_modules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "print_theme_dict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "command": {
+          "const": "theme set",
+          "default": "theme set",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "theme"
+      ],
+      "title": "ThemeSet",
+      "type": "object"
+    },
+    "ThemeShow": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "theme show",
+          "default": "theme show",
+          "type": "string"
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ThemeShow",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeShowResult": {
+      "description": "What a theme looks like in one mode.",
+      "properties": {
+        "kind": {
+          "const": "theme_show",
+          "default": "theme_show",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "modes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "wallpaper": {
+          "type": "string"
+        },
+        "palette": {
+          "items": {
+            "$ref": "#/$defs/PaletteColor"
+          },
+          "type": "array"
+        },
+        "styles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "current": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "mode",
+        "modes",
+        "tags",
+        "wallpaper",
+        "palette",
+        "styles",
+        "current"
+      ],
+      "title": "ThemeShowResult",
+      "type": "object"
+    },
+    "ThemeStyleSet": {
+      "additionalProperties": false,
+      "description": "Replace a theme's style, and apply it when it is the current theme.",
+      "properties": {
+        "command": {
+          "const": "theme style set",
+          "default": "theme style set",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "command",
+        "theme",
+        "style"
+      ],
+      "title": "ThemeStyleSet",
+      "type": "object"
+    },
+    "ThemeSummary": {
+      "description": "A theme's name, modes and tags.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "modes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "modes",
+        "tags"
+      ],
+      "title": "ThemeSummary",
+      "type": "object"
+    },
+    "ThemesResult": {
+      "description": "Themes, by name.",
+      "properties": {
+        "kind": {
+          "const": "themes",
+          "default": "themes",
+          "type": "string"
+        },
+        "themes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Theme"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "themes"
+      ],
+      "title": "ThemesResult",
+      "type": "object"
+    },
+    "Upload": {
+      "description": "What `POST /v1/uploads` returns: `gen` takes the image as `upload:<id>`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Upload",
+      "type": "object"
+    },
+    "Wallpaper": {
+      "description": "Wallpaper resource and display mode.",
+      "properties": {
+        "path": {
+          "format": "path",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/WallpaperMode",
+          "default": "fill"
+        },
+        "focus": {
+          "$ref": "#/$defs/WallpaperFocus",
+          "default": {
+            "x": "50%",
+            "y": "50%"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "mode",
+        "focus"
+      ],
+      "title": "Wallpaper",
+      "type": "object"
+    },
+    "WallpaperFocus": {
+      "description": "Point of the original image to keep in view when cropping.\n\nEach coordinate needs a unit: \"%\" of the image size (0-100%) or \"px\"\nof the original file, not of a resized copy.",
+      "properties": {
+        "x": {
+          "default": "50%",
+          "pattern": "^\\d+(\\.\\d+)?(px|%)$",
+          "type": "string"
+        },
+        "y": {
+          "default": "50%",
+          "pattern": "^\\d+(\\.\\d+)?(px|%)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "WallpaperFocus",
+      "type": "object"
+    },
+    "WallpaperMode": {
+      "description": "Wallpaper fit behavior for the display.",
+      "enum": [
+        "fill",
+        "fit"
+      ],
+      "title": "WallpaperMode",
+      "type": "string"
+    }
+  }
+}

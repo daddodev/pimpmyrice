@@ -20,7 +20,7 @@ from pimpmyrice.daemon.queue import COVERED, REPLACED, CommandQueue, Job, Status
 from pimpmyrice.execute import execute as real_execute
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import ProgressSink
-from pimpmyrice.protocol import ErrorEvent, Event, QueuedEvent, ResultEvent
+from pimpmyrice.protocol import CommandEvent, ErrorEvent, QueuedEvent, ResultEvent
 from pimpmyrice.results import Result
 from pimpmyrice.theme import ThemeManager
 
@@ -29,10 +29,10 @@ class Stream:
     """A client's response stream."""
 
     def __init__(self) -> None:
-        self.events: list[Event] = []
+        self.events: list[CommandEvent] = []
         self.ended = False
 
-    def put(self, event: Event) -> None:
+    def put(self, event: CommandEvent) -> None:
         self.events.append(event)
 
     def end(self) -> None:

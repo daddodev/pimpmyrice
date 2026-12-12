@@ -702,7 +702,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "psutil" },
-    { name = "pydantic" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "pystray", marker = "extra == 'daemon'" },
     { name = "pyyaml" },
     { name = "requests" },

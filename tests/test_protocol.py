@@ -2,8 +2,8 @@ import pytest
 
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import (
+    CommandEvent,
     ErrorEvent,
-    Event,
     EventDecoder,
     Hello,
     LogEvent,
@@ -13,7 +13,7 @@ from pimpmyrice.protocol import (
 )
 from pimpmyrice.results import NameListResult
 
-EVENTS: list[Event] = [
+EVENTS: list[CommandEvent] = [
     Hello(version="1.2.3"),
     LogEvent(record={"msg": "naïve line\nwith a newline", "level": 20}),
     ProgressEvent(progress=ModuleProgress(module="kitty", status="started")),
@@ -24,7 +24,7 @@ EVENTS: list[Event] = [
 STREAM = b"".join(encode(event) for event in EVENTS)
 
 
-def decode(chunks: list[bytes]) -> list[Event]:
+def decode(chunks: list[bytes]) -> list[CommandEvent]:
     decoder = EventDecoder()
     events = [event for chunk in chunks for event in decoder.feed(chunk)]
     decoder.close()

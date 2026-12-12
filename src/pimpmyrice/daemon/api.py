@@ -11,9 +11,9 @@ import hmac
 import logging
 import os
 from importlib.metadata import version
-from typing import Any, AsyncIterator, Awaitable, Callable, Literal
+from typing import AsyncIterator, Awaitable, Callable
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import (
@@ -31,9 +31,10 @@ from pimpmyrice.daemon_control import version_mismatch
 from pimpmyrice.logger import ContextFilter, logrecord_to_dict
 from pimpmyrice.protocol import (
     API_VERSIONS,
+    CommandEvent,
+    CommandRequest,
     DaemonHello,
     ErrorEvent,
-    Event,
     Hello,
     LogEvent,
     encode,
@@ -47,19 +48,18 @@ CORE_VERSION = version("pimpmyrice")
 Endpoint = Callable[[Request], Awaitable[Response]]
 
 
-class CommandRequest(BaseModel):
-    """
-    A command and who sends it.
+class Upload(BaseModel):
+    """What `POST /v1/uploads` returns: `gen` takes the image as `upload:<id>`."""
 
-    `pimp` sends its core version too, and the daemon refuses a command from
-    another one. The command is validated only once the versions match, so
-    a command that another version added gets the restart hint, not a 422.
-    The app checks `/v1/hello` instead.
-    """
+    id: str
 
-    command: dict[str, Any]
-    source: Literal["cli", "app"] = "app"
-    version: str | None = None
+
+class ApiError(BaseModel):
+    """The body of an error response."""
+
+    error: str
+    # the API versions this daemon serves, only on a 404
+    api: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CommandStream(logging.Handler):
@@ -85,7 +85,7 @@ class CommandStream(logging.Handler):
         if getattr(record, "request_id", None) == self.log_key:
             self.put(LogEvent(record=logrecord_to_dict(record)))
 
-    def put(self, event: Event) -> None:
+    def put(self, event: CommandEvent) -> None:
         self._put(encode(event))
 
     def end(self) -> None:
@@ -125,7 +125,7 @@ def _guarded(endpoint: Endpoint, token: str, allow_query: bool = False) -> Endpo
     async def guarded(request: Request) -> Response:
         if not _authorized(request, token, allow_query):
             return JSONResponse(
-                {"error": "missing or wrong token"},
+                ApiError(error="missing or wrong token").model_dump(),
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
@@ -236,7 +236,7 @@ def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
         except Exception as exc:
             log.debug("exception:", exc_info=exc)
             raise HTTPException(400, str(exc)) from exc
-        return JSONResponse({"id": upload_id}, status_code=201)
+        return JSONResponse(Upload(id=upload_id).model_dump(), status_code=201)
 
     return [
         Route("/hello", _guarded(hello, token)),
@@ -256,7 +256,9 @@ async def http_error(_: Request, exc: Exception) -> Response:
     of another `/vN` learns which ones this daemon serves.
     """
     assert isinstance(exc, HTTPException)
-    body: dict[str, Any] = {"error": exc.detail}
-    if exc.status_code == 404:
-        body["api"] = API_VERSIONS
-    return JSONResponse(body, status_code=exc.status_code, headers=exc.headers)
+    body = ApiError(
+        error=exc.detail, api=API_VERSIONS if exc.status_code == 404 else None
+    )
+    return JSONResponse(
+        body.model_dump(), status_code=exc.status_code, headers=exc.headers
+    )
