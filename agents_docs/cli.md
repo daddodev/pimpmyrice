@@ -130,7 +130,7 @@ The tray follows `applied` changes for every module and goes back to the default
 
 ### The systemd unit
 
-`packaging/systemd/pimpmyrice.service` is the user unit, with `ExecStart=/usr/bin/pimp daemon start`. The AUR, COPR and PPA packages build from the sdist, which includes `packaging/systemd/`, and install the unit in `/usr/lib/systemd/user`. The flake installs it in `$out/lib/systemd/user` with its store path in `ExecStart`, since systemd does not search the user's PATH. No package enables it.
+`packaging/systemd/pimpmyrice.service` is the user unit, with `ExecStart=/usr/bin/pimp daemon start`. The `pimpmyrice` AUR, COPR and PPA packages build from the sdist, which includes `packaging/systemd/`, and `pimpmyrice-git` (`packaging/aur/PKGBUILD-git`) from the git checkout. All four install the unit in `/usr/lib/systemd/user`. The flake installs it in `$out/lib/systemd/user` with its store path in `ExecStart`, since systemd does not search the user's PATH. No package enables it.
 
 - `graphical-session.target` wants it, and it stops with that target (`PartOf=`). `Restart=on-failure`.
 - `KillMode=process`: a stop or restart signals only the daemon. Detached module commands, such as a bar, run in the unit's control group, and the default would kill them with it. The daemon ends the module commands of a running apply itself.

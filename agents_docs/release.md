@@ -15,7 +15,9 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`), once the smoke tests below pass.
 - Builds a `.deb`, an `.rpm`, PyInstaller executables for Linux, Windows and macOS (`packaging/pyinstaller.spec`), an Inno Setup installer and a `.dmg`, and attaches them all to a GitHub release.
 
-The AUR, COPR and PPA packages build from the sdist and install the daemon's systemd user unit, `packaging/systemd/pimpmyrice.service`, in `/usr/lib/systemd/user`. None of them enables it: `debian/rules` passes `--no-enable` to `dh_installsystemduser`, which otherwise enables it for every user on install. `[tool.hatch.build.targets.sdist]` in `pyproject.toml` lists what the sdist holds, so a new file these packages install from the source tree goes there too.
+`packaging/aur/PKGBUILD-git` is the `pimpmyrice-git` AUR package, which builds the latest commit on `main`. No workflow publishes it. A change to the dependencies or the installed files goes into both PKGBUILDs. To publish the `-git` one, copy it into that AUR repository as `PKGBUILD`, write `.SRCINFO` with `makepkg --printsrcinfo`, commit and push. Bump `pkgrel` when only the PKGBUILD changes.
+
+The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the daemon's systemd user unit, `packaging/systemd/pimpmyrice.service`, in `/usr/lib/systemd/user`, as `pimpmyrice-git` does from its git checkout. None of them enables it: `debian/rules` passes `--no-enable` to `dh_installsystemduser`, which otherwise enables it for every user on install. `[tool.hatch.build.targets.sdist]` in `pyproject.toml` lists what the sdist holds, so a new file these packages install from the source tree goes there too.
 
 ## Fedora and Ubuntu packages
 
