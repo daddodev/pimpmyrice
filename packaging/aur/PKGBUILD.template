@@ -8,6 +8,8 @@ pkgver={{pkgver}}
 pkgrel=1
 arch=("any")
 license=("{{license}}")
+# enables the daemon's user unit
+install=pimpmyrice.install
 depends=(
     "git"
     "python>=3.12"

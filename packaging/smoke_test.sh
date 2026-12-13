@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Check an installed .rpm or .deb: the bundled libraries and the systemd user
-# unit are there, pimp runs, and the daemon starts, takes a command and stops.
-# Run it in a clean container after installing the package with its
-# recommended packages.
+# Check an installed .rpm or .deb: the bundled libraries are there, the systemd
+# user unit is installed and enabled, pimp runs, and the daemon starts, takes a
+# command and stops. Run it in a clean container after installing the package
+# with its recommended packages.
 set -euxo pipefail
 
 python3 - <<'EOF'
@@ -17,6 +17,8 @@ for name in ("cyclopts", "rich_rst", "textual_image"):
 EOF
 
 test -f /usr/lib/systemd/user/pimpmyrice.service
+# the package enables it for every user
+test -L /etc/systemd/user/graphical-session.target.wants/pimpmyrice.service
 
 pimp --help >/dev/null
 pimp completions print bash >/dev/null

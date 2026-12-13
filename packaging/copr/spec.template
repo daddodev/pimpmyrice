@@ -41,6 +41,9 @@ Recommends: python3-pystray
 # Fedora has no segno, so `pimp daemon pair` prints the link without a QR code
 # installs the Python packages modules list in python_dependencies
 Recommends: uv
+# the scriptlets enable the daemon's user unit
+Requires(post): systemd
+Requires(preun): systemd
 
 %description
 A longer description of the package.
@@ -76,6 +79,24 @@ chmod 0755 %{buildroot}%{_bindir}/pimp
 
 install -Dm0644 -t %{buildroot}%{_userunitdir} packaging/systemd/pimpmyrice.service
 
+# The daemon's user unit starts with every user's graphical session, from the
+# first install and from the upgrade off a version without it. A user turns it
+# off with `systemctl --user mask pimpmyrice.service`.
+%pre
+if [ $1 -gt 1 ] && [ ! -e %{_userunitdir}/pimpmyrice.service ]; then
+    touch %{_localstatedir}/lib/rpm-state/%{name}-enable-unit
+fi
+
+%post
+if [ $1 -eq 1 ] || [ -e %{_localstatedir}/lib/rpm-state/%{name}-enable-unit ]; then
+    systemctl --global enable pimpmyrice.service || :
+fi
+rm -f %{_localstatedir}/lib/rpm-state/%{name}-enable-unit
+
+%preun
+if [ $1 -eq 0 ]; then
+    systemctl --global disable pimpmyrice.service || :
+fi
 
 %files
 %doc README.md LICENSE

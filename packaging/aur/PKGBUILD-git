@@ -8,6 +8,8 @@ pkgdesc="The overkill theme manager (from git)"
 url="https://github.com/daddodev/pimpmyrice"
 arch=("any")
 license=("MIT")
+# enables the daemon's user unit
+install=pimpmyrice.install
 provides=("pimpmyrice")
 conflicts=("pimpmyrice")
 depends=(

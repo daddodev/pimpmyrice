@@ -1,0 +1,18 @@
+# The daemon's user unit starts with every user's graphical session. A user
+# turns it off for themselves with `systemctl --user mask pimpmyrice.service`.
+
+post_install() {
+    systemctl --global enable pimpmyrice.service
+}
+
+post_upgrade() {
+    # pimpmyrice before 0.5.0 and pimpmyrice-git 0.1.0 shipped no unit.
+    # pimpmyrice-git versions with it start at 0.4.3.r1.
+    if [ "$(vercmp "$2" 0.4.3.r0)" -lt 0 ]; then
+        post_install
+    fi
+}
+
+pre_remove() {
+    systemctl --global disable pimpmyrice.service
+}
