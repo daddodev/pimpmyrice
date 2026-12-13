@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import signal
 import socket
 import stat
@@ -9,7 +10,6 @@ import sys
 import threading
 import time
 from importlib.metadata import version
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -269,7 +269,6 @@ def test_the_unit_counts_when_enabled_or_active(
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(daemon_control, "_in_unit", lambda: False)
     cases = [
         ("LoadState=not-found\nActiveState=inactive\nUnitFileState=", 0, None),
         ("LoadState=loaded\nActiveState=active\nUnitFileState=disabled", 0, "active"),
@@ -280,6 +279,20 @@ def test_the_unit_counts_when_enabled_or_active(
         ),
         ("LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled", 0, "enabled"),
         ("LoadState=loaded\nActiveState=failed\nUnitFileState=disabled", 0, None),
+        # a process that a module command started, in the unit's control group
+        (
+            "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+            f"MainPID={os.getpid() + 1}",
+            0,
+            "active",
+        ),
+        # the unit's own `pimp daemon start` runs the daemon itself
+        (
+            "LoadState=loaded\nActiveState=activating\nUnitFileState=enabled\n"
+            f"MainPID={os.getpid()}",
+            0,
+            None,
+        ),
         # no user manager, as in an ssh session
         ("", 1, None),
     ]
@@ -287,31 +300,11 @@ def test_the_unit_counts_when_enabled_or_active(
         shown = (stdout, code)
         assert daemon_control.unit_state() == state, stdout
 
-    # the unit's own `pimp daemon start` runs the daemon itself
-    shown = ("LoadState=loaded\nActiveState=activating\nUnitFileState=enabled", 0)
-    monkeypatch.setattr(daemon_control, "_in_unit", lambda: True)
-    assert daemon_control.unit_state() is None
-
     def no_systemctl(*_: Any, **__: Any) -> None:
         raise FileNotFoundError("systemctl")
 
-    monkeypatch.setattr(daemon_control, "_in_unit", lambda: False)
     monkeypatch.setattr(subprocess, "run", no_systemctl)
     assert daemon_control.unit_state() is None
-
-
-def test_a_process_knows_its_own_unit(monkeypatch: pytest.MonkeyPatch) -> None:
-    groups = Path("/proc/self/cgroup")
-    if not groups.exists():
-        pytest.skip("no control groups")
-    own = groups.read_text(encoding="utf-8").splitlines()[0].rsplit("/", 1)[-1]
-    if not own:
-        pytest.skip("in the root control group")
-
-    monkeypatch.setattr(daemon_control, "UNIT", own)
-    assert daemon_control._in_unit()
-    monkeypatch.setattr(daemon_control, "UNIT", "pimpmyrice-other.service")
-    assert not daemon_control._in_unit()
 
 
 def _version_mismatch_once(
