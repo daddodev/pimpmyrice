@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `daemon:` in `config.yaml` sets the daemon's `host`, `port` and `tray` (defaults `127.0.0.1`, `5000`, `true`). `--host`, `--port` and `--no-tray` override it for one run. pimp does not write the section into your file
 - `pimp daemon pair` prints a `pimpmyrice://pair?url=...&token=...` link and its QR code, which pair the app on a phone with the daemon. It fails while the daemon listens only on `127.0.0.1` and says to set `host: 0.0.0.0` under `daemon:`. `--url` sets the address the phone uses, and `--reset` replaces the token, which unpairs every device, and restarts the daemon
 - The daemon warns at startup when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, since module commands run in its environment
+- The AUR, COPR, PPA and Nix packages ship the systemd user unit `pimpmyrice.service`, which runs the daemon with the graphical session. Enable it with `systemctl --user enable --now pimpmyrice.service`. A stop or restart of the unit leaves running the programs that modules started, such as a bar
 - `daemon` and `tui` extras: `pip install "pimpmyrice[daemon]"`
 - `theme delete` and `module delete` ask first in a terminal. `--yes` skips the question, and without a terminal they need it
 - `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version and the daemon's state

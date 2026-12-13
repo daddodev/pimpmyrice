@@ -65,6 +65,8 @@ include = [
   "/src",
   "/README.md",
   "/LICENSE",
+  # the AUR, COPR and PPA packages build from the sdist and install the unit
+  "/packaging/systemd",
 ]
 
 

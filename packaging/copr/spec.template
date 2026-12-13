@@ -13,6 +13,8 @@ Source1:        %{name}-%{version}-vendor.tar.gz
 BuildArch:      noarch
 
 BuildRequires:  python3-devel, python3-build, python3-hatchling
+# defines the user unit directory, _userunitdir
+BuildRequires:  systemd-rpm-macros
 
 AutoReq: no
 
@@ -72,10 +74,13 @@ main()
 EOF
 chmod 0755 %{buildroot}%{_bindir}/pimp
 
+install -Dm0644 -t %{buildroot}%{_userunitdir} packaging/systemd/pimpmyrice.service
+
 
 %files
 %doc README.md LICENSE
 %{_bindir}/pimp
+%{_userunitdir}/pimpmyrice.service
 %{_datadir}/%{name}/
 %{python3_sitelib}/%{name}/
 %{python3_sitelib}/%{name}-%{version}.dist-info/

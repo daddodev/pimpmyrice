@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Check an installed .rpm or .deb: the bundled libraries are there, pimp runs,
-# and the daemon starts, takes a command and stops. Run it in a clean
-# container after installing the package with its recommended packages.
+# Check an installed .rpm or .deb: the bundled libraries and the systemd user
+# unit are there, pimp runs, and the daemon starts, takes a command and stops.
+# Run it in a clean container after installing the package with its
+# recommended packages.
 set -euxo pipefail
 
 python3 - <<'EOF'
@@ -14,6 +15,8 @@ for name in ("cyclopts", "rich_rst", "textual_image"):
     spec = importlib.util.find_spec(name)
     assert spec and spec.origin and spec.origin.startswith(vendor), name
 EOF
+
+test -f /usr/lib/systemd/user/pimpmyrice.service
 
 pimp --help >/dev/null
 pimp completions print bash >/dev/null

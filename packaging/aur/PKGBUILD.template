@@ -59,5 +59,7 @@ package() {
     install -Dm0644 pimp.zsh "$pkgdir/usr/share/zsh/site-functions/_cyclopts_pimp" || exit 1
     install -Dm0644 pimp.fish "$pkgdir/usr/share/fish/vendor_completions.d/pimp.fish" || exit 1
 
+    install -Dm0644 -t "$pkgdir/usr/lib/systemd/user" packaging/systemd/pimpmyrice.service || exit 1
+
     install -Dm0644 -t "$pkgdir/usr/share/licenses/${pkgname}" LICENSE || exit 1
 }
