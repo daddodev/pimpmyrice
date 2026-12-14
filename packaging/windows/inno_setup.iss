@@ -85,15 +85,50 @@ begin
   Result := Code;
 end;
 
+{ Whether a program runs from the runtime. Windows lets a running program's
+  folder be renamed, but refuses write access to an .exe or .dll that a
+  process has loaded. Every Python process loads python.exe or pythonw.exe
+  and python3XX.dll from <runtime>\python. }
+function RuntimeInUse(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+  Name, Ext: String;
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FindFirst(Dir + '\python\*', FindRec) then
+    Exit;
+  try
+    repeat
+      Name := Dir + '\python\' + FindRec.Name;
+      Ext := Lowercase(ExtractFileExt(FindRec.Name));
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and
+         ((Ext = '.exe') or (Ext = '.dll')) then
+      begin
+        try
+          Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+          Stream.Free;
+        except
+          Log('In use: ' + Name);
+          Result := True;
+        end;
+      end;
+    until Result or not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
 { PyApp unpacks Python into %LOCALAPPDATA%\pyapp\data\pimpmyrice\<distribution
   id>\<version> on the first run, and keeps a copy of the embedded archive in
   %LOCALAPPDATA%\pyapp\cache\distributions\<distribution id>. Only the
   executable knows its distribution id, so it names the folder (`self
   python-path`) and removes the archive (`self cache dist --remove`).
   PyApp's `self remove` would delete files until it reached one in use and
-  leave a broken runtime that PyApp still takes as unpacked. Windows refuses
-  to rename a folder while a program runs from it, so moving the folder aside
-  first either takes the whole runtime or changes nothing.
+  leave a broken runtime that PyApp still takes as unpacked, so this checks
+  first that nothing runs from it. It then moves the folder aside before
+  deleting it, so a delete that stops halfway leaves no runtime that PyApp
+  would run.
   Returns False when a program still runs from the runtime, which stays. The
   daemon must be stopped first. }
 function RemoveUnpacked(const Exe: String): Boolean;
@@ -101,6 +136,7 @@ var
   Output: TExecOutput;
   Code, Attempt: Integer;
   Dir, Doomed: String;
+  InUse: Boolean;
 begin
   Result := True;
   if not ExecAndCaptureOutput(Exe, 'self python-path', '', SW_SHOWNORMAL,
@@ -113,21 +149,29 @@ begin
   { <install dir>\python\python.exe, by PYAPP_DISTRIBUTION_PYTHON_PATH in
     pyapp.yaml }
   Dir := ExtractFileDir(ExtractFileDir(Trim(Output.StdOut[0])));
+  Log('The runtime is ' + Dir);
   if DirExists(Dir) then
   begin
-    Doomed := Dir + '.removing';
-    if DirExists(Doomed) then
-      DelTree(Doomed, True, True, True);
     for Attempt := 1 to 5 do
     begin
-      if RenameFile(Dir, Doomed) then
+      InUse := RuntimeInUse(Dir);
+      if not InUse then
         Break;
       { a stopped process can hold its files for a moment }
       Sleep(1000);
     end;
-    if DirExists(Dir) then
+    if InUse then
     begin
       Log('A program still runs from ' + Dir);
+      Result := False;
+      Exit;
+    end;
+    Doomed := Dir + '.removing';
+    if DirExists(Doomed) then
+      DelTree(Doomed, True, True, True);
+    if not RenameFile(Dir, Doomed) then
+    begin
+      Log('Could not move ' + Dir + ' aside');
       Result := False;
       Exit;
     end;
@@ -318,7 +362,8 @@ begin
         the uninstaller exits non-zero. }
       if not RemoveUnpacked(Exe) then
       begin
-        SuppressibleMsgBox('A pimp command is still running. Close it and ' +
+        SuppressibleMsgBox('A pimp command is still running, or pimp''s ' +
+          'Python could not be removed. Close every pimp command and ' +
           'uninstall pimpmyrice again. pimp daemon disable has already run.',
           mbError, MB_OK, IDOK);
         Abort;
