@@ -73,6 +73,11 @@ function Invoke-Uninstaller([switch]$ExpectFailure) {
     if ($ExpectFailure) {
         if ($process.ExitCode -eq 0) { Fail 'the uninstaller exited with 0 while pimp ran' }
         Write-Host "The uninstaller exited with $($process.ExitCode)"
+        # the abort's own reason, not some other failure
+        if (-not (Select-String -Path $log -SimpleMatch 'A program still runs from' -Quiet)) {
+            Get-Content $log
+            Fail 'the uninstall log does not say that a program still runs from the runtime'
+        }
         return
     }
     if ($process.ExitCode -ne 0) { Fail "the uninstaller exited with $($process.ExitCode)" }
