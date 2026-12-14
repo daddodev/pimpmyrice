@@ -755,7 +755,7 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'daemon'" },
     { name = "textual", marker = "extra == 'tui'" },
     { name = "textual-image", specifier = ">=0.14" },
-    { name = "traykit", marker = "extra == 'daemon'", specifier = ">=0.1" },
+    { name = "traykit", marker = "extra == 'daemon'", specifier = ">=0.1.1" },
     { name = "typing-extensions" },
     { name = "uv" },
     { name = "uvicorn", marker = "extra == 'daemon'" },
@@ -1191,16 +1191,16 @@ wheels = [
 
 [[package]]
 name = "traykit"
-version = "0.1.0"
+version = "0.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbus-fast", marker = "sys_platform != 'darwin' and sys_platform != 'win32'" },
     { name = "pillow" },
     { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/af/06/35dfbfd415e0f573bfc68399f8faba119fe9deb14b2209e5c3c51c032091/traykit-0.1.0.tar.gz", hash = "sha256:97ee0f56cff41676494da71b531c0149a4862c37721e9331718fa92cb9fbef6c", size = 26768, upload-time = "2026-12-14T05:14:43.968Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/d0/3130d088c6df04c9aee11b606b066196c779948bb39b897fa3525188858d/traykit-0.1.1.tar.gz", hash = "sha256:db9077b4de514fe2f85d0d1ab8c3a968b52a233b8b9b36719759844e31552762", size = 27088, upload-time = "2026-12-14T06:53:15.25Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/e8/030e2627cd04deb38097ed9e1f881ad8e86ce5e0965e26e6b63d5c5cc003/traykit-0.1.0-py3-none-any.whl", hash = "sha256:1740f9810b232e7ae31bcef40fcde7f90fc9edaca064c712c99835df17d96273", size = 30516, upload-time = "2026-12-14T05:14:42.64Z" },
+    { url = "https://files.pythonhosted.org/packages/64/f3/f204396039cf1205c3be929fe71dd7b1c349806f4f01b0a1ffcdb9f52261/traykit-0.1.1-py3-none-any.whl", hash = "sha256:d117c27ae3991017729d1e2d897c019bbaf1a9281d0e7cf1ced897173fd66931", size = 30818, upload-time = "2026-12-14T06:53:13.939Z" },
 ]
 
 [[package]]

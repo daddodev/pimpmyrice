@@ -38,13 +38,13 @@
               # not in nixpkgs; its wheel is pure Python
               traykit = pyfinal.buildPythonPackage rec {
                 pname = "traykit";
-                version = "0.1.0";
+                version = "0.1.1";
                 format = "wheel";
                 src = pkgs.fetchPypi {
                   inherit pname version format;
                   dist = "py3";
                   python = "py3";
-                  hash = "sha256-F0D5gQsjLnrjG870D83n+Q/J7aygZMcSyZg13xfZYnM=";
+                  hash = "sha256-0RfCeuOZEBdynR4tiXwBm7rxqSgdDnzxztiXFz/WaTE=";
                 };
                 dependencies = [
                   pyfinal.pillow

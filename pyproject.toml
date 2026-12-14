@@ -40,7 +40,7 @@ daemon = [
     "starlette",
     "uvicorn",
     "watchfiles",
-    "traykit>=0.1",
+    "traykit>=0.1.1",
     "segno",
 ]
 tui = [
