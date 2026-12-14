@@ -1,4 +1,5 @@
 import shutil
+import stat
 from typing import Iterator
 
 import pytest
@@ -225,6 +226,19 @@ async def test_module_changes(tm: ThemeManager, changes: Recorder) -> None:
 
     await tm.mm.delete_module("chg_created")
     assert changes.take() == [ModuleDeleted(name="chg_created")]
+
+
+@pytest.mark.asyncio
+async def test_delete_module_removes_read_only_files(tm: ThemeManager) -> None:
+    await tm.mm.create_module("chg_read_only")
+    # git marks its object files read-only, and Windows refuses to delete them
+    pack = MODULES_DIR / "chg_read_only" / "pack.idx"
+    pack.write_bytes(b"")
+    pack.chmod(stat.S_IREAD)
+
+    await tm.mm.delete_module("chg_read_only")
+
+    assert not (MODULES_DIR / "chg_read_only").exists()
 
 
 @pytest.mark.asyncio

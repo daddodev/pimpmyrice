@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from copy import deepcopy
@@ -1333,4 +1334,27 @@ async def delete_module(module: Module) -> None:
         None
     """
     path = MODULES_DIR / module.name
-    shutil.rmtree(path)
+    remove_tree(path)
+
+
+def remove_tree(path: Path) -> None:
+    """
+    Remove a directory and its contents, read-only files included.
+
+    Git marks its object files read-only, and Windows refuses to delete a
+    read-only file, so on Windows a file that fails is made writable and
+    removed again.
+
+    Args:
+        path (Path): Directory to remove.
+    """
+
+    def clear_read_only(
+        func: Callable[[str], object], name: str, exc: BaseException
+    ) -> None:
+        if sys.platform != "win32" or not isinstance(exc, PermissionError):
+            raise exc
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+
+    shutil.rmtree(path, onexc=clear_read_only)
