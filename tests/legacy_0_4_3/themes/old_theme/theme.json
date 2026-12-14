@@ -1,0 +1,77 @@
+{
+    "wallpaper": {
+        "path": "example.jpg"
+    },
+    "modes": {
+        "dark": {
+            "palette": {
+                "term": {
+                    "color0": "#1a1e1e",
+                    "color1": "#dda46e",
+                    "color2": "#bcdd6e",
+                    "color3": "#6edd81",
+                    "color4": "#6edddd",
+                    "color5": "#6e83dd",
+                    "color6": "#b86edd",
+                    "color7": "#dd6ea6",
+                    "color8": "#6b6b6b",
+                    "color9": "#e5c0a0",
+                    "color10": "#d0e5a0",
+                    "color11": "#a0e5ac",
+                    "color12": "#a0e5e5",
+                    "color13": "#a0ade5",
+                    "color14": "#cea0e5",
+                    "color15": "#bcdddd"
+                },
+                "normal": {
+                    "bg": "#1a1e1e",
+                    "fg": "#bcdddd"
+                },
+                "primary": {
+                    "bg": "#d89c5f",
+                    "fg": "#16100a"
+                },
+                "secondary": {
+                    "bg": "#87542d",
+                    "fg": "#000000"
+                }
+            }
+        },
+        "light": {
+            "palette": {
+                "term": {
+                    "color0": "#daf2f2",
+                    "color1": "#662f00",
+                    "color2": "#476600",
+                    "color3": "#00660f",
+                    "color4": "#006664",
+                    "color5": "#001266",
+                    "color6": "#420066",
+                    "color7": "#660034",
+                    "color8": "#ffffff",
+                    "color9": "#7f5d3f",
+                    "color10": "#6c7f3f",
+                    "color11": "#3f7f49",
+                    "color12": "#3f7f7e",
+                    "color13": "#3f4b7f",
+                    "color14": "#693f7f",
+                    "color15": "#2c3030"
+                },
+                "normal": {
+                    "bg": "#daf2f2",
+                    "fg": "#2c3030"
+                },
+                "primary": {
+                    "bg": "#66492c",
+                    "fg": "#ffb570"
+                },
+                "secondary": {
+                    "bg": "#663f22",
+                    "fg": "#ff9f56"
+                }
+            }
+        }
+    },
+    "last_modified": 0.0,
+    "$schema": "../../.json_schemas/theme.json"
+}

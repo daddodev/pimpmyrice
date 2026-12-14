@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The AUR, COPR, PPA and Nix packages ship the systemd user unit `pimpmyrice.service`, which runs the daemon with the graphical session. The AUR, COPR and PPA packages enable it for every user, and `systemctl --user mask pimpmyrice.service` turns it off for one. On NixOS, add the package to `systemd.packages` and set `systemd.user.services.pimpmyrice.wantedBy` and `enableDefaultPath = false`. Module commands run in the unit's environment, so the session has to export its variables to systemd, as `dbus-update-activation-environment --systemd --all` and UWSM do. A stop or restart of the unit leaves running the programs that modules started, such as a bar
 - `daemon` and `tui` extras: `pip install "pimpmyrice[daemon]"`
 - `theme delete` and `module delete` ask first in a terminal. `--yes` skips the question, and without a terminal they need it
-- `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version and the daemon's state
+- `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version, the daemon's state and the config folder
 - `module enable` and `module disable` CLI commands
 - `pimp theme set THEME [MODE]` takes the mode as a positional argument
 - `append` module action, which appends text to an existing file
@@ -91,7 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - YAML files load with the safe loader, so a `module.yaml` cannot run Python
 - `edit` runs `$EDITOR` without a shell and accepts only plain names
 - `if_running` matches Nix wrappers (`.NAME-wrapped`), the executable name and argv[0]
-- Config, cache and runtime files follow the OS conventions: on Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`; on Windows the config moves to `%APPDATA%\pimpmyrice`; on macOS to `~/Library/Application Support/pimpmyrice`
+- Cache and runtime files follow the OS conventions. On Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`. On Windows the cache, the logs and the PID files go to `%LOCALAPPDATA%\pimpmyrice`; on macOS the cache and logs go to `~/Library/Caches/pimpmyrice` and the PID files to `~/Library/Application Support/pimpmyrice/run`. The config stays in `~/pimpmyrice` on Windows and macOS, where pimp reads a 0.4.3 config in place and converts it to YAML
+- On Linux the config follows `XDG_CONFIG_HOME`, which 0.4.3 ignored. When `~/.config/pimpmyrice` exists and `$XDG_CONFIG_HOME/pimpmyrice` doesn't, pimp warns with both paths and moves nothing
 - Colors in styles are parsed and validated as `Color`
 - Theme names can be up to 30 characters, up from 20
 - A module that fails or is skipped in one stage does not run its later stages
