@@ -1228,18 +1228,22 @@ def _without_pyapp(path: str) -> str:
     puts only its own `python/bin` before the saved older ones.
     `module_utils.command_env` (PR 2) strips the current one for module
     commands. Only these exact folders go. With
-    `PYAPP_INSTALL_DIR_PIMPMYRICE` every version uses that one folder, which
-    `command_env` strips already.
+    `PYAPP_INSTALL_DIR_PIMPMYRICE` Python is in that folder instead, which
+    goes too: the daemon launchd starts lacks the variable and unpacks into
+    the default folder.
     """
-    if "PYAPP" not in os.environ or os.environ.get("PYAPP_INSTALL_DIR_PIMPMYRICE"):
+    if "PYAPP" not in os.environ:
         return path
     # <project>/<id>/<version>/python/bin/python3
     python_bin = Path(sys.executable).parent
-    project = python_bin.parents[3]
+    override = bool(os.environ.get("PYAPP_INSTALL_DIR_PIMPMYRICE"))
 
     def is_bundled(entry: str) -> bool:
+        folder = Path(os.path.normpath(entry))
+        if override:
+            return folder == python_bin
         try:
-            parts = Path(os.path.normpath(entry)).relative_to(project).parts
+            parts = folder.relative_to(python_bin.parents[3]).parts
         except ValueError:
             return False
         return parts[2:] == python_bin.parts[-2:]

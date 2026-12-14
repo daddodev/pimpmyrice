@@ -447,10 +447,16 @@ def test_the_agent_keeps_no_pyapp_python_on_path(
     assert launchctl.loaded is not None
     assert launchctl.loaded["EnvironmentVariables"]["PATH"] == os.pathsep.join(user)
 
-    # one folder for every version, or no PyApp: PATH stays as it is
+    # an install folder of its own: only that one goes
+    own = HOME_DIR / "py" / "python" / "bin"
     monkeypatch.setenv("PYAPP_INSTALL_DIR_PIMPMYRICE", str(HOME_DIR / "py"))
-    assert daemon_control._without_pyapp(str(older)) == str(older)
-    monkeypatch.delenv("PYAPP_INSTALL_DIR_PIMPMYRICE")
+    monkeypatch.setattr(sys, "executable", str(own / "python3"))
+    path = [str(own), str(older), user[0]]
+    assert daemon_control._without_pyapp(os.pathsep.join(path)) == (
+        os.pathsep.join(path[1:])
+    )
+
+    # without PyApp, PATH stays as it is
     monkeypatch.delenv("PYAPP")
     assert daemon_control._without_pyapp(str(older)) == str(older)
 
