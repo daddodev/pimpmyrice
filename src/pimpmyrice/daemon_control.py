@@ -1222,31 +1222,27 @@ _AGENT_SCRIPT = 'test -x "$0" || exit 0; exec "$0" "$@" daemon start'
 
 def _without_pyapp(path: str) -> str:
     """
-    PATH without the Python folders the PyApp executable puts first, of
-    this version or another. PyApp unpacks Python into one folder per
-    version under the same root, and the next version's executable puts
-    only its own first, so a saved older one would still come before the
-    user's entries. `module_utils.command_env` (PR 2) strips the current
-    version's folders for module commands. Only these exact folders go,
-    since `PYAPP_INSTALL_DIR_PIMPMYRICE` can put that root anywhere.
+    PATH without the Python folders the PyApp executable puts first. PyApp
+    unpacks Python into `<data>/pimpmyrice/<distribution id>/<version>`, and
+    the id changes with each build, so after an upgrade the new executable
+    puts only its own `python/bin` before the saved older ones.
+    `module_utils.command_env` (PR 2) strips the current one for module
+    commands. Only these exact folders go. With
+    `PYAPP_INSTALL_DIR_PIMPMYRICE` every version uses that one folder, which
+    `command_env` strips already.
     """
-    if "PYAPP" not in os.environ:
+    if "PYAPP" not in os.environ or os.environ.get("PYAPP_INSTALL_DIR_PIMPMYRICE"):
         return path
-    # python/bin/python3, or python\python.exe on Windows
-    home = Path(sys.executable).parent
-    bundled = [(home.name,), (home.name, "Scripts")]
-    if sys.platform != "win32":
-        home = home.parent
-        bundled = [(home.name, "bin")]
-    root = Path(os.path.normcase(home.parent.parent))
+    # <project>/<id>/<version>/python/bin/python3
+    python_bin = Path(sys.executable).parent
+    project = python_bin.parents[3]
 
     def is_bundled(entry: str) -> bool:
         try:
-            parts = Path(os.path.normcase(os.path.normpath(entry))).relative_to(root)
+            parts = Path(os.path.normpath(entry)).relative_to(project).parts
         except ValueError:
             return False
-        # <version>/python/bin
-        return parts.parts[1:] in bundled
+        return parts[2:] == python_bin.parts[-2:]
 
     return os.pathsep.join(e for e in path.split(os.pathsep) if not is_bundled(e))
 

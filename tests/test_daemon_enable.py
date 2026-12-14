@@ -432,32 +432,25 @@ def test_enable_loads_the_agent_and_disable_unloads_it(
 def test_the_agent_keeps_no_pyapp_python_on_path(
     launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # PyApp unpacks Python into a folder per version under one root, and
-    # puts the running version's first on PATH
-    root = HOME_DIR / "pyapp" / "pimpmyrice" / "abc"
-    current = root / "0.5.1" / "python" / "bin"
-    older = root / "0.5.0" / "python" / "bin"
-    user = [str(HOME_DIR / "bin"), "/opt/homebrew/bin", str(root / "notes"), "/bin"]
+    # PyApp unpacks Python into <project>/<distribution id>/<version>, with a
+    # new id for each build, and puts the running one first on PATH
+    project = HOME_DIR / "pyapp-data" / "pimpmyrice"
+    current = project / "222" / "0.5.1" / "python" / "bin"
+    older = project / "111" / "0.5.0" / "python" / "bin"
+    user = [str(HOME_DIR / "bin"), "/opt/homebrew/bin", str(project / "notes")]
     monkeypatch.setenv("PYAPP", str(HOME_DIR / "pimp"))
+    monkeypatch.delenv("PYAPP_INSTALL_DIR_PIMPMYRICE", raising=False)
     monkeypatch.setattr(sys, "executable", str(current / "python3"))
-    monkeypatch.setenv(
-        "PATH", os.pathsep.join([str(current), str(older), user[0]] + user[1:])
-    )
+    path = [str(current), str(older), user[0], str(older), *user[1:]]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
     daemon_control.enable(DaemonConfig())
     assert launchctl.loaded is not None
-    path = launchctl.loaded["EnvironmentVariables"]["PATH"]
-    assert path == os.pathsep.join(user)
+    assert launchctl.loaded["EnvironmentVariables"]["PATH"] == os.pathsep.join(user)
 
-    # on Windows python.exe is in python, with Scripts next to it
-    monkeypatch.setattr(daemon_control, "sys", PlatformSys("win32"))
-    monkeypatch.setattr(
-        sys, "executable", str(root / "0.5.1" / "python" / "python.exe")
-    )
-    old = root / "0.5.0" / "python"
-    entries = [str(old), str(old / "Scripts"), user[0]]
-    assert daemon_control._without_pyapp(os.pathsep.join(entries)) == user[0]
-
-    # without PyApp, PATH is kept as it is
+    # one folder for every version, or no PyApp: PATH stays as it is
+    monkeypatch.setenv("PYAPP_INSTALL_DIR_PIMPMYRICE", str(HOME_DIR / "py"))
+    assert daemon_control._without_pyapp(str(older)) == str(older)
+    monkeypatch.delenv("PYAPP_INSTALL_DIR_PIMPMYRICE")
     monkeypatch.delenv("PYAPP")
     assert daemon_control._without_pyapp(str(older)) == str(older)
 
