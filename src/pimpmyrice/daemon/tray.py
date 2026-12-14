@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shutil
-import signal
 import subprocess
 from pathlib import Path
 from types import TracebackType
@@ -127,7 +125,11 @@ class TrayIcon:
     def _menu(self) -> list[traykit.MenuItem]:
         return [
             traykit.MenuItem(
-                "Open GUI", self._open_gui, default=True, enabled=self._has_gui
+                "Open GUI",
+                self._open_gui,
+                # a left click opens the menu instead while there is no app
+                default=self._has_gui,
+                enabled=self._has_gui,
             ),
             traykit.MenuItem("Stop server", self._stop_server),
         ]
@@ -146,11 +148,13 @@ class TrayIcon:
         subprocess.Popen([exe])
 
     def _stop_server(self) -> None:
-        if self.on_stop is not None:
-            self.on_stop()
-        else:
-            # the daemon is still loading, before it handles SIGTERM
-            os.kill(os.getpid(), signal.SIGTERM)
+        # run_server sets on_stop right after the tray started, so only a
+        # click that arrives while the tray starts finds none. No os.kill
+        # fallback: on Windows that is TerminateProcess.
+        if self.on_stop is None:
+            log.warning("the daemon is still starting, cannot stop it yet")
+            return
+        self.on_stop()
 
     def check_gui(self) -> None:
         """Turn "Open GUI" on when `find_gui` finds the app, and off when not."""

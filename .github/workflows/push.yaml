@@ -212,9 +212,9 @@ jobs:
           port=$(uv run --no-project python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
           script="$GITHUB_WORKSPACE/.github/scripts/tray_smoke.sh"
           if [ "$RUNNER_OS" = Linux ]; then
-            dbus-run-session -- bash "$script" "$port"
+            dbus-run-session -- bash "$script" pimp "$port"
           else
-            bash "$script" "$port"
+            bash "$script" pimp "$port"
           fi
 
   # `pimp daemon enable` against a real systemd user manager. It runs without

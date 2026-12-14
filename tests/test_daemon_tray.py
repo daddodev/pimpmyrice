@@ -193,6 +193,8 @@ def test_open_gui_is_greyed_out_until_the_app_is_found(
         ("Open GUI", False),
         ("Stop server", True),
     ]
+    # no default item, so a left click opens the menu
+    assert not any(i.default for i in tray._tray.menu)
     menu = tray._tray.menu
     tray.check_gui()
     assert tray._tray.menu is menu
@@ -237,11 +239,16 @@ async def test_the_running_tray_finds_an_app_started_after_it(
     assert tray._check_gui.cancelled()
 
 
-def test_stop_server_calls_the_servers_stop() -> None:
+def test_stop_server_calls_the_servers_stop(caplog: pytest.LogCaptureFixture) -> None:
     tray = TrayIcon()
-    stops: list[bool] = []
-    tray.on_stop = lambda: stops.append(True)
     stop_server = tray._tray.menu[1]
     assert stop_server.label == "Stop server"
+    # before run_server set it, the click does nothing
+    with caplog.at_level(logging.WARNING, logger="pimpmyrice.daemon.tray"):
+        stop_server.action()
+    assert caplog.messages == ["the daemon is still starting, cannot stop it yet"]
+
+    stops: list[bool] = []
+    tray.on_stop = lambda: stops.append(True)
     stop_server.action()
     assert stops == [True]

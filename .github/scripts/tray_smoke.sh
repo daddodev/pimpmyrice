@@ -9,28 +9,37 @@
 # the daemon.
 #
 # Run it from an empty folder: PIMP_TESTING keeps pimp's files in ./tests/files.
-# Usage: tray_smoke.sh <free port>
+# Usage: tray_smoke.sh <pimp> <free port>
 set -euxo pipefail
 
-port=$1
+pimp=$1
+port=$2
 export PIMP_TESTING=1
 
-running() { pimp --json daemon status | tee status.json | grep -q '"running": true'; }
+running() { "$pimp" --json daemon status | tee status.json | grep -q '"running": true'; }
 
 teardown() {
     status=$?
     if [ "$status" -ne 0 ]; then
-        pimp daemon stop || true
+        "$pimp" daemon stop || true
     fi
     find tests/files -name daemon.log -exec cat {} + || true
     exit "$status"
 }
 trap teardown EXIT
 
-pimp -v daemon start --detach --port "$port"
+# -v logs the debug lines that this script looks for
+"$pimp" -v daemon start --detach --port "$port"
 log=$(find tests/files -name daemon.log)
 running
 grep -F "the tray icon started" "$log"
+
+# what traykit logs once it removed the icon, after the server finished
+case "$RUNNER_OS" in
+Linux) tray_stopped="stopped org.kde.StatusNotifierItem-" ;;
+macOS) tray_stopped="the tray helper exited" ;;
+Windows) tray_stopped="removed the tray icon" ;;
+esac
 
 case "$RUNNER_OS" in
 Linux)
@@ -48,21 +57,25 @@ Linux)
     test "$labels" = '{"Open GUI":false,"Stop server":true}'
     id=$(jq '.data[1][2][].data | select(.[1].label.data == "Stop server") | .[0]' layout.json)
     menu Event isvu "$id" clicked s "" 0
-    for _ in $(seq 100); do
-        if ! running; then break; fi
-        sleep 0.1
-    done
     ;;
 macOS)
     pgrep -fl traykit._macos_helper
-    pimp daemon stop
+    "$pimp" daemon stop
     ;;
 Windows)
     grep -F "added the tray icon" "$log"
-    pimp daemon stop
+    # through POST /v1/shutdown; TerminateProcess would log neither line below
+    "$pimp" daemon stop
     ;;
 esac
 
+# a clean stop: uvicorn finished, then the tray went
+for _ in $(seq 100); do
+    if grep -qF "$tray_stopped" "$log"; then break; fi
+    sleep 0.1
+done
+grep -F "Finished server process" "$log"
+grep -F "$tray_stopped" "$log"
 if running; then exit 1; fi
 if grep -n -e Traceback -e ERROR "$log"; then exit 1; fi
 if [ "$RUNNER_OS" = macOS ] && pgrep -fl traykit._macos_helper; then exit 1; fi

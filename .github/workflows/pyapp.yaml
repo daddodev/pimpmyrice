@@ -247,13 +247,12 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/tray"
           cd "$RUNNER_TEMP/tray"
-          bin=$(dirname "${{ steps.package.outputs.exe }}")
-          export PATH="$bin:$PATH"
           script="$GITHUB_WORKSPACE/.github/scripts/tray_smoke.sh"
+          exe="${{ steps.package.outputs.exe }}"
           if [ "$RUNNER_OS" = Linux ]; then
-            dbus-run-session -- bash "$script" 5872
+            dbus-run-session -- bash "$script" "$exe" 5872
           else
-            bash "$script" 5872
+            bash "$script" "$exe" 5872
           fi
 
       - name: Show the daemon log
