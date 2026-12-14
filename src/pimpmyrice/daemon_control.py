@@ -580,7 +580,8 @@ def stop() -> int:
 
     Raises:
         Exception: If it does not run, is still starting, or does not stop
-            within 10 seconds.
+            within 10 seconds, or, for a LaunchAgent, launchd still shows
+            its process 10 seconds later.
     """
     with restarting():
         state = unit_state()
@@ -1305,7 +1306,7 @@ def _agent_state() -> UnitState | None:
 def _stop_agent_daemon() -> int:
     """
     Stop the agent's daemon with SIGTERM, which leaves the agent down, and
-    wait until launchd sees the job end. The daemon releases its lock before
+    wait until launchd no longer shows its PID. The daemon releases its lock before
     its process exits, and `kickstart` does nothing for a job that still
     runs, so a start right after the lock went would not start it.
 
@@ -1320,7 +1321,8 @@ def _stop_agent_daemon() -> int:
     deadline = time.monotonic() + _STOP_TIMEOUT
     while time.monotonic() < deadline:
         info = _agent_info()
-        if info is None or info.get("state") != "running":
+        # a job that runs another daemon was started again meanwhile
+        if info is None or info.get("pid") != str(pid):
             return pid
         time.sleep(0.1)
     raise Exception(
