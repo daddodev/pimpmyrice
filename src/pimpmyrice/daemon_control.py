@@ -261,7 +261,7 @@ def connect_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://127.0.0.1:5000".
+        str: Base URL, such as "http://127.0.0.1:5123".
     """
     return _http_url(connect_host(host), port)
 
@@ -797,7 +797,7 @@ def lan_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://192.168.1.20:5000".
+        str: Base URL, such as "http://192.168.1.20:5123".
 
     Raises:
         Exception: If the daemon listens only on this machine, or this

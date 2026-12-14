@@ -176,7 +176,7 @@ def create_app(ctx: DaemonContext, token: str, watch: bool = True) -> Starlette:
 
 
 async def run_server(
-    host: str = "127.0.0.1", port: int = 5000, tray: TrayIcon | None = None
+    host: str = "127.0.0.1", port: int = 5123, tray: TrayIcon | None = None
 ) -> None:
     ctx = DaemonContext(tray=tray)
 

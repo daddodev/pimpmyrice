@@ -725,7 +725,7 @@
               "$ref": "#/$defs/DaemonConfig",
               "default": {
                 "host": "127.0.0.1",
-                "port": 5000,
+                "port": 5123,
                 "tray": true
               }
             }
@@ -754,7 +754,7 @@
           "type": "string"
         },
         "port": {
-          "default": 5000,
+          "default": 5123,
           "maximum": 65535,
           "minimum": 1,
           "type": "integer"
