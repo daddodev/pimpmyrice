@@ -247,6 +247,14 @@ class ActionContext:
         return path
 
 
+def link_failed(link: Path, target: Path, error: OSError) -> str:
+    """The message for a symlink that could not be created."""
+    message = f'cannot link "{link}" to "{target}": {error.strerror or error}'
+    if sys.platform == "win32":
+        message += ", symlinks on Windows need Developer Mode or administrator rights"
+    return message
+
+
 class BaseAction(BaseModel):
     """Common base of module actions."""
 
@@ -372,7 +380,13 @@ class FileAction(BaseAction):
             return
 
         link_path.parent.mkdir(exist_ok=True, parents=True)
-        os.symlink(template_path, link_path)
+        try:
+            os.symlink(template_path, link_path)
+        except OSError as e:
+            # The link only points the user at the template; applies read
+            # the template from the module, so init goes on without it.
+            log.warning(link_failed(link_path, template_path, e))
+            return
         log.info(f'linked "{link_path}" to "{template_path}"')
 
 
@@ -464,11 +478,14 @@ class LinkAction(BaseAction):
                 f'cannot link destination "{destination_path}" to origin "{origin_path}", destination already exists'
             )
         destination_path.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(
-            origin_path,
-            destination_path,
-            target_is_directory=origin_path.is_dir(),
-        )
+        try:
+            os.symlink(
+                origin_path,
+                destination_path,
+                target_is_directory=origin_path.is_dir(),
+            )
+        except OSError as e:
+            raise Exception(link_failed(destination_path, origin_path, e)) from e
         # action.destination.hardlink_to(action.origin)
         log.info(f'init: "{destination_path}" linked to "{origin_path}"')
 
@@ -1056,8 +1073,10 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
         None
     """
     if sys.platform == "win32":
+        # Windows splits the command line itself; POSIX rules would eat
+        # the backslashes in its paths.
         subprocess.Popen(
-            shlex.split(command),
+            command,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
             cwd=cwd,
         )

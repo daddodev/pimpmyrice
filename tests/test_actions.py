@@ -1,5 +1,8 @@
 import logging
+import os
 import shutil
+import sys
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -10,7 +13,12 @@ from pimpmyrice.config_paths import HOME_DIR, MODULES_DIR, OS_CONFIG_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.migrations.module_migrations import migrate_module_dict
 from pimpmyrice.module import ModuleManager
-from pimpmyrice.module_utils import ActionContext, Module, ModuleState
+from pimpmyrice.module_utils import (
+    ActionContext,
+    Module,
+    ModuleState,
+    run_shell_command_detached,
+)
 from pimpmyrice.utils import AttrDict
 
 PATH_VARIABLES = (
@@ -200,6 +208,70 @@ async def test_script_gets_the_theme_manager_and_its_arguments(
     await module.execute_script("go", "tm", 1, out=str(tmp_path), fn=2)  # type: ignore[arg-type]
 
     assert (tmp_path / "script").read_text() == repr((("tm", 1), {"fn": 2}))
+
+
+def no_symlink(*_args: Any, **_kwargs: Any) -> None:
+    """os.symlink as an unprivileged Windows account sees it."""
+    raise OSError(1314, "A required privilege is not held by the client")
+
+
+DEVELOPER_MODE = "symlinks on Windows need Developer Mode or administrator rights"
+
+
+@pytest.mark.asyncio
+async def test_init_goes_on_when_the_template_link_fails(
+    mm: ModuleManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    target = tmp_path / "out.txt"
+    target.write_text("before")
+    file = {"action": "file", "target": target.as_posix()}
+    module = add(mm, "act_init", {"on_events": {"theme_apply": [file]}})
+    monkeypatch.setattr(os, "symlink", no_symlink)
+
+    with caplog.at_level(logging.WARNING):
+        await module.execute_init()
+
+    assert f'cannot link "{tmp_path / "out.txt.j2"}"' in caplog.text
+    assert (DEVELOPER_MODE in caplog.text) == (sys.platform == "win32")
+    assert not (tmp_path / "out.txt.j2").exists()
+    assert (tmp_path / "out.txt.bkp").read_text() == "before"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_link_action_fails_init(
+    mm: ModuleManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = {
+        "action": "link",
+        "origin": "recorder.py",
+        "destination": (tmp_path / "linked.py").as_posix(),
+    }
+    module = add(mm, "act_link", {"on_events": {"module_install": [link]}})
+    monkeypatch.setattr(os, "symlink", no_symlink)
+
+    with pytest.raises(Exception, match="cannot link") as error:
+        await module.execute_init()
+
+    assert (DEVELOPER_MODE in str(error.value)) == (sys.platform == "win32")
+
+
+def test_detached_command_keeps_backslashes_in_paths(tmp_path: Path) -> None:
+    if " " in sys.executable:
+        pytest.skip("the command names the interpreter unquoted")
+    out = tmp_path / "with space" / "out.txt"
+    out.parent.mkdir()
+    write = "import sys, pathlib; pathlib.Path(sys.argv[1]).write_text('ran')"
+    # On Windows the interpreter's path holds backslashes, unquoted as a
+    # module author would write it, and POSIX splitting would drop them.
+    run_shell_command_detached(f'{sys.executable} -c "{write}" "{out}"')
+
+    deadline = time.monotonic() + 30
+    while not out.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert out.read_text() == "ran"
 
 
 def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> None:
