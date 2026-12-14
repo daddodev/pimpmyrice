@@ -18,7 +18,6 @@ import sys
 import time
 from importlib.metadata import version
 from importlib.util import find_spec
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from urllib.parse import urlencode, urlsplit
 
@@ -217,7 +216,7 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
         running = is_locked(SERVER_PID_FILE)[0]
         state = unit_state() if running else None
         if state == "active":
-            # systemctl returns once the unit's processes are gone
+            # systemctl returns once the daemon is gone
             _systemctl("stop")
         elif running:
             stop_process()
@@ -534,7 +533,7 @@ def stop() -> int:
     with restarting():
         if unit_state() == "active":
             pid = is_locked(SERVER_PID_FILE)[1]
-            # systemctl returns once the unit's processes are gone
+            # systemctl returns once the daemon is gone
             _systemctl("stop")
             return pid
         return stop_process()
@@ -610,15 +609,15 @@ def unit_state() -> UnitState | None:
         UnitState | None: "active" while the unit runs, starts, stops or
             waits to restart the daemon, "enabled" when it is enabled but
             stopped, and None when there is no such unit or no systemd, or
-            when this process runs inside the unit, as the unit's own
-            `pimp daemon start` does.
+            when this process is the unit's main process, as the unit's own
+            `pimp daemon start` is.
     """
-    if not sys.platform.startswith("linux") or _in_unit():
+    if not sys.platform.startswith("linux"):
         return None
     try:
         shown = subprocess.run(
             ["systemctl", "--user", "show", UNIT]
-            + ["--property=LoadState,ActiveState,UnitFileState"],
+            + ["--property=LoadState,ActiveState,UnitFileState,MainPID"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -634,6 +633,11 @@ def unit_state() -> UnitState | None:
         properties[key] = value
     if properties.get("LoadState") != "loaded":
         return None
+    # The unit's own `pimp daemon start` runs the daemon itself. The control
+    # group cannot tell it apart: programs that module commands started, and
+    # a `pimp` they run, are in the unit's group too.
+    if properties.get("MainPID") == str(os.getpid()):
+        return None
     if properties.get("ActiveState") in (
         "active",
         "activating",
@@ -644,15 +648,6 @@ def unit_state() -> UnitState | None:
     if properties.get("UnitFileState") in ("enabled", "enabled-runtime"):
         return "enabled"
     return None
-
-
-def _in_unit() -> bool:
-    """Whether this process runs in the unit's control group."""
-    try:
-        groups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return any(line.rsplit("/", 1)[-1] == UNIT for line in groups.splitlines())
 
 
 def _systemctl(action: Literal["start", "stop", "restart"]) -> None:

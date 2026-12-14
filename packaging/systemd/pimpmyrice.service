@@ -1,0 +1,18 @@
+[Unit]
+Description=PimpMyRice daemon
+Documentation=https://pimpmyrice.vercel.app/docs
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# The flake package replaces this path with its store path.
+ExecStart=/usr/bin/pimp daemon start
+Restart=on-failure
+# Module commands start programs that outlive an apply, such as a bar or a
+# wallpaper daemon, and they land in this unit's control group. A stop or
+# restart ends only the daemon, which ends the module commands of a running
+# apply itself.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

@@ -60,6 +60,14 @@
                 done
                 installShellCompletion --cmd pimp --bash pimp.bash --fish pimp.fish
                 installShellCompletion --zsh --name _cyclopts_pimp pimp.zsh
+              ''
+              # NixOS reads lib/systemd/user of the packages in systemd.packages.
+              # systemd does not search the user's PATH, so ExecStart names the
+              # store path.
+              + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                install -Dm0644 -t $out/lib/systemd/user packaging/systemd/pimpmyrice.service
+                substituteInPlace $out/lib/systemd/user/pimpmyrice.service \
+                  --replace-fail /usr/bin/pimp $out/bin/pimp
               '';
             }
           );

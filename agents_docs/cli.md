@@ -130,7 +130,22 @@ The tray follows `applied` changes for every module and goes back to the default
 
 ### The systemd unit
 
-Packages ship the user unit `pimpmyrice.service`, whose `ExecStart` is `pimp daemon start`. `unit_state` asks `systemctl --user show` for it: "active" while it runs, starts, stops or waits to restart, "enabled" when it is enabled but stopped, None without systemd, a user manager or the unit. It is also None inside the unit's own control group (`/proc/self/cgroup`), so the unit's `pimp daemon start` runs the daemon itself instead of calling systemctl again. Under `PIMP_TESTING` the unit is `pimpmyrice-testing.service`.
+`packaging/systemd/pimpmyrice.service` is the user unit, with `ExecStart=/usr/bin/pimp daemon start`. The `pimpmyrice` AUR, COPR and PPA packages build from the sdist, which includes `packaging/systemd/`, and `pimpmyrice-git` (`packaging/aur/PKGBUILD-git`) from the git checkout. All four install the unit in `/usr/lib/systemd/user`. The flake installs it in `$out/lib/systemd/user` with its store path in `ExecStart`, since systemd does not search the user's PATH. The four distribution packages enable it for every user, on the first install and on the upgrade from a version without it: `packaging/aur/pimpmyrice.install` and the spec's scriptlets run `systemctl --global enable`, and debhelper's postinst does the same for the `.deb`. A user cannot disable a global enable for themselves, so `systemctl --user mask pimpmyrice.service` turns it off; a masked unit does not load, and `pimp daemon` then runs the daemon itself.
+
+- `graphical-session.target` wants it, and it stops with that target (`PartOf=`). `Restart=on-failure`.
+- Under the unit the daemon has the user manager's environment, not the compositor's. Module commands reach the desktop only when the session exports `DISPLAY` or `WAYLAND_DISPLAY` to systemd (`dbus-update-activation-environment --systemd --all`; UWSM does it). Otherwise the daemon logs the display warning. Once the unit is enabled, a `pimp daemon start` in a compositor's autostart goes through the unit too.
+- `KillMode=process`: a stop or restart signals only the daemon. Detached module commands, such as a bar, run in the unit's control group, and the default would kill them with it. The daemon ends the module commands of a running apply itself.
+- NixOS reads the unit from `systemd.packages`. Setting any `systemd.user.services.pimpmyrice` option, as `wantedBy` to enable it, writes a drop-in that sets `PATH` to coreutils, findutils, grep, sed and systemd, and module commands then find nothing else. `enableDefaultPath = false` leaves the session's `PATH`. The user docs need both settings:
+
+  ```nix
+  systemd.packages = [ pimpmyrice ];
+  systemd.user.services.pimpmyrice = {
+    wantedBy = [ "graphical-session.target" ];
+    enableDefaultPath = false;
+  };
+  ```
+
+`unit_state` asks `systemctl --user show` for the unit: "active" while it runs, starts, stops or waits to restart, "enabled" when it is enabled but stopped, None without systemd, a user manager or the unit. It is also None in the unit's main process (`MainPID`), so the unit's `pimp daemon start` runs the daemon itself instead of calling systemctl again. The control group cannot tell that process apart: a `pimp` run by a bar that a module started is in the unit's group too, and has to go through systemctl. Under `PIMP_TESTING` the unit is `pimpmyrice-testing.service`.
 
 - `start` with the unit enabled or active runs `systemctl --user start` and waits for a daemon that answers. `restart` runs `systemctl --user restart`, after stopping a daemon started outside the unit. `stop` goes through systemctl only while the unit is active, so a daemon started by hand still stops when the unit is only enabled.
 - `--host`, `--port` and `--no-tray` fail under the unit: systemd cannot pass them on, and the message points to the `daemon:` section. `--detach` changes nothing there.
