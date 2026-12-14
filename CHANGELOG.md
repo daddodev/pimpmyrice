@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Theme names can be up to 30 characters, up from 20
 - A module that fails or is skipped in one stage does not run its later stages
 - Event publishing moved from core to the daemon; `pimpmyrice.events` is removed
-- Development and release builds use `uv`; the release workflow takes its notes from this file and builds a macOS executable and `.dmg`
+- Development and release builds use `uv`; the release workflow takes its notes from this file
+- The release's executables are PyApp builds for Linux x86_64 and aarch64, Windows x86_64 and macOS arm64, instead of PyInstaller builds. Each holds Python 3.12, pimpmyrice with the daemon extra and the dependency versions CI tests, so the first run needs no network, and the daemon and modules' `python_dependencies` work. Linux and macOS get a `.tar.gz` with the `pimp` executable. Module commands run without the executable's Python on `PATH`. The Windows installer and the macOS `.dmg` are gone for now
 - Wallpapers in the daemon's theme JSON have no `thumb` field, so listing 1000 themes no longer writes up to 1000 thumbnails in one request. Module templates can still read `wallpaper.thumb`
 - `ThemeManager.save_base_style` applies the current theme
 - `tags add` and `tags remove` save each theme once, and leave a theme whose tags do not change as it is

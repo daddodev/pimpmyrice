@@ -157,7 +157,7 @@ The tray follows `applied` changes for every module and goes back to the default
 
 `--reset` (`daemon_control.reset_token`) takes the restart lock, stops a running daemon (through the unit while it runs), deletes the token file and starts the next daemon (through the unit when it is in use), which makes a new token, so every device has to pair again. A daemon that does not stop keeps its token file, and the reset fails. `cli/local.py` reads config.yaml before the token goes, so a broken file fails the reset while the old daemon and token still work. Without a running daemon it prints no link, since no token exists until the next daemon starts.
 
-PyInstaller builds leave the daemon extra out, so `pimp daemon start` there prints the install hint.
+Without the daemon extra, `pimp daemon start` prints the install hint. The PyApp executables bundle the extra, so with `PYAPP` set the hint says to download the executable again.
 
 ## edit
 
