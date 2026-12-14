@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -154,3 +155,26 @@ async def test_runs_without_a_tray_where_there_is_none(
         async with tray:
             tray.set_palette(DARK)
     assert caplog.messages == ["running without a tray icon: no session bus"]
+
+
+@pytest.mark.asyncio
+async def test_a_tray_that_does_not_start_does_not_hold_up_the_daemon(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tray = TrayIcon()
+    cancelled: list[bool] = []
+
+    async def hangs() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(tray_module, "TRAY_START_TIMEOUT", 0.05)
+    monkeypatch.setattr(tray._tray, "start", hangs)
+    with caplog.at_level(logging.INFO, logger="pimpmyrice.daemon.tray"):
+        async with tray:
+            pass
+    assert cancelled == [True]
+    assert caplog.messages == ["the tray icon did not start in 0 s, running without it"]

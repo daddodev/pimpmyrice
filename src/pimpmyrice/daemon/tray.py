@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -21,6 +22,10 @@ log = logging.getLogger(__name__)
 GUI_CMD = "pimp-tauri"
 
 MASK_FILE = Path(__file__).parent / "assets" / "tray-mask.png"
+
+# A tray host that never answers would hold up the server behind the tray,
+# and `pimp daemon start --detach` gives up after 15 s.
+TRAY_START_TIMEOUT = 10.0
 
 # Rice, ink and blush of the logo where no theme applies. The tray uses them
 # until it gets a palette.
@@ -114,9 +119,16 @@ class TrayIcon:
 
     async def __aenter__(self) -> None:
         try:
-            await self._tray.start()
+            async with asyncio.timeout(TRAY_START_TIMEOUT):
+                await self._tray.start()
         except traykit.TrayUnavailable as exc:
             log.info("running without a tray icon: %s", exc)
+        except TimeoutError:
+            # traykit cleans up a start that was cancelled
+            log.warning(
+                "the tray icon did not start in %.0f s, running without it",
+                TRAY_START_TIMEOUT,
+            )
 
     async def __aexit__(
         self,
