@@ -15,7 +15,6 @@ on:
 
 env:
   PACKAGE_NAME: "pimpmyrice"
-  CMD_NAME: "pimp"
   PACKAGE_DESCRIPTION: "The overkill theme manager"
   AUTHOR_NAME: "daddodev"
   AUTHOR_EMAIL: "daddodev@gmail.com"
@@ -380,150 +379,12 @@ jobs:
           # Usage: publish_copr.sh <copr_project> <srpm_file>" >&2
           bash packaging/copr/publish_copr.sh "${{ env.AUTHOR_NAME }}/${{ env.PACKAGE_NAME }}" ./srpms/*.src.rpm
 
-  build_linux_binary:
-    name: build linux binary
-    needs: [details]
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Install dependencies
-        run: |
-          uv sync
-          uv add --group dev pyinstaller
-
-      - name: Build executable with PyInstaller
-        run: |
-          uv run pyinstaller packaging/pyinstaller.spec
-          mv dist/pimp dist/pimpmyrice-${{ needs.details.outputs.new_version }}-portable-linux
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux_binary
-          path: dist/
-
-  build_windows_binary:
-    name: build windows binary
-    needs: [details]
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Install dependencies
-        run: |
-          uv sync
-          uv add --group dev pyinstaller
-
-      - name: Build executable with PyInstaller
-        run: |
-          uv run pyinstaller packaging/pyinstaller.spec
-          mv dist/pimp.exe dist/pimpmyrice-${{ needs.details.outputs.new_version }}-portable-windows.exe
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows_binary
-          path: dist/
-
-  build_macos_binary:
-    name: build macOS binary
-    runs-on: macos-latest
-    needs: [details]
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Install dependencies
-        run: |
-          uv sync
-          uv add --group dev pyinstaller
-
-      - name: Build executable with PyInstaller
-        run: |
-          uv run pyinstaller packaging/pyinstaller.spec
-          mv dist/pimp dist/pimpmyrice-${{ needs.details.outputs.new_version }}-portable-macos
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos_binary
-          path: dist/
-
-  build_windows_installer:
-    runs-on: windows-latest
-    needs: [details, build_windows_binary]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download windows binary artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: windows_binary
-          path: dist
-
-      - name: Compile installer with Inno Setup
-        uses: Minionguyjpro/Inno-Setup-Action@v1.2.2
-        with:
-          path: packaging/windows/inno_setup.iss
-          options: "/O+ /DAppName=${{ env.PACKAGE_NAME }} /DCmdName=${{ env.CMD_NAME }} /DAppVersion=${{ needs.details.outputs.new_version }}"
-
-      - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows_installer
-          path: dist/*Setup*.exe
-
-  build_macos_dmg:
-    runs-on: macos-latest
-    needs: [details, build_macos_binary]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download macOS binary artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: macos_binary
-          path: dist
-
-      - name: Install create-dmg
-        run: |
-          brew install create-dmg
-
-      - name: Create .dmg
-        run: |
-          mkdir -p dmg_temp/Applications
-          cp dist/pimpmyrice-* dmg_temp/Applications/
-          create-dmg \
-            --volname "pimpmyrice" \
-            --window-pos 200 120 \
-            --window-size 600 300 \
-            --icon-size 100 \
-            --icon "Applications" 175 120 \
-            --hide-extension "pimpmyrice-${{ needs.details.outputs.new_version }}-portable-macos" \
-            --app-drop-link 425 120 \
-            "pimpmyrice-${{ needs.details.outputs.new_version }}.dmg" \
-            "dmg_temp/"
-
-      - name: Upload .dmg artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos_dmg
-          path: "*.dmg"
+  pyapp:
+    name: PyApp executables
+    needs: [python_build]
+    uses: ./.github/workflows/pyapp.yaml
+    with:
+      wheel_artifact: python_build
 
   github_release:
     name: Create GitHub Release
@@ -535,11 +396,7 @@ jobs:
         deb_smoke_test,
         rpm_build,
         rpm_smoke_test,
-        build_linux_binary,
-        build_windows_binary,
-        build_windows_installer,
-        build_macos_binary,
-        build_macos_dmg,
+        pyapp,
       ]
     runs-on: ubuntu-latest
     permissions:
@@ -568,35 +425,24 @@ jobs:
           name: rpms
           path: rpms/
 
-      - name: Download linux artifacts
+      - name: Download the Windows installer
         uses: actions/download-artifact@v4
         with:
-          name: linux_binary
-          path: linux_binary/
+          name: setup-windows-x86_64
+          path: setup/
 
-      - name: Download windows binary artifacts
+      - name: Download the PyApp executables
         uses: actions/download-artifact@v4
         with:
-          name: windows_binary
-          path: windows_binary/
+          pattern: pyapp-*
+          merge-multiple: true
+          path: pyapp/
 
-      - name: Download windows installer artifacts
+      - name: Download the macOS installer
         uses: actions/download-artifact@v4
         with:
-          name: windows_installer
-          path: windows_installer/
-
-      - name: Download macOS binary artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: macos_binary
-          path: macos_binary/
-
-      - name: Download macOS .dmg artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: macos_dmg
-          path: macos_dmg/
+          name: pkg-macos-arm64
+          path: pkg/
 
       - name: Create release dir
         run: |
@@ -604,11 +450,9 @@ jobs:
           cp python_build/* release/
           cp debs/* release/
           cp rpms/* release/
-          cp linux_binary/* release/
-          cp windows_binary/* release/
-          cp windows_installer/* release/
-          cp macos_binary/* release/
-          cp macos_dmg/* release/
+          cp setup/* release/
+          cp pyapp/* release/
+          cp pkg/* release/
 
       - name: Extract changelog for version
         id: changelog

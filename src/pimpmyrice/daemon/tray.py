@@ -8,9 +8,11 @@ import signal
 import subprocess
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import traykit
+
+from pimpmyrice.config_paths import PIMP_CACHE_DIR
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -20,6 +22,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 GUI_CMD = "pimp-tauri"
+# A contract with the app: on every start it writes the absolute path of its
+# executable here, so "Open GUI" finds an app that is not on PATH.
+GUI_PATH_FILE = PIMP_CACHE_DIR / "gui_path"
 
 MASK_FILE = Path(__file__).parent / "assets" / "tray-mask.png"
 
@@ -30,6 +35,23 @@ TRAY_START_TIMEOUT = 10.0
 # Rice, ink and blush of the logo where no theme applies. The tray uses them
 # until it gets a palette.
 DEFAULT_COLORS = {"rice": "#f3e9d2", "ink": "#1b1f23", "blush": "#ff6f7d"}
+
+
+def find_gui() -> str | None:
+    """
+    The app's executable: the path the app wrote to `GUI_PATH_FILE`, when
+    that file exists, or else `pimp-tauri` on PATH.
+
+    Returns:
+        str | None: Its path, or None when neither names one.
+    """
+    try:
+        written = GUI_PATH_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        written = ""
+    if written and Path(written).is_absolute() and Path(written).is_file():
+        return written
+    return shutil.which(GUI_CMD)
 
 
 def _luminance(color: Color) -> float:
@@ -85,16 +107,29 @@ class TrayIcon:
         if not MASK_FILE.exists():
             raise RuntimeError(f"tray icon missing: {MASK_FILE}")
 
-        exe = shutil.which(GUI_CMD)
+        # set by the server once it runs, so "Stop server" stops the daemon
+        # as `POST /v1/shutdown` does
+        self.on_stop: Callable[[], None] | None = None
 
         def open_gui() -> None:
+            # looked up on each click: the app writes its path when it starts,
+            # which can be after the daemon
+            exe = find_gui()
             if exe is None:
-                log.error('"%s" not found in PATH', GUI_CMD)
+                log.error(
+                    'found no app: "%s" names none, and "%s" is not on PATH',
+                    GUI_PATH_FILE,
+                    GUI_CMD,
+                )
                 return
             subprocess.Popen([exe])
 
         def stop_server() -> None:
-            os.kill(os.getpid(), signal.SIGTERM)
+            if self.on_stop is not None:
+                self.on_stop()
+            else:
+                # the daemon is still loading, before it handles SIGTERM
+                os.kill(os.getpid(), signal.SIGTERM)
 
         self._colors = DEFAULT_COLORS
         self._tray = traykit.Tray(
@@ -102,9 +137,7 @@ class TrayIcon:
             render_logo(self._colors),
             title="PimpMyRice daemon",
             menu=[
-                traykit.MenuItem(
-                    "Open GUI", open_gui, default=True, enabled=exe is not None
-                ),
+                traykit.MenuItem("Open GUI", open_gui, default=True),
                 traykit.MenuItem("Stop server", stop_server),
             ],
         )

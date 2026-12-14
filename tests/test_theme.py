@@ -1,9 +1,9 @@
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pimpmyrice.module_utils import remove_tree
 from pimpmyrice.theme import ThemeManager
 
 # TODO
@@ -14,7 +14,7 @@ def setup_environment() -> Any:
     files_dir = Path("./tests/files")
     yield
     if files_dir.exists():
-        shutil.rmtree(files_dir)
+        remove_tree(files_dir)
 
 
 @pytest.fixture

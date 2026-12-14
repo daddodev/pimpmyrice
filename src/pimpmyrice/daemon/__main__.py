@@ -9,8 +9,10 @@ import argparse
 import asyncio
 import logging
 import os
+import signal
 import sys
 from contextlib import nullcontext
+from types import FrameType
 from typing import TYPE_CHECKING
 
 from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
@@ -72,6 +74,10 @@ def warn_without_display() -> None:
         )
 
 
+def _stop(_signum: int, _frame: FrameType | None) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     """Parse the daemon's arguments and serve."""
     parser = argparse.ArgumentParser(prog="pimpmyrice.daemon")
@@ -93,6 +99,11 @@ def main() -> None:
         raise SystemExit(1)
     warn_without_display()
 
+    # uvicorn shuts down on SIGTERM, then restores this handler and raises the
+    # signal again. Without it the process would end by the signal, which
+    # launchd's KeepAlive takes for a crash and restarts. With it SIGTERM stops
+    # the daemon as Ctrl+C does, with status 0.
+    signal.signal(signal.SIGTERM, _stop)
     try:
         asyncio.run(serve(args.host, args.port, not args.no_tray))
     except KeyboardInterrupt:

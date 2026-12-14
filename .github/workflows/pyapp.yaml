@@ -1,0 +1,280 @@
+name: PyApp executables
+
+# release.yaml calls this with the release's wheel. Pull requests that touch
+# the build run it with a wheel built from the checkout. The macOS executable
+# also goes into an installer package here, so pull requests test it too.
+on:
+  workflow_call:
+    inputs:
+      wheel_artifact:
+        description: "Artifact with the wheel to embed. Empty builds one from the checkout."
+        type: string
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/pyapp.yaml
+      - packaging/pyapp/**
+      - packaging/macos/**
+      - pyproject.toml
+      - uv.lock
+      - src/pimpmyrice/daemon_control.py
+      - src/pimpmyrice/module_utils.py
+      - src/pimpmyrice/python_packages.py
+      - packaging/windows/**
+
+env:
+  PYAPP_VERSION: "0.31.0"
+
+jobs:
+  # The Windows executable goes into an Inno Setup installer here, so pull
+  # requests test the installer too. Listed first, though it runs after build.
+  windows_installer:
+    name: Windows installer
+    needs: [build]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pyapp-windows-x86_64
+          path: pyapp/
+
+      - name: Build the installer
+        id: setup
+        run: |
+          $exe = Get-Item pyapp\pimpmyrice-*-windows-x86_64.exe
+          $version = $exe.Name.Split('-')[1]
+          $file = "pimpmyrice-$version-windows-x86_64-setup.exe"
+          # Inno Setup 6 comes with the windows-latest image
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" "/DExeSource=$($exe.FullName)" "/O$PWD\out" packaging\windows\inno_setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "out\$file")) { throw "ISCC did not write out\$file" }
+          "file=$file" >> $env:GITHUB_OUTPUT
+          $mib = [math]::Round((Get-Item "out\$file").Length / 1MB)
+          "- ${file}: $mib MiB" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - name: Smoke test
+        run: packaging\windows\smoke_test.ps1 "out\${{ steps.setup.outputs.file }}"
+
+      - name: Show the installer logs
+        if: failure()
+        run: |
+          Get-ChildItem "$env:RUNNER_TEMP\installer-logs" -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName }
+          Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter daemon.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName }
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-windows-x86_64
+          path: out/${{ steps.setup.outputs.file }}
+          if-no-files-found: error
+
+  build:
+    name: PyApp (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Download the wheel
+        if: inputs.wheel_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: dist/
+
+      - name: Build the wheel
+        if: inputs.wheel_artifact == ''
+        run: uv build --wheel
+
+      - name: Build the Python archive
+        id: python
+        run: |
+          wheel=$(ls dist/*.whl)
+          echo "version=$(basename "$wheel" | cut -d- -f2)" >> "$GITHUB_OUTPUT"
+          mkdir build
+          uv export --frozen --no-dev --extra daemon --no-emit-project --no-header -o build/requirements.txt
+          uv run --no-project --python 3.14 python packaging/pyapp/build_distribution.py \
+            ${{ matrix.target }} build/requirements.txt "$wheel" build/python.tar.zst
+
+      - name: Build the executable
+        env:
+          PYAPP_PROJECT_NAME: pimpmyrice
+          PYAPP_PROJECT_VERSION: ${{ steps.python.outputs.version }}
+          PYAPP_EXEC_SPEC: "pimpmyrice.__main__:main"
+          PYAPP_PYTHON_VERSION: "3.12"
+          PYAPP_DISTRIBUTION_PYTHON_PATH: ${{ runner.os == 'Windows' && 'python\python.exe' || 'python/bin/python3' }}
+          PYAPP_DISTRIBUTION_SITE_PACKAGES_PATH: ${{ runner.os == 'Windows' && 'python\Lib\site-packages' || 'python/lib/python3.12/site-packages' }}
+          # nothing installs or downloads at runtime: the archive holds it all
+          PYAPP_SKIP_INSTALL: "1"
+          # each version unpacks its own copy, so clearing PyApp's cache breaks nothing
+          PYAPP_FULL_ISOLATION: "1"
+          # PYAPP holds the executable's path instead of 1, so pimp can name
+          # the executable, not this version's unpacked Python
+          PYAPP_PASS_LOCATION: "1"
+        run: |
+          archive="$PWD/build/python.tar.zst"
+          if [ "$RUNNER_OS" = Windows ]; then archive=$(cygpath -m "$archive"); fi
+          PYAPP_DISTRIBUTION_PATH="$archive" \
+            cargo install pyapp --version "$PYAPP_VERSION" --locked --root build/pyapp
+
+      - name: Package the executable
+        id: package
+        run: |
+          version=${{ steps.python.outputs.version }}
+          mkdir out run
+          if [ "$RUNNER_OS" = Windows ]; then
+            file=pimpmyrice-$version-${{ matrix.name }}.exe
+            cp build/pyapp/bin/pyapp.exe "out/$file"
+            cp "out/$file" run/pimp.exe
+            exe=pimp.exe
+          else
+            file=pimpmyrice-$version-${{ matrix.name }}.tar.gz
+            mkdir pack
+            cp build/pyapp/bin/pyapp pack/pimp
+            # a tarball keeps the executable bit, which a plain download loses
+            tar -czf "out/$file" -C pack pimp
+            tar -xzf "out/$file" -C run
+            exe=pimp
+          fi
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          path="$PWD/run/$exe"
+          if [ "$RUNNER_OS" = Windows ]; then path=$(cygpath -m "$path"); fi
+          echo "exe=$path" >> "$GITHUB_OUTPUT"
+          mib() { echo "$(( ($(wc -c < "$1") + 524288) / 1048576 )) MiB"; }
+          {
+            echo "### ${{ matrix.name }}"
+            echo "- python archive: $(mib build/python.tar.zst)"
+            echo "- executable: $(mib "run/$exe")"
+            echo "- $file: $(mib "out/$file")"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # the first run unpacks Python; it must not need the network
+      - name: First run without network (Linux)
+        if: runner.os == 'Linux'
+        working-directory: ${{ runner.temp }}
+        env:
+          PIMP_TESTING: "1"
+        run: |
+          # Ubuntu's AppArmor blocks unprivileged user namespaces by default
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          offline() { unshare --user --map-current-user --net "$@"; }
+          if offline curl -sS -m 10 -o /dev/null https://pypi.org; then
+            echo "the network is not cut"; exit 1
+          fi
+          offline "${{ steps.package.outputs.exe }}" info
+
+      - name: First run without network (macOS)
+        if: runner.os == 'macOS'
+        working-directory: ${{ runner.temp }}
+        env:
+          PIMP_TESTING: "1"
+        run: |
+          offline() { sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"; }
+          if offline curl -sS -m 10 -o /dev/null https://pypi.org; then
+            echo "the network is not cut"; exit 1
+          fi
+          offline "${{ steps.package.outputs.exe }}" info
+
+      - name: First run without network (Windows)
+        if: runner.os == 'Windows'
+        working-directory: ${{ runner.temp }}
+        shell: pwsh
+        env:
+          PIMP_TESTING: "1"
+        run: |
+          # A known install folder, so a firewall rule can name its python.exe.
+          $dir = "$env:RUNNER_TEMP\pyapp-install"
+          "PYAPP_INSTALL_DIR_PIMPMYRICE=$dir" >> $env:GITHUB_ENV
+          $env:PYAPP_INSTALL_DIR_PIMPMYRICE = $dir
+          $exe = [IO.Path]::GetFullPath("${{ steps.package.outputs.exe }}")
+          $python = "$dir\python\python.exe"
+          Set-NetFirewallProfile -All -Enabled True
+          New-NetFirewallRule -DisplayName pimp-offline -Direction Outbound -Action Block -Program $exe | Out-Null
+          New-NetFirewallRule -DisplayName pimp-offline -Direction Outbound -Action Block -Program $python | Out-Null
+          & $exe info
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $python -c "import socket; socket.create_connection(('pypi.org', 443), timeout=10)"
+          if ($LASTEXITCODE -eq 0) { throw "the firewall let python.exe through" }
+          Remove-NetFirewallRule -DisplayName pimp-offline
+          exit 0
+
+      - name: Smoke test
+        run: |
+          mkdir "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          bash "$GITHUB_WORKSPACE/packaging/pyapp/smoke_test.sh" "${{ steps.package.outputs.exe }}" 5871
+
+      - name: Show the daemon log
+        if: failure()
+        run: find "$RUNNER_TEMP" -name daemon.log -exec cat {} + || true
+
+      - name: Upload the executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyapp-${{ matrix.name }}
+          path: out/${{ steps.package.outputs.file }}
+          if-no-files-found: error
+
+  macos_pkg:
+    name: macOS installer
+    needs: [build]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pyapp-macos-arm64
+          path: pyapp/
+
+      - name: Build the package
+        id: pkg
+        run: |
+          archive=$(ls pyapp/pimpmyrice-*-macos-arm64.tar.gz)
+          version=$(basename "$archive" | cut -d- -f2)
+          mkdir exe out
+          tar -xzf "$archive" -C exe
+          file=pimpmyrice-$version-macos-arm64.pkg
+          bash packaging/macos/build_pkg.sh exe/pimp "$version" "out/$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "- $file: $(( ($(wc -c < "out/$file") + 524288) / 1048576 )) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        run: bash packaging/macos/smoke_test.sh "out/${{ steps.pkg.outputs.file }}"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos-arm64
+          path: out/${{ steps.pkg.outputs.file }}
+          if-no-files-found: error

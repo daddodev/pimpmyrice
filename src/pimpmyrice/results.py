@@ -160,6 +160,8 @@ class DaemonStatus(BaseModel):
     version: str | None = None
     # seconds since the daemon started
     uptime: float | None = None
+    # whether it starts at login: `pimp daemon enable`, or a package's unit
+    login: bool = False
 
 
 class InfoResult(BaseModel):
@@ -174,6 +176,8 @@ class InfoResult(BaseModel):
     modules: int
     enabled_modules: int
     daemon: DaemonStatus
+    # the folder that holds config.yaml, themes and modules
+    config_dir: str
 
 
 class ThemesResult(BaseModel):

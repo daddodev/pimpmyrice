@@ -207,15 +207,6 @@ def test_constraints_pin_the_packages_pimp_runs_with() -> None:
     assert f"pydantic=={pydantic}\n" in python_packages.pimp_constraints()
 
 
-def test_a_frozen_build_says_it_cannot_install(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-
-    with pytest.raises(Exception, match="install pimpmyrice from PyPI"):
-        python_packages._uv()
-
-
 @pytest.mark.parametrize(
     "requirement", ["-r other.txt", "--index-url=https://x", "# a", "a\nb", ""]
 )

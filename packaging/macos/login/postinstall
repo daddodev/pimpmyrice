@@ -1,0 +1,36 @@
+#!/bin/sh
+# The "Start the daemon at login" choice. Installer runs this as root after it
+# installs pimp, so it runs `pimp daemon enable` as the user at the console,
+# in that user's launchd session and login shell: the LaunchAgent gets their
+# login shell's PATH. Its output goes to
+# /var/log/install.log. It never fails the install, since the conclusion page
+# says to run `pimp daemon enable` by hand.
+
+log() { echo "pimpmyrice: $*"; }
+
+user=$(stat -f%Su /dev/console)
+case "$user" in
+"" | root | loginwindow)
+    log "no user is logged in at the console, so login start stays off"
+    exit 0
+    ;;
+esac
+if ! uid=$(id -u "$user"); then
+    log "no uid for $user, so login start stays off"
+    exit 0
+fi
+
+pimp() { launchctl asuser "$uid" sudo -u "$user" -i /usr/local/bin/pimp "$@"; }
+
+# After an upgrade, a daemon the agent already runs is the previous version
+# until it restarts.
+# --detach: should launchctl not answer, restart starts the daemon in the
+# background instead of in the foreground, where Installer would wait on it.
+if ! pimp daemon enable; then
+    log "pimp daemon enable failed for $user: run it in Terminal"
+elif ! pimp daemon restart --detach; then
+    log "the daemon starts at login for $user, but restarting it failed: run pimp daemon restart"
+else
+    log "the daemon starts at login for $user"
+fi
+exit 0

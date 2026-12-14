@@ -13,6 +13,12 @@ from pimpmyrice.theme_store import dump_theme, import_image
 from pimpmyrice.theme_utils import Theme, Wallpaper
 from pimpmyrice.utils import thumbnail_path
 
+# Windows removes ".." from a path before it follows any symlink, so
+# "link/../wall.png" names the theme's own wall.png there.
+DOTDOT_AFTER_SYMLINK = pytest.mark.skipif(
+    os.name == "nt", reason="Windows resolves .. before symlinks"
+)
+
 
 @pytest.fixture
 def theme_dir(tmp_path: Path) -> Path:
@@ -77,6 +83,9 @@ def test_external_thumbnail_name_ignores_the_stem(tmp_path: Path) -> None:
     assert len(os.fsencode(thumb.name)) <= 255
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows file names hold no undecodable bytes"
+)
 def test_external_thumbnail_of_undecodable_name(tmp_path: Path) -> None:
     image = tmp_path / os.fsdecode(b"wall\xff.png")
 
@@ -140,6 +149,7 @@ async def rename_old_to_new(
     return tm
 
 
+@DOTDOT_AFTER_SYMLINK
 def test_dotdot_after_a_symlink_is_copied_from_where_it_leads(
     theme_dir: Path, tmp_path: Path
 ) -> None:
@@ -180,6 +190,7 @@ async def test_rename_follows_a_wallpaper_written_with_dotdot(
     assert read_theme_file(themes_dir / "new")["wallpaper"] == {"path": "wall.png"}
 
 
+@DOTDOT_AFTER_SYMLINK
 @pytest.mark.asyncio
 async def test_rename_keeps_the_image_behind_a_symlink_and_dotdot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

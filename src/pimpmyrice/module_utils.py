@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from copy import deepcopy
@@ -246,6 +247,14 @@ class ActionContext:
         return path
 
 
+def link_failed(link: Path, target: Path, error: OSError) -> str:
+    """The message for a symlink that could not be created."""
+    message = f'cannot link "{link}" to "{target}": {error.strerror or error}'
+    if sys.platform == "win32":
+        message += ", symlinks on Windows need Developer Mode or administrator rights"
+    return message
+
+
 class BaseAction(BaseModel):
     """Common base of module actions."""
 
@@ -371,7 +380,13 @@ class FileAction(BaseAction):
             return
 
         link_path.parent.mkdir(exist_ok=True, parents=True)
-        os.symlink(template_path, link_path)
+        try:
+            os.symlink(template_path, link_path)
+        except OSError as e:
+            # The link only points the user at the template; applies read
+            # the template from the module, so init goes on without it.
+            log.warning(link_failed(link_path, template_path, e))
+            return
         log.info(f'linked "{link_path}" to "{template_path}"')
 
 
@@ -463,11 +478,14 @@ class LinkAction(BaseAction):
                 f'cannot link destination "{destination_path}" to origin "{origin_path}", destination already exists'
             )
         destination_path.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(
-            origin_path,
-            destination_path,
-            target_is_directory=origin_path.is_dir(),
-        )
+        try:
+            os.symlink(
+                origin_path,
+                destination_path,
+                target_is_directory=origin_path.is_dir(),
+            )
+        except OSError as e:
+            raise Exception(link_failed(destination_path, origin_path, e)) from e
         # action.destination.hardlink_to(action.origin)
         log.info(f'init: "{destination_path}" linked to "{origin_path}"')
 
@@ -1043,6 +1061,37 @@ def get_func_from_py_file(py_file: Path, func_name: str) -> Any:
     return func
 
 
+def command_env() -> dict[str, str] | None:
+    """
+    The environment for module commands: pimp's own, without what PyApp adds.
+
+    The PyApp executable starts Python with its folder (and on Windows its
+    `Scripts` folder) first on PATH, and sets `PYAPP` and `PYAPP_COMMAND_NAME`.
+    Left in place, `python3`, `uv` and `pimp` in a module's command would run
+    pimp's bundled copies.
+
+    Returns:
+        dict[str, str] | None: The environment, or None to inherit pimp's
+        when PyApp did not start it.
+    """
+    if "PYAPP" not in os.environ:
+        return None
+    python_dir = os.path.dirname(sys.executable)
+    own = {
+        os.path.normcase(os.path.normpath(p))
+        for p in (python_dir, os.path.join(python_dir, "Scripts"))
+    }
+    env = {
+        k: v for k, v in os.environ.items() if k not in ("PYAPP", "PYAPP_COMMAND_NAME")
+    }
+    entries = env.get("PATH", "").split(os.pathsep)
+    # a pimp started from a module command adds its entries again
+    while entries and os.path.normcase(os.path.normpath(entries[0])) in own:
+        entries.pop(0)
+    env["PATH"] = os.pathsep.join(entries)
+    return env
+
+
 def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
     """
     Start a shell command in the background without waiting for it.
@@ -1055,10 +1104,15 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
         None
     """
     if sys.platform == "win32":
+        # Windows splits the command line itself; POSIX rules would eat
+        # the backslashes in its paths. CREATE_NO_WINDOW as in
+        # run_shell_command.
         subprocess.Popen(
-            shlex.split(command),
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            command,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW,
             cwd=cwd,
+            env=command_env(),
         )
         return
 
@@ -1068,6 +1122,7 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
         stderr=subprocess.DEVNULL,
         preexec_fn=os.setpgrp,
         cwd=cwd,
+        env=command_env(),
     )
 
 
@@ -1114,11 +1169,18 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
     Returns:
         ShellResponse: Stdout, stderr, and return code.
     """
+    creationflags = 0
+    if sys.platform == "win32":
+        # The daemon has no console on Windows, so each command would open a
+        # visible console window. GUI programs ignore the flag.
+        creationflags = subprocess.CREATE_NO_WINDOW
     proc = await asyncio.create_subprocess_shell(
         command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
+        env=command_env(),
+        creationflags=creationflags,
     )
     try:
         out, err = await proc.communicate()
@@ -1333,4 +1395,27 @@ async def delete_module(module: Module) -> None:
         None
     """
     path = MODULES_DIR / module.name
-    shutil.rmtree(path)
+    remove_tree(path)
+
+
+def remove_tree(path: Path) -> None:
+    """
+    Remove a directory and its contents, read-only files included.
+
+    Git marks its object files read-only, and Windows refuses to delete a
+    read-only file, so on Windows a file that fails is made writable and
+    removed again.
+
+    Args:
+        path (Path): Directory to remove.
+    """
+
+    def clear_read_only(
+        func: Callable[[str], object], name: str, exc: BaseException
+    ) -> None:
+        if sys.platform != "win32" or not isinstance(exc, PermissionError):
+            raise exc
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+
+    shutil.rmtree(path, onexc=clear_read_only)
