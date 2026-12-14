@@ -13,7 +13,7 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Builds the sdist and wheel with `uv build` and publishes them to PyPI through trusted publishing, in the `release` environment.
 - Generates a PKGBUILD from `packaging/aur/PKGBUILD.template`, which downloads the PyPI sdist, and pushes it to the `pimpmyrice` AUR package.
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`), once the smoke tests below pass.
-- Builds a `.deb`, an `.rpm` and the PyApp executables below, and attaches them all to a GitHub release.
+- Builds a `.deb`, an `.rpm`, the PyApp executables and the macOS installer below, and attaches them all to a GitHub release.
 
 `packaging/aur/PKGBUILD-git` is the `pimpmyrice-git` AUR package, which builds the latest commit on `main`. No workflow publishes it. A change to the dependencies or the installed files goes into both PKGBUILDs. To publish the `-git` one, copy it into that AUR repository as `PKGBUILD`, with `pimpmyrice.install` next to it, write `.SRCINFO` with `makepkg --printsrcinfo`, commit and push. Bump `pkgrel` when only the PKGBUILD changes.
 
@@ -27,6 +27,26 @@ The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the
 - `cargo install pyapp` at `PYAPP_VERSION` embeds that archive with `PYAPP_DISTRIBUTION_PATH`, `PYAPP_SKIP_INSTALL=1`, `PYAPP_FULL_ISOLATION=1` and `PYAPP_PASS_LOCATION=1`. The last puts the executable's path in `PYAPP` instead of `1`, so pimp can name the executable rather than the unpacked Python of one version. The first run unpacks Python into PyApp's data folder, one copy per version, and installs nothing. There is no `self update`: users get the next release's executable.
 - Linux and macOS get `pimpmyrice-<version>-<os>-<arch>.tar.gz` holding `pimp`, so the executable bit survives the download. Windows gets `pimpmyrice-<version>-windows-x86_64.exe`. Each is also the `pyapp-<os>-<arch>` workflow artifact, which installer jobs can download.
 - Each job runs the executable for the first time without network (a network namespace on Linux, `sandbox-exec` on macOS, firewall rules on Windows), then `packaging/pyapp/smoke_test.sh`: a test daemon starts, runs commands and stops, and installs a module's `python_dependencies`. The job summary lists the sizes.
+
+## macOS installer
+
+The `macos_pkg` job in `pyapp.yaml` turns the `pyapp-macos-arm64` executable into `pimpmyrice-<version>-macos-arm64.pkg`, unsigned, and uploads it as the `pkg-macos-arm64` artifact.
+
+- `packaging/macos/build_pkg.sh` runs `pkgbuild`, which packs `pimp` for `/usr/local/bin`, root-owned with mode 755, under the package identifier `com.pimpmyrice.pimp`. `productbuild` then wraps it with `packaging/macos/distribution.xml`: the installer refuses Intel Macs and macOS before 11, and its last page, `resources/conclusion.html`, says to run `pimp daemon enable`. The installer runs as root, so it can't enable the daemon for the user.
+- The package has no install scripts. Installing a newer one replaces `pimp`.
+- `packaging/macos/smoke_test.sh` marks the package as a browser download, installs it with `sudo installer -pkg <file> -target /`, and checks the receipt, the file's owner and mode, that `pimp` carries no quarantine flag, and that `/usr/local/bin` kept its owner and mode. A new `zsh -l` finds `pimp` on `PATH` and runs `pimp info` under `PIMP_TESTING`. Then it runs the removal steps below and checks that nothing stays.
+
+To install, a user opens the `.pkg`. macOS blocks an unsigned package on the first try. System Settings, Privacy & Security, "Open Anyway" lets it run. From a terminal, `sudo installer -pkg pimpmyrice-<version>-macos-arm64.pkg -target /` installs it without that step.
+
+To remove it:
+
+```sh
+pimp daemon disable   # if the daemon was enabled
+sudo rm /usr/local/bin/pimp
+sudo pkgutil --forget com.pimpmyrice.pimp
+```
+
+PyApp's unpacked Python stays in `~/Library/Application Support/pyapp`, and the config in the user's home.
 
 ## Fedora and Ubuntu packages
 
@@ -44,4 +64,4 @@ Neither distribution packages cyclopts 5, rich-rst 2 or textual-image, so the pa
 
 The PyPI, AUR and COPR jobs each fail when the version is not newer than what they read from the target. The PyPI job reads every published release. The AUR job reads the one package version. The COPR job reads only `.builds.latest.source_package.version`, so it can miss a newer version elsewhere in the build history. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
 
-`github_release` waits for the `.rpm` build, both smoke tests and the four PyApp jobs, and the RPM and SRPM uploads fail when no package was built.
+`github_release` waits for the `.rpm` build, both smoke tests and the jobs in `pyapp.yaml`, the four executables and the macOS installer, and the RPM and SRPM uploads fail when no package was built.

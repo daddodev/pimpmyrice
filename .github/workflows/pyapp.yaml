@@ -1,7 +1,8 @@
 name: PyApp executables
 
 # release.yaml calls this with the release's wheel. Pull requests that touch
-# the build run it with a wheel built from the checkout.
+# the build run it with a wheel built from the checkout. The macOS executable
+# also goes into an installer package here, so pull requests test it too.
 on:
   workflow_call:
     inputs:
@@ -13,6 +14,7 @@ on:
     paths:
       - .github/workflows/pyapp.yaml
       - packaging/pyapp/**
+      - packaging/macos/**
       - pyproject.toml
       - uv.lock
       - src/pimpmyrice/daemon_control.py
@@ -191,4 +193,39 @@ jobs:
         with:
           name: pyapp-${{ matrix.name }}
           path: out/${{ steps.package.outputs.file }}
+          if-no-files-found: error
+
+  macos_pkg:
+    name: macOS installer
+    needs: [build]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pyapp-macos-arm64
+          path: pyapp/
+
+      - name: Build the package
+        id: pkg
+        run: |
+          archive=$(ls pyapp/pimpmyrice-*-macos-arm64.tar.gz)
+          version=$(basename "$archive" | cut -d- -f2)
+          mkdir exe out
+          tar -xzf "$archive" -C exe
+          file=pimpmyrice-$version-macos-arm64.pkg
+          bash packaging/macos/build_pkg.sh exe/pimp "$version" "out/$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "- $file: $(( ($(wc -c < "out/$file") + 524288) / 1048576 )) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        run: bash packaging/macos/smoke_test.sh "out/${{ steps.pkg.outputs.file }}"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos-arm64
+          path: out/${{ steps.pkg.outputs.file }}
           if-no-files-found: error
