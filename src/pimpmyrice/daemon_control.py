@@ -55,7 +55,11 @@ RUN_VALUE = "PimpMyRice-testing" if TESTING else "PimpMyRice"
 # the packages of the daemon extra that the daemon cannot run without
 _REQUIRED = ("starlette", "uvicorn", "watchfiles")
 _INSTALL_HINT = (
-    "the daemon needs the daemon extra: run "
+    # PyApp sets PYAPP; its executables bundle the extra
+    "this pimp executable lacks the daemon extra: download it again from "
+    "https://github.com/daddodev/pimpmyrice/releases"
+    if "PYAPP" in os.environ
+    else "the daemon needs the daemon extra: run "
     '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
 )
 RESTART_HINT = "run `pimp daemon restart`"

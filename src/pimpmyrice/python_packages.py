@@ -118,11 +118,6 @@ async def install_packages(requirements: list[str]) -> None:
 
 def _uv() -> str:
     """The uv program, from its Python package or from PATH."""
-    if getattr(sys, "frozen", False):
-        raise Exception(
-            "this pimp build cannot install python packages: install "
-            "pimpmyrice from PyPI to use modules with python_dependencies"
-        )
     try:
         from uv import find_uv_bin
 
