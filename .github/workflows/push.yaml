@@ -215,6 +215,100 @@ jobs:
         if: always()
         run: journalctl --user -u pimpmyrice.service --no-pager || true
 
+  # `pimp daemon enable` against the runner's launchd. It runs without
+  # PIMP_TESTING, to load the agent from the real ~/Library/LaunchAgents
+  # as a login would; the runner is thrown away afterwards.
+  enable_macos:
+    name: Daemon enable (macos-latest)
+    needs: setup
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Enable, use and disable the agent
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -x
+          label=com.pimpmyrice.daemon
+          target="gui/$(id -u)/$label"
+          plist=~/Library/LaunchAgents/$label.plist
+          pimp=$(uv tool dir --bin)/pimp
+          status() { pimp --json daemon status | tee status.json; }
+          # a top-level field of `launchctl print`, indented once
+          field() { launchctl print "$target" | sed -n "s/^[[:space:]]$1 = //p"; }
+          # AirPlay Receiver can hold port 5000 on macOS
+          config=$("$(uv tool dir)/pimpmyrice/bin/python" -c 'from pimpmyrice.config_paths import CONFIG_FILE; print(CONFIG_FILE)')
+          mkdir -p "$(dirname "$config")"
+          printf 'daemon:\n  port: 5123\n  tray: false\n' > "$config"
+
+          pimp daemon enable
+          plutil -p "$plist"
+          test "$(plutil -extract ProgramArguments.3 raw "$plist")" = "$pimp"
+          test "$(plutil -extract EnvironmentVariables.PATH raw "$plist")" = "$PATH"
+          status
+          jq -e '.running and .login and .port == 5123' status.json
+          # launchd's job is the daemon: sh and pimp exec in turn
+          test "$(field pid)" = "$(jq .pid status.json)"
+          pimp theme list
+
+          # restart and start go through launchd
+          pimp daemon restart
+          old=$(jq .pid status.json)
+          status
+          test "$(jq .pid status.json)" != "$old"
+
+          # a crash restarts the daemon
+          crashed=$(jq .pid status.json)
+          kill -9 "$crashed"
+          for _ in $(seq 300); do
+            pid=$(pimp --json daemon status | jq .pid)
+            if [ "$pid" != null ] && [ "$pid" != "$crashed" ]; then break; fi
+            sleep 0.1
+          done
+          test "$pid" != null && test "$pid" != "$crashed"
+
+          # a stop stays down, past launchd's 10 s throttle
+          pimp daemon stop
+          sleep 12
+          status
+          jq -e '.running | not' status.json
+          test "$(field state)" = "not running"
+          pimp daemon start
+          status
+          jq -e .running status.json
+
+          # without pimp the agent exits 0 and stays down
+          pimp daemon stop
+          mv "$pimp" "$pimp.away"
+          runs=$(field runs)
+          launchctl kickstart "$target"
+          sleep 12
+          launchctl print "$target"
+          test "$(field runs)" = $((runs + 1))
+          test "$(field state)" = "not running"
+          test "$(field "last exit code")" = 0
+          mv "$pimp.away" "$pimp"
+
+          pimp daemon disable
+          status
+          jq -e '(.running or .login) | not' status.json
+          test ! -e "$plist"
+          # `! cmd` would not fail the step under bash -e
+          if launchctl print "$target"; then exit 1; fi
+
+      - name: Show the agent's log
+        if: always()
+        run: cat ~/Library/Caches/pimpmyrice/logs/daemon.log || true
+
   # FORMATTING
 
   ruff_format:

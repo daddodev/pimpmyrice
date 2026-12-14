@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pimp theme show [THEME] [MODE]` shows a theme's wallpaper, palette with hex values, tags, modes and styles. The wallpaper uses the kitty graphics protocol (kitty, Ghostty), sixel (foot, WezTerm) or half blocks, and `--no-image` turns it off
 - `pimp daemon start|stop|restart|status`. `start` runs the daemon in the terminal, and `--detach` runs it in the background. `restart` stops it and starts it the same way, with `config.yaml` read again. When the `pimpmyrice.service` systemd user unit is enabled or running, `start`, `restart` and `stop` go through `systemctl --user`, and the unit's own `pimp daemon start` runs the daemon
 - `pimp daemon enable` starts the daemon at login, and now, for installs without a packaged unit. On Linux it writes the systemd user unit `~/.config/systemd/user/pimpmyrice.service` with the path of the running `pimp` and enables it. A packaged unit stays with `systemctl`. On Windows it adds the `PimpMyRice` value to the current user's Run key, which starts the daemon through `pythonw.exe`, without a console window. `pimp daemon disable` removes the entry and stops the daemon. `pimp daemon status`, `pimp info` and their `--json` gain `login`
+- `pimp daemon enable` on macOS writes the LaunchAgent `~/Library/LaunchAgents/com.pimpmyrice.daemon.plist`, which runs the `pimp` that wrote it with the shell's PATH, restarts the daemon when it crashes, and leaves it stopped after `pimp daemon stop` or once `pimp` is removed. `start` and `restart` go through `launchctl kickstart`, and `disable` unloads the agent and removes the file
 - The tray's "Open GUI" runs the app whose path the app wrote to `gui_path` in the cache directory, before it looks for `pimp-tauri` on PATH
 - `daemon:` in `config.yaml` sets the daemon's `host`, `port` and `tray` (defaults `127.0.0.1`, `5000`, `true`). `--host`, `--port` and `--no-tray` override it for one run. pimp does not write the section into your file
 - `pimp daemon pair` prints a `pimpmyrice://pair?url=...&token=...` link and its QR code, which pair the app on a phone with the daemon. It fails while the daemon listens only on `127.0.0.1` and says to set `host: 0.0.0.0` under `daemon:`. `--url` sets the address the phone uses, and `--reset` replaces the token, which unpairs every device, and restarts the daemon
@@ -105,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The daemon exits with status 0 on SIGTERM. It used to end by the signal after shutting down, and skipped removing `server.json`
 - `pimp theme rewrite` and `pimp module rewrite` did nothing
 - The daemon applied a theme again when it saved that theme's file itself, as `pimp tags add` on the current theme does. Its watcher now compares each file with memory
 - Two applies sent to the daemon at once no longer fail with "another instance is applying a theme!": the second waits
