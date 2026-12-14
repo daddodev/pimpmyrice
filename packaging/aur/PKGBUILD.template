@@ -29,7 +29,7 @@ depends=(
     "python-starlette"
     "uvicorn"
     "python-watchfiles"
-    "python-pystray"
+    "python-traykit"
     "python-segno"
     # installs the Python packages modules list in python_dependencies
     "uv"

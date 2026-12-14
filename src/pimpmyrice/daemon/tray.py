@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
 import shutil
-import signal
 import subprocess
-from importlib.util import find_spec
 from pathlib import Path
-from threading import Lock, Thread
-from typing import TYPE_CHECKING, Any, Callable
+from types import TracebackType
+from typing import TYPE_CHECKING, Callable
+
+import traykit
 
 from pimpmyrice.config_paths import PIMP_CACHE_DIR
 
@@ -25,6 +25,14 @@ GUI_CMD = "pimp-tauri"
 GUI_PATH_FILE = PIMP_CACHE_DIR / "gui_path"
 
 MASK_FILE = Path(__file__).parent / "assets" / "tray-mask.png"
+
+# A tray host that never answers would hold up the server behind the tray,
+# and `pimp daemon start --detach` gives up after 15 s.
+TRAY_START_TIMEOUT = 10.0
+
+# How often the running tray looks for the app again, so that "Open GUI"
+# turns on for an app installed or first started after the daemon.
+GUI_CHECK_INTERVAL = 5.0
 
 # Rice, ink and blush of the logo where no theme applies. The tray uses them
 # until it gets a palette.
@@ -88,107 +96,107 @@ def render_logo(colors: dict[str, str]) -> Image.Image:
     return img
 
 
-class _PystrayDockNoiseFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "Failed to dock icon" not in record.getMessage()
-
-
-class NoopTray:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, *_: Any) -> None:
-        return None
-
-
 class TrayIcon:
+    """
+    The daemon's tray icon: the logo in the current palette's colors, with
+    "Open GUI" and "Stop server".
+
+    Enter it with `async with` on the daemon's event loop. When the machine
+    has no tray at all, the daemon runs without one.
+    """
+
     def __init__(self) -> None:
-        # set by the server once it runs, so "Stop server" stops the daemon
-        # as `POST /v1/shutdown` does
-        self.on_stop: Callable[[], None] | None = None
-        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
-
-        try:
-            import pystray
-            from pystray import Icon, Menu, MenuItem
-        except Exception as exc:  # pragma: no cover
-            raise RuntimeError("tray dependencies not installed") from exc
-
-        logging.getLogger("pystray").addFilter(_PystrayDockNoiseFilter())
-        logging.getLogger("pystray._xorg").addFilter(_PystrayDockNoiseFilter())
-
-        if os.environ.get("XDG_SESSION_TYPE") == "wayland" and find_spec("gi") is None:
-            log.warning(
-                "Wayland tray support is limited without GI/AppIndicator; "
-                "install system tray libs for reliable tray docking."
-            )
-
-        if os.environ.get(
-            "XDG_SESSION_TYPE"
-        ) == "wayland" and pystray.Icon.__module__.endswith("._xorg"):
-            raise RuntimeError(
-                "pystray is using Xorg backend on Wayland; AppIndicator backend is required"
-            )
-
-        def open_gui() -> None:
-            # looked up on each click: the app writes its path when it starts,
-            # which can be after the daemon
-            exe = find_gui()
-            if exe is None:
-                log.error(
-                    'found no app: "%s" names none, and "%s" is not on PATH',
-                    GUI_PATH_FILE,
-                    GUI_CMD,
-                )
-                return
-            subprocess.Popen([exe])
-
-        def stop_server() -> None:
-            if self.on_stop is not None:
-                self.on_stop()
-            else:
-                # the daemon is still loading, before it handles SIGTERM
-                os.kill(os.getpid(), signal.SIGTERM)
-
         if not MASK_FILE.exists():
             raise RuntimeError(f"tray icon missing: {MASK_FILE}")
 
-        menu = Menu(
-            MenuItem("Open GUI", open_gui, default=True),
-            MenuItem("Stop server", stop_server),
-        )
-        # set_palette runs on the event loop and _setup on pystray's thread
-        self._lock = Lock()
+        # set by the server once it runs, so "Stop server" stops the daemon
+        # as `POST /v1/shutdown` does
+        self.on_stop: Callable[[], None] | None = None
+        self._has_gui = find_gui() is not None
+        self._check_gui: asyncio.Task[None] | None = None
         self._colors = DEFAULT_COLORS
-        self._image = render_logo(self._colors)
-        self._icon = Icon(
-            name="PimpMyRice daemon",
+        self._tray = traykit.Tray(
+            "pimpmyrice",
+            render_logo(self._colors),
             title="PimpMyRice daemon",
-            icon=self._image,
-            menu=menu,
+            menu=self._menu(),
         )
-        self._thread = Thread(target=self._icon.run, kwargs={"setup": self._setup})
 
-    def _setup(self, icon: Any) -> None:
-        with self._lock:
-            icon.visible = True
-            # pystray keeps an image set while the icon is hidden without
-            # showing it, so show the latest one now
-            icon.icon = self._image
+    def _menu(self) -> list[traykit.MenuItem]:
+        return [
+            traykit.MenuItem(
+                "Open GUI",
+                self._open_gui,
+                # a left click opens the menu instead while there is no app
+                default=self._has_gui,
+                enabled=self._has_gui,
+            ),
+            traykit.MenuItem("Stop server", self._stop_server),
+        ]
+
+    def _open_gui(self) -> None:
+        # looked up on each click: the app can have moved since the last check
+        exe = find_gui()
+        if exe is None:
+            log.error(
+                'found no app: "%s" names none, and "%s" is not on PATH',
+                GUI_PATH_FILE,
+                GUI_CMD,
+            )
+            self.check_gui()
+            return
+        subprocess.Popen([exe])
+
+    def _stop_server(self) -> None:
+        # run_server sets on_stop right after the tray started, so only a
+        # click that arrives while the tray starts finds none. No os.kill
+        # fallback: on Windows that is TerminateProcess.
+        if self.on_stop is None:
+            log.warning("the daemon is still starting, cannot stop it yet")
+            return
+        self.on_stop()
+
+    def check_gui(self) -> None:
+        """Turn "Open GUI" on when `find_gui` finds the app, and off when not."""
+        has_gui = find_gui() is not None
+        if has_gui != self._has_gui:
+            self._has_gui = has_gui
+            self._tray.menu = self._menu()
+
+    async def _check_gui_forever(self) -> None:
+        while True:
+            await asyncio.sleep(GUI_CHECK_INTERVAL)
+            self.check_gui()
 
     def set_palette(self, palette: Palette | None) -> None:
         """Recolor the icon from a palette, or back to the default colors for None."""
         colors = DEFAULT_COLORS if palette is None else logo_colors(palette)
-        with self._lock:
-            if colors == self._colors:
-                return
-            self._colors = colors
-            self._image = render_logo(colors)
-            self._icon.icon = self._image
+        if colors == self._colors:
+            return
+        self._colors = colors
+        self._tray.icon = render_logo(colors)
 
-    def __enter__(self) -> None:
-        self._thread.start()
+    async def __aenter__(self) -> None:
+        try:
+            async with asyncio.timeout(TRAY_START_TIMEOUT):
+                await self._tray.start()
+            log.debug("the tray icon started")
+            self._check_gui = asyncio.create_task(self._check_gui_forever())
+        except traykit.TrayUnavailable as exc:
+            log.info("running without a tray icon: %s", exc)
+        except TimeoutError:
+            # traykit cleans up a start that was cancelled
+            log.warning(
+                "the tray icon did not start in %.0f s, running without it",
+                TRAY_START_TIMEOUT,
+            )
 
-    def __exit__(self, *_: Any) -> None:
-        self._icon.stop()
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self._check_gui is not None:
+            self._check_gui.cancel()
+        await self._tray.stop()

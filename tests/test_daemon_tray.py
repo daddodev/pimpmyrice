@@ -1,9 +1,16 @@
 from __future__ import annotations
 
-from threading import Lock
+import asyncio
+import logging
+import subprocess
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+import traykit
+from PIL import Image
+
+import pimpmyrice.daemon.tray as tray_module
 from pimpmyrice.changes import Applied, ConfigChanged
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.daemon.context import DaemonContext
@@ -115,34 +122,133 @@ def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
     assert tray.palettes == [PAPER, None]
 
 
-class FakeIcon:
-    def __init__(self) -> None:
-        self.visible = False
-        self._icon: object = "first image"
-        self.published: list[tuple[bool, object]] = []
+def test_set_palette_recolors_the_icon_once_per_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tray = TrayIcon()
+    tray.set_palette(DARK)
+    assert tray._tray.icon.tobytes() == render_logo(logo_colors(DARK)).tobytes()
 
-    @property
-    def icon(self) -> object:
-        return self._icon
+    renders: list[dict[str, str]] = []
 
-    @icon.setter
-    def icon(self, value: object) -> None:
-        self._icon = value
-        self.published.append((self.visible, value))
+    def counting_render(colors: dict[str, str]) -> Image.Image:
+        renders.append(colors)
+        return render_logo(colors)
+
+    monkeypatch.setattr(tray_module, "render_logo", counting_render)
+    tray.set_palette(DARK)
+    assert renders == []
+    tray.set_palette(None)
+    assert renders == [DEFAULT_COLORS]
 
 
-def test_setup_shows_an_image_set_while_the_icon_was_hidden() -> None:
-    tray = TrayIcon.__new__(TrayIcon)
-    tray._lock = Lock()
-    tray._colors = DEFAULT_COLORS
-    tray._image = render_logo(DEFAULT_COLORS)
-    icon = FakeIcon()
-    tray._icon = icon
+@pytest.mark.asyncio
+async def test_runs_without_a_tray_where_there_is_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tray = TrayIcon()
 
-    tray.set_palette(make_palette(("#e89a40", "#281a0b"), ("#fcc66f", "#3d2f1a")))
-    hidden_visible, new_image = icon.published[-1]
-    assert hidden_visible is False
+    async def unavailable() -> None:
+        raise traykit.TrayUnavailable("no session bus")
 
-    tray._setup(icon)
-    assert icon.visible is True
-    assert icon.published[-1] == (True, new_image)
+    monkeypatch.setattr(tray._tray, "start", unavailable)
+    with caplog.at_level(logging.INFO, logger="pimpmyrice.daemon.tray"):
+        async with tray:
+            tray.set_palette(DARK)
+    assert caplog.messages == ["running without a tray icon: no session bus"]
+
+
+@pytest.mark.asyncio
+async def test_a_tray_that_does_not_start_does_not_hold_up_the_daemon(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tray = TrayIcon()
+    cancelled: list[bool] = []
+
+    async def hangs() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(tray_module, "TRAY_START_TIMEOUT", 0.05)
+    monkeypatch.setattr(tray._tray, "start", hangs)
+    with caplog.at_level(logging.INFO, logger="pimpmyrice.daemon.tray"):
+        async with tray:
+            pass
+    assert cancelled == [True]
+    assert caplog.messages == ["the tray icon did not start in 0 s, running without it"]
+
+
+def test_open_gui_is_greyed_out_until_the_app_is_found(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    found: list[str | None] = [None]
+    monkeypatch.setattr(tray_module, "find_gui", lambda: found[0])
+    started: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", started.append)
+    tray = TrayIcon()
+    assert [(i.label, i.enabled) for i in tray._tray.menu] == [
+        ("Open GUI", False),
+        ("Stop server", True),
+    ]
+    # no default item, so a left click opens the menu
+    assert not any(i.default for i in tray._tray.menu)
+    menu = tray._tray.menu
+    tray.check_gui()
+    assert tray._tray.menu is menu
+
+    found[0] = "/opt/pimp-gui"
+    tray.check_gui()
+    open_gui = tray._tray.menu[0]
+    assert open_gui.enabled and open_gui.default
+    open_gui.action()
+    assert started == [["/opt/pimp-gui"]]
+
+    # an app removed since the last check: the click logs it and greys it out
+    found[0] = None
+    with caplog.at_level(logging.ERROR, logger="pimpmyrice.daemon.tray"):
+        open_gui.action()
+    assert started == [["/opt/pimp-gui"]]
+    assert caplog.messages[0].startswith("found no app")
+    assert not tray._tray.menu[0].enabled
+
+
+@pytest.mark.asyncio
+async def test_the_running_tray_finds_an_app_started_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found: list[str | None] = [None]
+    monkeypatch.setattr(tray_module, "find_gui", lambda: found[0])
+    monkeypatch.setattr(tray_module, "GUI_CHECK_INTERVAL", 0.01)
+    tray = TrayIcon()
+
+    async def noop() -> None:
+        pass
+
+    monkeypatch.setattr(tray._tray, "start", noop)
+    monkeypatch.setattr(tray._tray, "stop", noop)
+    async with tray:
+        found[0] = "/opt/pimp-gui"
+        async with asyncio.timeout(5):
+            while not tray._tray.menu[0].enabled:
+                await asyncio.sleep(0.01)
+    assert tray._check_gui is not None
+    await asyncio.sleep(0)
+    assert tray._check_gui.cancelled()
+
+
+def test_stop_server_calls_the_servers_stop(caplog: pytest.LogCaptureFixture) -> None:
+    tray = TrayIcon()
+    stop_server = tray._tray.menu[1]
+    assert stop_server.label == "Stop server"
+    # before run_server set it, the click does nothing
+    with caplog.at_level(logging.WARNING, logger="pimpmyrice.daemon.tray"):
+        stop_server.action()
+    assert caplog.messages == ["the daemon is still starting, cannot stop it yet"]
+
+    stops: list[bool] = []
+    tray.on_stop = lambda: stops.append(True)
+    stop_server.action()
+    assert stops == [True]
