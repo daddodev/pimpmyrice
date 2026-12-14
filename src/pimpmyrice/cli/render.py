@@ -275,8 +275,9 @@ def _duration(seconds: float) -> str:
 
 
 def _daemon_line(status: DaemonStatus) -> str:
+    login = ", starts at login" if status.login else ""
     if not status.running:
-        return "not running"
+        return f"not running{login}"
     parts = [f"running, pid {status.pid}" if status.pid else "running"]
     if status.host is not None and status.port is not None:
         parts.append(f"on {status.host}:{status.port}")
@@ -284,7 +285,7 @@ def _daemon_line(status: DaemonStatus) -> str:
         parts.append(f"up {_duration(status.uptime)}")
     if status.version:
         parts.append(f"pimpmyrice {status.version}")
-    return ", ".join(parts)
+    return ", ".join(parts) + login
 
 
 def _daemon(status: DaemonStatus) -> RenderableType:
@@ -294,6 +295,7 @@ def _daemon(status: DaemonStatus) -> RenderableType:
 def _daemon_plain(status: DaemonStatus) -> str:
     return _plain(
         f"running: {str(status.running).lower()}",
+        f"login: {str(status.login).lower()}",
         *(
             f"{field}: {value}"
             for field, value in (
@@ -359,7 +361,8 @@ def qr_code(data: str) -> Text:
 def _info(result: InfoResult) -> RenderableType:
     table = Table(box=None, pad_edge=False, show_header=False)
     table.add_column(style="dim")
-    table.add_column()
+    # a long config path wraps instead of ending in an ellipsis
+    table.add_column(overflow="fold")
     table.add_row("theme", Text(result.theme or "none", style="bold"))
     table.add_row("mode", result.mode)
     if result.palette:
@@ -367,6 +370,7 @@ def _info(result: InfoResult) -> RenderableType:
     table.add_row("themes", str(result.themes))
     table.add_row("modules", f"{result.modules}, {result.enabled_modules} enabled")
     table.add_row("daemon", _daemon(result.daemon))
+    table.add_row("config", result.config_dir)
     table.add_row("version", f"pimpmyrice {result.version}")
     return table
 
@@ -379,5 +383,6 @@ def _info_plain(result: InfoResult) -> str:
         f"modules: {result.modules}",
         f"enabled_modules: {result.enabled_modules}",
         f"daemon: {_daemon_line(result.daemon)}",
+        f"config_dir: {result.config_dir}",
         f"version: {result.version}",
     )

@@ -136,13 +136,20 @@ class _Server(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
-def create_app(ctx: DaemonContext, token: str, watch: bool = True) -> Starlette:
+def create_app(
+    ctx: DaemonContext,
+    token: str,
+    shutdown: Callable[[], None],
+    watch: bool = True,
+) -> Starlette:
     """
     The daemon's ASGI app.
 
     Args:
         ctx (DaemonContext): The daemon.
         token (str): The token each request must carry.
+        shutdown (Callable[[], None]): Makes the server exit as it does on
+            SIGTERM, for `POST /v1/shutdown`.
         watch (bool): Whether to watch the config directory.
 
     Returns:
@@ -158,7 +165,7 @@ def create_app(ctx: DaemonContext, token: str, watch: bool = True) -> Starlette:
             await ctx.stop()
 
     return Starlette(
-        routes=[Mount("/v1", routes=build_routes(ctx, token))],
+        routes=[Mount("/v1", routes=build_routes(ctx, token, shutdown))],
         middleware=[
             # first, so it runs before CORS answers a preflight
             Middleware(RequestGuardMiddleware),
@@ -180,14 +187,21 @@ async def run_server(
 ) -> None:
     ctx = DaemonContext(tray=tray)
 
+    def shutdown() -> None:
+        # what uvicorn's SIGTERM handler does, minus the signal it raises
+        # again once it stopped; the tray calls this from its own thread
+        server.should_exit = True
+
     with Lock(SERVER_PID_FILE):
         # only the daemon that holds the lock makes the token, so a second
         # start cannot replace the one the running daemon checks
-        app = create_app(ctx, load_token())
+        app = create_app(ctx, load_token(), shutdown)
         # without a timeout, a running command would hold up `pimp daemon stop`
         config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
         logging.getLogger("uvicorn.access").addFilter(_NoQueryString())
         server = _Server(config, ctx.events.close)
+        if tray is not None:
+            tray.on_stop = shutdown
 
         # Bind before writing the address, so that `pimp daemon start` cannot
         # take another program on the port for this daemon. uvicorn exits

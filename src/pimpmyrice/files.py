@@ -16,9 +16,11 @@ from pimpmyrice.config_paths import (
     JSON_SCHEMA_DIR,
     LOGS_DIR,
     MODULES_DIR,
+    OLD_CONFIG_DIR,
     PALETTE_GENERATORS_DIR,
     PALETTES_DIR,
     PIMP_CACHE_DIR,
+    PIMP_CONFIG_DIR,
     PIMP_RUNTIME_DIR,
     STYLES_DIR,
     TEMP_DOWNLOADS_DIR,
@@ -382,9 +384,23 @@ def create_config_dirs() -> None:
     """
     Ensure config directories exist.
 
+    Warns first when the config of 0.4.3 sits in a folder this version does
+    not read. It moves nothing: that folder is often a link into a dotfiles
+    repository.
+
     Returns:
         None
     """
+    if (
+        OLD_CONFIG_DIR is not None
+        and OLD_CONFIG_DIR.is_dir()
+        and not PIMP_CONFIG_DIR.exists()
+    ):
+        log.warning(
+            f'found a config in "{OLD_CONFIG_DIR}", where pimpmyrice 0.4.3 kept '
+            "it whatever XDG_CONFIG_HOME said. This version reads "
+            f'"{PIMP_CONFIG_DIR}": move or link the folder there to keep using it'
+        )
     for dir in [
         THEMES_DIR,
         STYLES_DIR,

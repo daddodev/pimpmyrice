@@ -176,6 +176,68 @@ jobs:
           find tests/files -name daemon.log -exec cat {} + || true
           pimp daemon stop || true
 
+  # `pimp daemon enable` against a real systemd user manager. It runs without
+  # PIMP_TESTING, since systemd reads units only from the real
+  # ~/.config/systemd/user; the runner is thrown away afterwards.
+  enable_linux:
+    name: Daemon enable (ubuntu-latest)
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      # the runner's session has no user manager; lingering starts one
+      - name: Start a user manager
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          for _ in $(seq 100); do test -S "$runtime/bus" && break; sleep 0.1; done
+          XDG_RUNTIME_DIR="$runtime" systemctl --user is-system-running || true
+
+      - name: Enable, use and disable the unit
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -x
+          unit=pimpmyrice.service
+          mkdir -p ~/.config/pimpmyrice
+          printf 'daemon:\n  tray: false\n' > ~/.config/pimpmyrice/config.yaml
+          pimp daemon enable
+          test "$(systemctl --user is-enabled $unit)" = enabled
+          systemctl --user show -p ExecStart $unit | grep -F "$(uv tool dir --bin)/pimp"
+          pimp --json daemon status | tee status.json
+          jq -e '.running and .login' status.json
+          # the unit's main process is the daemon: pimp daemon start execs it
+          test "$(jq .pid status.json)" = "$(systemctl --user show -p MainPID --value $unit)"
+          pimp theme list
+          # restart and start go through the unit
+          pimp daemon restart
+          pid=$(systemctl --user show -p MainPID --value $unit)
+          test "$pid" != "$(jq .pid status.json)"
+          pimp daemon stop
+          test "$(systemctl --user is-active $unit)" != active
+          pimp daemon start
+          test "$(systemctl --user is-active $unit)" = active
+          pimp daemon disable
+          pimp --json daemon status | tee status.json
+          jq -e '(.running or .login) | not' status.json
+          test ! -e ~/.config/systemd/user/$unit
+          # `! cmd` would not fail the step under bash -e
+          if systemctl --user is-enabled $unit; then exit 1; fi
+
+      - name: Show the unit's log
+        if: always()
+        run: journalctl --user -u pimpmyrice.service --no-pager || true
+
   # FORMATTING
 
   ruff_format:
