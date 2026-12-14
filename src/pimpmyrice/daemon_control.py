@@ -240,11 +240,12 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     with restarting():
         running = is_locked(SERVER_PID_FILE)[0]
         state = unit_state() if running else None
-        if state == "active" and sys.platform != "darwin":
+        if state == "active" and sys.platform == "darwin":
+            _stop_agent_daemon()
+        elif state == "active":
             # systemctl returns once the daemon is gone
             _systemctl("stop")
         elif running:
-            # a LaunchAgent leaves the daemon down after its clean exit
             stop_process()
         try:
             # a daemon reads the token only once it holds this lock
@@ -569,9 +570,10 @@ def stop() -> int:
     """
     Stop the daemon and wait until it releases its lock. While its systemd
     unit runs, the unit stops it. A LaunchAgent's daemon gets SIGTERM like
-    any other, and its clean exit keeps the agent from restarting it. A
-    restart running meanwhile finishes first, since a reset holds the
-    daemon's lock itself for a moment.
+    any other, its clean exit keeps the agent from restarting it, and the
+    stop waits until launchd sees the job end. A restart running meanwhile
+    finishes first, since a reset holds the daemon's lock itself for a
+    moment.
 
     Returns:
         int: The PID of the stopped daemon, 0 for a unit still starting it.
@@ -581,7 +583,10 @@ def stop() -> int:
             within 10 seconds.
     """
     with restarting():
-        if sys.platform != "darwin" and unit_state() == "active":
+        state = unit_state()
+        if state == "active" and sys.platform == "darwin":
+            return _stop_agent_daemon()
+        if state == "active":
             pid = is_locked(SERVER_PID_FILE)[1]
             # systemctl returns once the daemon is gone
             _systemctl("stop")
@@ -1295,6 +1300,33 @@ def _agent_state() -> UnitState | None:
     if info is None or info.get("pid") == str(os.getpid()):
         return None
     return "active" if info.get("state") == "running" else "enabled"
+
+
+def _stop_agent_daemon() -> int:
+    """
+    Stop the agent's daemon with SIGTERM, which leaves the agent down, and
+    wait until launchd sees the job end. The daemon releases its lock before
+    its process exits, and `kickstart` does nothing for a job that still
+    runs, so a start right after the lock went would not start it.
+
+    Returns:
+        int: The PID of the stopped daemon.
+
+    Raises:
+        Exception: If it does not stop, or the job does not end, within 10
+            seconds each.
+    """
+    pid = stop_process()
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        info = _agent_info()
+        if info is None or info.get("state") != "running":
+            return pid
+        time.sleep(0.1)
+    raise Exception(
+        f"the daemon (pid {pid}) released its lock, but its process did not "
+        f"exit in {_STOP_TIMEOUT:.0f} s"
+    )
 
 
 def _launchctl(*args: str) -> None:

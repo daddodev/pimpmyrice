@@ -256,6 +256,8 @@ class FakeLaunchctl:
         self.pid = 0
         self.path = str(daemon_control.AGENT_FILE)
         self.calls: list[str] = []
+        # prints that still show a job running whose daemon released its lock
+        self.exiting = 0
 
     def run(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         assert argv[0] == "launchctl"
@@ -266,8 +268,12 @@ class FakeLaunchctl:
                 return subprocess.CompletedProcess(
                     argv, 113, stdout="", stderr="Could not find service"
                 )
-            state = "running" if self.pid else "not running"
             pid = f"\tpid = {self.pid}\n" if self.pid else ""
+            state = "running" if self.pid else "not running"
+            if self.exiting:
+                self.exiting -= 1
+                if not self.exiting:
+                    self.pid = 0
             # nested blocks repeat keys, which must not count
             stdout = (
                 f"{target} = {{\n\tactive count = 1\n\tpath = {self.path}\n"
@@ -465,13 +471,15 @@ def test_start_and_restart_go_through_launchd_and_stop_signals(
 
     def stop_process() -> int:
         signaled.append(launchctl.pid)
-        launchctl.pid = 0
+        launchctl.exiting = 3
         return signaled[-1]
 
     monkeypatch.setattr(daemon_control, "stop_process", stop_process)
     launchctl.calls.clear()
     assert daemon_control.stop() == 200
     assert signaled == [200] and launchctl.calls == []
+    # it waited for the job to end, so the next kickstart starts a daemon
+    assert launchctl.pid == 0
     assert daemon_control.unit_state() == "enabled"
 
     assert daemon_control.start_unit().pid == 100
@@ -520,7 +528,7 @@ def test_a_new_token_restarts_the_agent(
 
     def stop_process() -> int:
         daemon.__exit__()
-        launchctl.pid = 0
+        launchctl.exiting = 3
         return 100
 
     monkeypatch.setattr(daemon_control, "stop_process", stop_process)
@@ -532,6 +540,8 @@ def test_a_new_token_restarts_the_agent(
         if is_locked(SERVER_PID_FILE)[0]:
             daemon.__exit__()
     assert restarted is not None and restarted.pid == 100
+    # the kickstart came once launchd saw the old job end
+    assert launchctl.exiting == 0
     assert launchctl.calls == [f"kickstart gui/501/{daemon_control.AGENT_LABEL}"]
 
 
