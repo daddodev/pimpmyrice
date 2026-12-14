@@ -56,6 +56,12 @@ USER_UNIT_FILE = OS_CONFIG_DIR / "systemd" / "user" / UNIT
 # on Windows. Tests use another name, so they never touch the user's value.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "PimpMyRice-testing" if TESTING else "PimpMyRice"
+# Where Windows records that the user turned a Run entry off, in Task Manager's
+# Startup tab or in Settings, as a binary value of the same name. It keeps the
+# Run value itself.
+STARTUP_APPROVED_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+)
 # The LaunchAgent `pimp daemon enable` writes on macOS. Under PIMP_TESTING its
 # plist lands in the test home, which launchd never reads at login;
 # `launchctl bootstrap` loads it from any path.
@@ -846,14 +852,14 @@ _NO_USER_MANAGER = (
 def starts_at_login() -> bool:
     """
     Whether the daemon starts at login: its systemd unit is enabled on
-    Linux, its Run value exists on Windows, or its LaunchAgent's plist on
-    macOS.
+    Linux, its Run value exists on Windows and the user did not turn it off
+    in the Startup settings, or its LaunchAgent's plist exists on macOS.
 
     Returns:
         bool: Whether it starts at login.
     """
     if sys.platform == "win32":
-        return _run_value() is not None
+        return _approved_run_value() is not None
     if sys.platform == "darwin":
         return AGENT_FILE.exists()
     if sys.platform.startswith("linux"):
@@ -1139,7 +1145,11 @@ def _enable_run_value(config: DaemonConfig) -> DaemonStatus:
     return status()
 
 
-def _run_value() -> str | None:
+def _approved_run_value() -> str | None:
+    """
+    The Run value, or None when it is missing or the user turned it off in
+    the Startup settings, so Windows does not run it at login.
+    """
     if sys.platform != "win32":
         return None
     import winreg
@@ -1149,11 +1159,25 @@ def _run_value() -> str | None:
             value, _ = winreg.QueryValueEx(key, RUN_VALUE)
     except FileNotFoundError:
         return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY) as key:
+            approved, _ = winreg.QueryValueEx(key, RUN_VALUE)
+    except FileNotFoundError:
+        # no mark: the entry runs
+        return str(value)
+    # Task Manager writes 02 for on and 03 for off as the first byte; an odd
+    # one means off
+    if isinstance(approved, bytes) and approved and approved[0] & 1:
+        return None
     return str(value)
 
 
 def _set_run_value(command: str | None) -> None:
-    """Write the Run value, or remove it for None."""
+    """
+    Write the Run value, or remove it for None. Either way the user's
+    Startup setting for it goes, so the new value runs at login and a removed
+    one leaves nothing behind.
+    """
     if sys.platform != "win32":
         raise Exception("the Run key exists only on Windows")
     import winreg
@@ -1163,11 +1187,18 @@ def _set_run_value(command: str | None) -> None:
     ) as key:
         if command is not None:
             winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
-            return
-        try:
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
             winreg.DeleteValue(key, RUN_VALUE)
-        except FileNotFoundError:
-            pass
+    except FileNotFoundError:
+        pass
 
 
 # macOS: a LaunchAgent

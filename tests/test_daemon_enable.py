@@ -606,11 +606,13 @@ def _wait_for_daemon(port: int) -> DaemonStatus:
     raise AssertionError("the daemon did not start in 30 s")
 
 
-def _query_run_value() -> str | None:
-    """The Run value as `reg query` reads it, or None when it is missing."""
-    key = f"HKCU\\{daemon_control.RUN_KEY}"
+def _reg_query(key: str) -> str | None:
+    """
+    Our value under an HKEY_CURRENT_USER key, as `reg query` prints its data,
+    or None when it is missing.
+    """
     shown = subprocess.run(
-        ["reg", "query", key, "/v", daemon_control.RUN_VALUE],
+        ["reg", "query", f"HKCU\\{key}", "/v", daemon_control.RUN_VALUE],
         capture_output=True,
         text=True,
     )
@@ -618,10 +620,26 @@ def _query_run_value() -> str | None:
         return None
     # "    PimpMyRice-testing    REG_SZ    <command line>"
     for line in shown.stdout.splitlines():
-        name, _, rest = line.strip().partition("    REG_SZ    ")
+        name, _, rest = line.strip().partition("    ")
         if name == daemon_control.RUN_VALUE:
-            return rest
+            return rest.strip().partition("    ")[2]
     raise AssertionError(shown.stdout)
+
+
+def _query_run_value() -> str | None:
+    return _reg_query(daemon_control.RUN_KEY)
+
+
+def _mark_startup(state: str) -> None:
+    """Turn the entry on or off as Task Manager's Startup tab does."""
+    # a state byte, three zero bytes and the FILETIME of the change
+    data = f"{state}000000" + "80f5e3c1a46ddb01"
+    subprocess.run(
+        ["reg", "add", f"HKCU\\{daemon_control.STARTUP_APPROVED_KEY}"]
+        + ["/v", daemon_control.RUN_VALUE, "/t", "REG_BINARY", "/d", data, "/f"],
+        check=True,
+        capture_output=True,
+    )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Run key is Windows only")
@@ -654,9 +672,22 @@ def test_the_run_value_starts_the_daemon_at_login() -> None:
         started = _wait_for_daemon(port)
         assert started.login
 
+        # the Startup settings keep the Run value and mark it off
+        _mark_startup("02")
+        assert daemon_control.status().login
+        _mark_startup("03")
+        assert _query_run_value() == command
+        assert not daemon_control.status().login
+        # enable turns it back on
+        assert daemon_control.enable(config).login
+        assert _reg_query(daemon_control.STARTUP_APPROVED_KEY) is None
+        assert daemon_control.status().login
+
+        _mark_startup("03")
         disabled = daemon_control.disable()
         assert not disabled.running and not disabled.login
         assert _query_run_value() is None
+        assert _reg_query(daemon_control.STARTUP_APPROVED_KEY) is None
     finally:
         if is_locked(SERVER_PID_FILE)[0]:
             daemon_control.stop()
