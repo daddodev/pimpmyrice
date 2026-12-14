@@ -189,7 +189,7 @@ module_app = App(
 )
 daemon_app = App(
     name="daemon",
-    help="Start, stop, inspect and pair the daemon.\n\n"
+    help="Start, stop, inspect and pair the daemon, and start it at login.\n\n"
     "For example: pimp daemon start --detach",
 )
 completions_app = App(
@@ -999,7 +999,7 @@ def _port(_type: object, value: int | None) -> None:
 
 
 PORT_OPTION = Parameter(
-    help="Port to listen on, instead of daemon.port in config.yaml (5000 by default).",
+    help="Port to listen on, instead of daemon.port in config.yaml (5123 by default).",
     validator=_port,
 )
 NO_TRAY_OPTION = Parameter(help="Run without the tray icon.")
@@ -1087,6 +1087,44 @@ def daemon_status() -> object:
     return local.Daemon(action="status")
 
 
+@daemon_app.command(name="enable")
+def daemon_enable() -> object:
+    """Start the daemon at login, and now unless it runs.
+
+    On Linux it writes a systemd user unit that runs this pimp, in
+    ~/.config/systemd/user, enables it and starts it. A package's unit is
+    left to systemctl. On Windows it adds the PimpMyRice value to the Run
+    key of the current user, which starts the daemon without a console
+    window. On macOS it writes the LaunchAgent
+    ~/Library/LaunchAgents/com.pimpmyrice.daemon.plist with this pimp and
+    your PATH, and loads it. launchd restarts the daemon if it crashes. The
+    daemon takes its settings from config.yaml.
+
+    For example:
+
+        pimp daemon enable
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="enable")
+
+
+@daemon_app.command(name="disable")
+def daemon_disable() -> object:
+    """Stop starting the daemon at login, and stop it if it runs.
+
+    It removes the systemd unit, the Run value or the LaunchAgent that
+    `pimp daemon enable` wrote.
+
+    For example:
+
+        pimp daemon disable
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="disable")
+
+
 @daemon_app.command(name="pair")
 def daemon_pair(
     *,
@@ -1094,7 +1132,7 @@ def daemon_pair(
         str | None,
         Parameter(
             help="URL the device reaches the daemon at, such as "
-            "http://192.168.1.20:5000. Defaults to this machine's address on "
+            "http://192.168.1.20:5123. Defaults to this machine's address on "
             "the network and the daemon's port."
         ),
     ] = None,

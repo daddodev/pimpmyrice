@@ -16,13 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--json` on every command prints its result as JSON on stdout, `null` for a command without one, and `{"error": {"message": ...}}` when it fails or logs an error, with a `result` key when it got that far, such as the report of an apply in which modules failed
 - `pimp theme show [THEME] [MODE]` shows a theme's wallpaper, palette with hex values, tags, modes and styles. The wallpaper uses the kitty graphics protocol (kitty, Ghostty), sixel (foot, WezTerm) or half blocks, and `--no-image` turns it off
 - `pimp daemon start|stop|restart|status`. `start` runs the daemon in the terminal, and `--detach` runs it in the background. `restart` stops it and starts it the same way, with `config.yaml` read again. When the `pimpmyrice.service` systemd user unit is enabled or running, `start`, `restart` and `stop` go through `systemctl --user`, and the unit's own `pimp daemon start` runs the daemon
-- `daemon:` in `config.yaml` sets the daemon's `host`, `port` and `tray` (defaults `127.0.0.1`, `5000`, `true`). `--host`, `--port` and `--no-tray` override it for one run. pimp does not write the section into your file
+- `pimp daemon enable` starts the daemon at login, and now, for installs without a packaged unit. On Linux it writes the systemd user unit `~/.config/systemd/user/pimpmyrice.service` with the path of the running `pimp` and enables it. A packaged unit stays with `systemctl`. On Windows it adds the `PimpMyRice` value to the current user's Run key, which starts the daemon through `pythonw.exe`, without a console window. `pimp daemon disable` removes the entry and stops the daemon. `pimp daemon status`, `pimp info` and their `--json` gain `login`
+- `pimp daemon enable` on macOS writes the LaunchAgent `~/Library/LaunchAgents/com.pimpmyrice.daemon.plist`, which runs the `pimp` that wrote it with the shell's PATH, restarts the daemon when it crashes, and leaves it stopped after `pimp daemon stop` or once `pimp` is removed. `start` and `restart` go through `launchctl kickstart`, and `disable` unloads the agent and removes the file
+- The tray's "Open GUI" runs the app whose path the app wrote to `gui_path` in the cache directory, before it looks for `pimp-tauri` on PATH
+- `daemon:` in `config.yaml` sets the daemon's `host`, `port` and `tray` (defaults `127.0.0.1`, `5123`, `true`). `--host`, `--port` and `--no-tray` override it for one run. pimp does not write the section into your file
 - `pimp daemon pair` prints a `pimpmyrice://pair?url=...&token=...` link and its QR code, which pair the app on a phone with the daemon. It fails while the daemon listens only on `127.0.0.1` and says to set `host: 0.0.0.0` under `daemon:`. `--url` sets the address the phone uses, and `--reset` replaces the token, which unpairs every device, and restarts the daemon
 - The daemon warns at startup when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, since module commands run in its environment
 - The AUR, COPR, PPA and Nix packages ship the systemd user unit `pimpmyrice.service`, which runs the daemon with the graphical session. The AUR, COPR and PPA packages enable it for every user, and `systemctl --user mask pimpmyrice.service` turns it off for one. On NixOS, add the package to `systemd.packages` and set `systemd.user.services.pimpmyrice.wantedBy` and `enableDefaultPath = false`. Module commands run in the unit's environment, so the session has to export its variables to systemd, as `dbus-update-activation-environment --systemd --all` and UWSM do. A stop or restart of the unit leaves running the programs that modules started, such as a bar
 - `daemon` and `tui` extras: `pip install "pimpmyrice[daemon]"`
 - `theme delete` and `module delete` ask first in a terminal. `--yes` skips the question, and without a terminal they need it
-- `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version and the daemon's state
+- `pimp info` shows the current theme and mode, a palette strip, theme and module counts, the core version, the daemon's state and the config folder
 - `module enable` and `module disable` CLI commands
 - `pimp theme set THEME [MODE]` takes the mode as a positional argument
 - `append` module action, which appends text to an existing file
@@ -53,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Applying a theme shows a live list of modules with their status and time, which collapses into one summary line with the module count, the total time and the failed modules, followed by their errors. `-v` keeps the list, with each module's log lines under it. The per-module "done in" lines are gone
 - Exit status 1 means the command failed and 2 a usage error. While a command runs, anything its modules print goes to stderr. `edit` refuses to start without a terminal
 - `pimp` no longer writes a zsh completion file on every start. If you do not run `pimp completions install`, delete `~/.cache/oh-my-zsh/completions/_pimp`, which shadows the new script
-- The daemon ships in core and starts with `pimp daemon start`; the `pimp-daemon` package and command are gone. It writes its address to `server.json` next to its lock, and `pimp` connects to whatever host and port it listens on. A daemon of another core version refuses `pimp`'s commands, so `pimp` restarts it when it is idle and sends the command again. A busy one is left running, and the command fails with a note to retry once it is done
+- The daemon ships in core and starts with `pimp daemon start`; the `pimp-daemon` package and command are gone. It writes its address to `server.json` next to its lock, and `pimp` connects to whatever host and port it listens on. It listens on port 5123 by default instead of 5000, which AirPlay Receiver takes on macOS. A daemon of another core version refuses `pimp`'s commands, so `pimp` restarts it when it is idle and sends the command again. A busy one is left running, and the command fails with a note to retry once it is done
 - The daemon's API is `POST /v1/command`, which takes a command model and streams JSON lines, `GET /v1/events` (server-sent events with every change and command, replayed after a reconnect), `GET /v1/themes/{name}/wallpaper`, `POST /v1/uploads` for images sent to `gen` as `upload:<id>`, and `GET /v1/hello`. `/v1/cli_command`, the other routes and the websocket are gone, so the app needs its next release. An unknown `/vN` path answers 404 with the API versions the daemon serves
 - The `daemon` extra installs starlette, uvicorn and watchfiles instead of fastapi, `uvicorn[standard]` and watchdog, and segno for the QR code of `pimp daemon pair`
 - pimpmyrice needs pydantic 2.12 or newer
@@ -91,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - YAML files load with the safe loader, so a `module.yaml` cannot run Python
 - `edit` runs `$EDITOR` without a shell and accepts only plain names
 - `if_running` matches Nix wrappers (`.NAME-wrapped`), the executable name and argv[0]
-- Config, cache and runtime files follow the OS conventions: on Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`; on Windows the config moves to `%APPDATA%\pimpmyrice`; on macOS to `~/Library/Application Support/pimpmyrice`
+- Cache and runtime files follow the OS conventions. On Linux the log moves to `$XDG_CACHE_HOME/pimpmyrice` and the PID files to `$XDG_RUNTIME_DIR/pimpmyrice`. On Windows the cache, the logs and the PID files go to `%LOCALAPPDATA%\pimpmyrice`; on macOS the cache and logs go to `~/Library/Caches/pimpmyrice` and the PID files to `~/Library/Application Support/pimpmyrice/run`. The config stays in `~/pimpmyrice` on Windows and macOS, where pimp reads a 0.4.3 config in place and converts it to YAML
+- On Linux the config follows `XDG_CONFIG_HOME`, which 0.4.3 ignored. When `~/.config/pimpmyrice` exists and `$XDG_CONFIG_HOME/pimpmyrice` doesn't, pimp warns with both paths and moves nothing
 - Colors in styles are parsed and validated as `Color`
 - Theme names can be up to 30 characters, up from 20
 - A module that fails or is skipped in one stage does not run its later stages
@@ -104,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The daemon exits with status 0 on SIGTERM. It used to end by the signal after shutting down, and skipped removing `server.json`
 - `pimp theme rewrite` and `pimp module rewrite` did nothing
 - The daemon applied a theme again when it saved that theme's file itself, as `pimp tags add` on the current theme does. Its watcher now compares each file with memory
 - Two applies sent to the daemon at once no longer fail with "another instance is applying a theme!": the second waits
@@ -141,7 +146,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `theme export` failed when the output folder did not exist before the wallpaper was copied
 - The release workflow ranked `0.5.0rc1` above `0.5.0` and treated a failed PyPI or AUR lookup as nothing published
 - A `python` action could see another module's `module_dir`, `templates_dir` and `files_dir`, left in the theme_dict by a stage 1 module, and saw its own only after a `shell` or `file` action. Every `python` action now finds its own module's path variables in the theme_dict while it runs, and they leave the theme_dict when it returns
+- A `detached: true` shell command on Windows lost the backslashes in its paths, because pimp split it by POSIX rules. Windows now gets the command line whole
+- On Windows, every module shell command run by the daemon opened a console window, because the daemon has no console. Module commands now start with `CREATE_NO_WINDOW`
+- `pimp module install` failed on Windows accounts without Developer Mode, because init could not create the `<target>.j2` symlink. Init now logs a warning and goes on. A failed `link` action still fails, and on Windows both messages name Developer Mode
 - `pimp module delete` failed on Windows for a module cloned with git: git marks its object files read-only, and Windows refused to delete them
+- On Windows, `pimp daemon stop` and the tray's "Stop server" ended the daemon with TerminateProcess, which left the module commands of a running apply behind. Both now ask the daemon to stop through `POST /v1/shutdown`, a new route that needs the token, and `pimp daemon stop` terminates it only when it is still running 10 s later
 
 ## [0.4.3] - 2025-08-15
 

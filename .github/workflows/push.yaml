@@ -146,12 +146,198 @@ jobs:
           pimp --json daemon status | tee status.json
           grep -q '"running": false' status.json
 
+      # AirPlay Receiver listens on 5000 on macOS, which is why the default
+      # is 5123. On Windows, Hyper-V and WinNAT reserve port ranges.
+      - name: Check that the default port is free
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            lsof -nP -iTCP:5000 -sTCP:LISTEN || echo "nothing listens on 5000"
+            if lsof -nP -iTCP:5123 -sTCP:LISTEN; then exit 1; fi
+          else
+            netsh int ipv4 show excludedportrange protocol=tcp | tr -d '\r' | tee ranges.txt
+            if awk '$1 ~ /^[0-9]+$/ && $1 <= 5123 && 5123 <= $2' ranges.txt | grep .; then exit 1; fi
+          fi
+
+      - name: Run a test daemon on the default port
+        working-directory: ${{ runner.temp }}
+        run: |
+          if grep -rqs --include=config.yaml '^daemon:' tests/files; then exit 1; fi
+          pimp daemon start --detach --no-tray
+          pimp --json daemon status | tee status.json
+          grep -q '"port": 5123' status.json
+          token=$(cat "$(find tests/files -name daemon_token)")
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:5123/v1/hello
+          pimp daemon stop
+
       - name: Show the daemon log
         if: always()
         working-directory: ${{ runner.temp }}
         run: |
           find tests/files -name daemon.log -exec cat {} + || true
           pimp daemon stop || true
+
+  # `pimp daemon enable` against a real systemd user manager. It runs without
+  # PIMP_TESTING, since systemd reads units only from the real
+  # ~/.config/systemd/user; the runner is thrown away afterwards.
+  enable_linux:
+    name: Daemon enable (ubuntu-latest)
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      # the runner's session has no user manager; lingering starts one
+      - name: Start a user manager
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          for _ in $(seq 100); do test -S "$runtime/bus" && break; sleep 0.1; done
+          XDG_RUNTIME_DIR="$runtime" systemctl --user is-system-running || true
+
+      - name: Enable, use and disable the unit
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -x
+          unit=pimpmyrice.service
+          mkdir -p ~/.config/pimpmyrice
+          printf 'daemon:\n  tray: false\n' > ~/.config/pimpmyrice/config.yaml
+          pimp daemon enable
+          test "$(systemctl --user is-enabled $unit)" = enabled
+          systemctl --user show -p ExecStart $unit | grep -F "$(uv tool dir --bin)/pimp"
+          pimp --json daemon status | tee status.json
+          jq -e '.running and .login' status.json
+          # the unit's main process is the daemon: pimp daemon start execs it
+          test "$(jq .pid status.json)" = "$(systemctl --user show -p MainPID --value $unit)"
+          pimp theme list
+          # restart and start go through the unit
+          pimp daemon restart
+          pid=$(systemctl --user show -p MainPID --value $unit)
+          test "$pid" != "$(jq .pid status.json)"
+          pimp daemon stop
+          test "$(systemctl --user is-active $unit)" != active
+          pimp daemon start
+          test "$(systemctl --user is-active $unit)" = active
+          pimp daemon disable
+          pimp --json daemon status | tee status.json
+          jq -e '(.running or .login) | not' status.json
+          test ! -e ~/.config/systemd/user/$unit
+          # `! cmd` would not fail the step under bash -e
+          if systemctl --user is-enabled $unit; then exit 1; fi
+
+      - name: Show the unit's log
+        if: always()
+        run: journalctl --user -u pimpmyrice.service --no-pager || true
+
+  # `pimp daemon enable` against the runner's launchd. It runs without
+  # PIMP_TESTING, to load the agent from the real ~/Library/LaunchAgents
+  # as a login would; the runner is thrown away afterwards.
+  enable_macos:
+    name: Daemon enable (macos-latest)
+    needs: setup
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Enable, use and disable the agent
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -x
+          label=com.pimpmyrice.daemon
+          target="gui/$(id -u)/$label"
+          plist=~/Library/LaunchAgents/$label.plist
+          pimp=$(uv tool dir --bin)/pimp
+          status() { pimp --json daemon status | tee status.json; }
+          # a top-level field of `launchctl print`, indented once
+          field() { launchctl print "$target" | sed -n "s/^[[:space:]]$1 = //p"; }
+          # AirPlay Receiver can hold port 5000 on macOS
+          config=$("$(uv tool dir)/pimpmyrice/bin/python" -c 'from pimpmyrice.config_paths import CONFIG_FILE; print(CONFIG_FILE)')
+          mkdir -p "$(dirname "$config")"
+          printf 'daemon:\n  port: 5123\n  tray: false\n' > "$config"
+
+          pimp daemon enable
+          plutil -p "$plist"
+          test "$(plutil -extract ProgramArguments.3 raw "$plist")" = "$pimp"
+          test "$(plutil -extract EnvironmentVariables.PATH raw "$plist")" = "$PATH"
+          status
+          jq -e '.running and .login and .port == 5123' status.json
+          # launchd's job is the daemon: sh and pimp exec in turn
+          test "$(field pid)" = "$(jq .pid status.json)"
+          pimp theme list
+
+          # restart and start go through launchd
+          pimp daemon restart
+          old=$(jq .pid status.json)
+          status
+          test "$(jq .pid status.json)" != "$old"
+
+          # a crash restarts the daemon
+          crashed=$(jq .pid status.json)
+          kill -9 "$crashed"
+          for _ in $(seq 300); do
+            pid=$(pimp --json daemon status | jq .pid)
+            if [ "$pid" != null ] && [ "$pid" != "$crashed" ]; then break; fi
+            sleep 0.1
+          done
+          test "$pid" != null && test "$pid" != "$crashed"
+
+          # a stop stays down, past launchd's 10 s throttle
+          pimp daemon stop
+          sleep 12
+          status
+          jq -e '.running | not' status.json
+          test "$(field state)" = "not running"
+          pimp daemon start
+          status
+          jq -e .running status.json
+
+          # without pimp the agent exits 0 and stays down
+          pimp daemon stop
+          mv "$pimp" "$pimp.away"
+          runs=$(field runs)
+          launchctl kickstart "$target"
+          # the job runs once: sh finds no pimp and exits 0
+          for _ in $(seq 300); do
+            if [ "$(field runs)" = $((runs + 1)) ]; then break; fi
+            sleep 0.1
+          done
+          test "$(field runs)" = $((runs + 1))
+          # and stays down past launchd's 10 s throttle
+          sleep 12
+          launchctl print "$target"
+          test "$(field runs)" = $((runs + 1))
+          test "$(field state)" = "not running"
+          test "$(field "last exit code")" = 0
+          mv "$pimp.away" "$pimp"
+
+          pimp daemon disable
+          status
+          jq -e '(.running or .login) | not' status.json
+          test ! -e "$plist"
+          # `! cmd` would not fail the step under bash -e
+          if launchctl print "$target"; then exit 1; fi
+
+      - name: Show the agent's log
+        if: always()
+        run: cat ~/Library/Caches/pimpmyrice/logs/daemon.log || true
 
   # FORMATTING
 

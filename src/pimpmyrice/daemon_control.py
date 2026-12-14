@@ -1,6 +1,7 @@
 """
 Start, stop and inspect the daemon, directly or through its systemd user
-unit, and make the link that pairs a device with it.
+unit or LaunchAgent, start it at login, and make the link that pairs a device
+with it.
 
 This module imports none of the daemon's dependencies, so `pimp daemon`
 works, and says what to install, without the daemon extra.
@@ -8,7 +9,9 @@ works, and says what to install, without the daemon extra.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
+import logging
 import os
 import secrets
 import signal
@@ -18,6 +21,7 @@ import sys
 import time
 from importlib.metadata import version
 from importlib.util import find_spec
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from urllib.parse import urlencode, urlsplit
 
@@ -26,7 +30,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from pimpmyrice.config_paths import (
     DAEMON_RESTART_LOCK,
     DAEMON_TOKEN_FILE,
+    HOME_DIR,
     LOGS_DIR,
+    OS_CONFIG_DIR,
     PIMP_RUNTIME_DIR,
     SERVER_ADDRESS_FILE,
     SERVER_PID_FILE,
@@ -38,10 +44,30 @@ from pimpmyrice.utils import Lock, is_locked
 if TYPE_CHECKING:
     from pimpmyrice.config_file import DaemonConfig
 
+log = logging.getLogger(__name__)
+
 DAEMON_LOG_FILE = LOGS_DIR / "daemon.log"
 # The systemd user unit that packages ship. Tests use another name, so they
 # never reach the user's daemon.
 UNIT = "pimpmyrice-testing.service" if TESTING else "pimpmyrice.service"
+# The unit `pimp daemon enable` writes for an install without a packaged one.
+# Under PIMP_TESTING it lands in the test home, where systemd never reads it.
+USER_UNIT_FILE = OS_CONFIG_DIR / "systemd" / "user" / UNIT
+# The value under this HKEY_CURRENT_USER key that starts the daemon at login
+# on Windows. Tests use another name, so they never touch the user's value.
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "PimpMyRice-testing" if TESTING else "PimpMyRice"
+# Where Windows records that the user turned a Run entry off, in Task Manager's
+# Startup tab or in Settings, as a binary value of the same name. It keeps the
+# Run value itself.
+STARTUP_APPROVED_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+)
+# The LaunchAgent `pimp daemon enable` writes on macOS. Under PIMP_TESTING its
+# plist lands in the test home, which launchd never reads at login;
+# `launchctl bootstrap` loads it from any path.
+AGENT_LABEL = "com.pimpmyrice.daemon-testing" if TESTING else "com.pimpmyrice.daemon"
+AGENT_FILE = HOME_DIR / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
 
 # the packages of the daemon extra that the daemon cannot run without
 _REQUIRED = ("starlette", "uvicorn", "watchfiles")
@@ -54,6 +80,7 @@ _INSTALL_HINT = (
     '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
 )
 RESTART_HINT = "run `pimp daemon restart`"
+SHUTDOWN_ROUTE = "/v1/shutdown"
 _ADDRESS_TIMEOUT = 2.0
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
@@ -219,7 +246,9 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     with restarting():
         running = is_locked(SERVER_PID_FILE)[0]
         state = unit_state() if running else None
-        if state == "active":
+        if state == "active" and sys.platform == "darwin":
+            _stop_agent_daemon()
+        elif state == "active":
             # systemctl returns once the daemon is gone
             _systemctl("stop")
         elif running:
@@ -265,7 +294,7 @@ def connect_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://127.0.0.1:5000".
+        str: Base URL, such as "http://127.0.0.1:5123".
     """
     return _http_url(connect_host(host), port)
 
@@ -307,11 +336,21 @@ def daemon_address() -> tuple[str, int]:
 
 def status() -> DaemonStatus:
     """
-    Whether the daemon runs, with its PID, address, version and uptime.
+    Whether the daemon runs, with its PID, address, version and uptime, and
+    whether it starts at login.
 
     Returns:
         DaemonStatus: The daemon's state.
     """
+    return _with_login(_process_status())
+
+
+def _with_login(current: DaemonStatus) -> DaemonStatus:
+    return current.model_copy(update={"login": starts_at_login()})
+
+
+def _process_status() -> DaemonStatus:
+    # status() without the login entry, which can cost a systemctl call
     running, pid = is_locked(SERVER_PID_FILE)
     if not running:
         return DaemonStatus(running=False)
@@ -430,12 +469,12 @@ def _wait_until_serving(
             raise Exception(
                 f"the daemon exited with status {process.returncode}, {hint}"
             )
-        current = status()
+        current = _process_status()
         # A concurrent start can have launched the daemon that holds the lock,
         # on another address; this child then exits. The PIDs cannot tell:
         # on Windows a venv's python.exe runs the interpreter as a child.
         if current.host == host and current.port == port and _reachable(host, port):
-            return current
+            return _with_login(current)
         time.sleep(0.1)
     raise Exception(f"the daemon did not start in {_START_TIMEOUT:.0f} s, {hint}")
 
@@ -454,6 +493,18 @@ def run_foreground(host: str, port: int, tray: bool, verbose: bool) -> NoReturn:
     argv = daemon_argv(host, port, tray, verbose)
     if sys.platform == "win32":
         # Windows has no exec: os.execv starts a new process and exits
+        if sys.__stderr__ is None:
+            # pythonw has no console, and the daemon's output would be lost
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            with open(DAEMON_LOG_FILE, "wb") as output:
+                sys.exit(
+                    subprocess.call(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                    )
+                )
         sys.exit(subprocess.call(argv))
     os.execv(argv[0], argv)
 
@@ -524,18 +575,25 @@ def restart_foreground(host: str, port: int, tray: bool, verbose: bool) -> int:
 def stop() -> int:
     """
     Stop the daemon and wait until it releases its lock. While its systemd
-    unit runs, the unit stops it. A restart running meanwhile finishes
-    first, since a reset holds the daemon's lock itself for a moment.
+    unit runs, the unit stops it. A LaunchAgent's daemon gets SIGTERM like
+    any other, its clean exit keeps the agent from restarting it, and the
+    stop waits until launchd sees the job end. A restart running meanwhile
+    finishes first, since a reset holds the daemon's lock itself for a
+    moment.
 
     Returns:
         int: The PID of the stopped daemon, 0 for a unit still starting it.
 
     Raises:
         Exception: If it does not run, is still starting, or does not stop
-            within 10 seconds.
+            within 10 seconds, or, for a LaunchAgent, launchd still shows
+            its process 10 seconds later.
     """
     with restarting():
-        if unit_state() == "active":
+        state = unit_state()
+        if state == "active" and sys.platform == "darwin":
+            return _stop_agent_daemon()
+        if state == "active":
             pid = is_locked(SERVER_PID_FILE)[1]
             # systemctl returns once the daemon is gone
             _systemctl("stop")
@@ -545,8 +603,14 @@ def stop() -> int:
 
 def stop_process() -> int:
     """
-    Stop the daemon with SIGTERM, past its systemd unit, and wait until it
-    releases its lock.
+    Stop the daemon, past its systemd unit, and wait until it releases its
+    lock.
+
+    On Linux and macOS it sends SIGTERM. Windows has no such signal: os.kill
+    there is TerminateProcess, which leaves the module commands of a running
+    apply behind. So on Windows it asks the daemon to stop through
+    `POST /v1/shutdown`, and terminates it only when the request fails or
+    the daemon does not stop within 10 seconds.
 
     Returns:
         int: The PID of the stopped daemon.
@@ -563,14 +627,67 @@ def stop_process() -> int:
     if pid <= 0:
         raise Exception("the daemon is starting, try again")
 
-    os.kill(pid, signal.SIGTERM)
+    if sys.platform == "win32" and request_shutdown(pid):
+        if _wait_for_exit():
+            return pid
+        log.warning(
+            f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s, "
+            "terminating it"
+        )
 
+    os.kill(pid, signal.SIGTERM)
+    if _wait_for_exit():
+        return pid
+    raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
+
+
+def _wait_for_exit() -> bool:
+    """Wait up to the stop timeout for the daemon to release its lock."""
     deadline = time.monotonic() + _STOP_TIMEOUT
     while time.monotonic() < deadline:
         if not is_locked(SERVER_PID_FILE)[0]:
-            return pid
+            return True
         time.sleep(0.1)
-    raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
+    return False
+
+
+def request_shutdown(pid: int) -> bool:
+    """
+    Ask the daemon to stop through `POST /v1/shutdown`, as SIGTERM would.
+
+    Args:
+        pid (int): PID of the process that holds the daemon's lock.
+
+    Returns:
+        bool: Whether the daemon accepted. It exits once its commands end.
+    """
+    address = read_address(pid)
+    if address is None:
+        return False
+    connection = http.client.HTTPConnection(
+        connect_host(address.host), address.port, timeout=5
+    )
+    try:
+        connection.connect()
+        # the address it reached, so the Host header passes the daemon's
+        # host check whatever name the daemon was started with
+        peer = str(connection.sock.getpeername()[0])
+        headers = {
+            "Authorization": f"Bearer {read_token()}",
+            "Host": f"[{peer}]:{address.port}"
+            if ":" in peer
+            else f"{peer}:{address.port}",
+        }
+        connection.request("POST", SHUTDOWN_ROUTE, headers=headers)
+        status = connection.getresponse().status
+    except Exception as exc:
+        log.debug("could not ask the daemon to stop", exc_info=exc)
+        return False
+    finally:
+        connection.close()
+    if status != 202:
+        log.debug(f"the daemon answered the shutdown with status {status}")
+    return status == 202
 
 
 def restarting() -> Lock:
@@ -607,35 +724,25 @@ UnitState = Literal["active", "enabled"]
 
 def unit_state() -> UnitState | None:
     """
-    Whether the daemon's systemd user unit is in use.
+    Whether the daemon's systemd user unit, or its LaunchAgent on macOS, is
+    in use.
 
     Returns:
         UnitState | None: "active" while the unit runs, starts, stops or
-            waits to restart the daemon, "enabled" when it is enabled but
-            stopped, and None when there is no such unit or no systemd, or
-            when this process is the unit's main process, as the unit's own
+            waits to restart the daemon, or the agent runs it, "enabled" when
+            the unit is enabled or the agent loaded but neither runs it, and
+            None when there is no such unit or agent, or when this process
+            is the unit's main process or the agent's job, as their own
             `pimp daemon start` is.
     """
+    if sys.platform == "darwin":
+        return _agent_state()
     if not sys.platform.startswith("linux"):
         return None
-    try:
-        shown = subprocess.run(
-            ["systemctl", "--user", "show", UNIT]
-            + ["--property=LoadState,ActiveState,UnitFileState,MainPID"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    # a failure means no user manager, as in an ssh session
-    if shown.returncode != 0:
-        return None
-    properties: dict[str, str] = {}
-    for line in shown.stdout.splitlines():
-        key, _, value = line.partition("=")
-        properties[key] = value
-    if properties.get("LoadState") != "loaded":
+    properties = _unit_properties(
+        "LoadState", "ActiveState", "UnitFileState", "MainPID"
+    )
+    if properties is None or properties.get("LoadState") != "loaded":
         return None
     # The unit's own `pimp daemon start` runs the daemon itself. The control
     # group cannot tell it apart: programs that module commands started, and
@@ -654,36 +761,70 @@ def unit_state() -> UnitState | None:
     return None
 
 
-def _systemctl(action: Literal["start", "stop", "restart"]) -> None:
-    done = subprocess.run(
-        ["systemctl", "--user", action, UNIT], capture_output=True, text=True
-    )
-    if done.returncode != 0:
-        raise Exception(
-            f"`systemctl --user {action} {UNIT}` failed: {done.stderr.strip()}"
+def _unit_properties(*names: str) -> dict[str, str] | None:
+    """
+    Properties of the daemon's unit, from `systemctl --user show`.
+
+    Returns:
+        dict[str, str] | None: Each property's value, or None without
+            systemd or a user manager, as in an ssh session.
+    """
+    try:
+        shown = subprocess.run(
+            ["systemctl", "--user", "show", UNIT, f"--property={','.join(names)}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if shown.returncode != 0:
+        return None
+    properties: dict[str, str] = {}
+    for line in shown.stdout.splitlines():
+        key, _, value = line.partition("=")
+        properties[key] = value
+    return properties
+
+
+def _systemctl(
+    action: Literal["start", "stop", "restart", "enable", "disable"],
+    now: bool = False,
+) -> None:
+    argv = ["systemctl", "--user", action] + (["--now"] if now else []) + [UNIT]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Exception(f"`{' '.join(argv)}` failed: {done.stderr.strip()}")
+
+
+def _reload_units() -> None:
+    argv = ["systemctl", "--user", "daemon-reload"]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Exception(f"`{' '.join(argv)}` failed: {done.stderr.strip()}")
 
 
 def start_unit() -> DaemonStatus:
     """
-    Start the daemon's unit and wait until its daemon accepts connections.
+    Start the daemon's unit or LaunchAgent and wait until its daemon accepts
+    connections.
 
     Returns:
         DaemonStatus: The started daemon.
 
     Raises:
-        Exception: If a daemon already runs, systemctl fails, or the daemon
-            does not answer within 15 seconds.
+        Exception: If a daemon already runs, systemctl or launchctl fails,
+            or the daemon does not answer within 15 seconds.
     """
     _check_not_running()
-    _systemctl("start")
+    _start_service(restart=False)
     return _wait_for_unit(None)
 
 
 def restart_unit(state: UnitState) -> DaemonStatus:
     """
-    Restart the daemon's unit, or start it, and wait until its daemon
-    accepts connections.
+    Restart the daemon's unit or LaunchAgent, or start it, and wait until
+    its daemon accepts connections.
 
     Args:
         state (UnitState): The unit's state. A daemon that runs while the
@@ -693,32 +834,42 @@ def restart_unit(state: UnitState) -> DaemonStatus:
         DaemonStatus: The new daemon.
 
     Raises:
-        Exception: If systemctl fails, or the daemon does not answer within
-            15 seconds.
+        Exception: If systemctl or launchctl fails, or the daemon does not
+            answer within 15 seconds.
     """
     running, pid = is_locked(SERVER_PID_FILE)
     if running and state != "active":
         stop_process()
-    _systemctl("restart")
+    _start_service(restart=True)
     return _wait_for_unit(pid or None)
+
+
+def _start_service(restart: bool) -> None:
+    if sys.platform == "darwin":
+        # -k ends a running daemon first
+        _launchctl("kickstart", *(["-k"] if restart else []), _agent_target())
+    else:
+        _systemctl("restart" if restart else "start")
 
 
 def _wait_for_unit(previous_pid: int | None) -> DaemonStatus:
     deadline = time.monotonic() + _START_TIMEOUT
     while time.monotonic() < deadline:
-        current = status()
+        current = _process_status()
         if (
             current.pid not in (None, previous_pid)
             and current.host is not None
             and current.port is not None
             and _reachable(current.host, current.port)
         ):
-            return current
+            return _with_login(current)
         time.sleep(0.1)
-    raise Exception(
-        f"the daemon did not start in {_START_TIMEOUT:.0f} s, "
-        f"see `journalctl --user -u {UNIT}`"
+    hint = (
+        f'see "{DAEMON_LOG_FILE}"'
+        if sys.platform == "darwin"
+        else f"see `journalctl --user -u {UNIT}`"
     )
+    raise Exception(f"the daemon did not start in {_START_TIMEOUT:.0f} s, {hint}")
 
 
 def restart_in_background(config: DaemonConfig) -> DaemonStatus:
@@ -756,6 +907,663 @@ def restart_detached(host: str, port: int, tray: bool, verbose: bool) -> DaemonS
     if is_locked(SERVER_PID_FILE)[0]:
         stop_process()
     return start_detached(host, port, tray, verbose)
+
+
+# --- starting at login ---
+
+# Windows skips a Run command line longer than this.
+_RUN_MAX = 260
+_UNIT_MARKER = "# Written by `pimp daemon enable`; `pimp daemon disable` removes it."
+_NO_USER_MANAGER = (
+    "`systemctl --user` reaches no user manager, as in an ssh session: run "
+    "`pimp daemon {action}` in the graphical session"
+)
+
+
+def starts_at_login() -> bool:
+    """
+    Whether the daemon starts at login: its systemd unit is enabled on
+    Linux, its Run value exists on Windows and the user did not turn it off
+    in the Startup settings, or its LaunchAgent's plist exists on macOS.
+
+    Returns:
+        bool: Whether it starts at login.
+    """
+    if sys.platform == "win32":
+        return _approved_run_value() is not None
+    if sys.platform == "darwin":
+        return AGENT_FILE.exists()
+    if sys.platform.startswith("linux"):
+        properties = _unit_properties("LoadState", "UnitFileState")
+        return (
+            properties is not None
+            and properties.get("LoadState") == "loaded"
+            and properties.get("UnitFileState") in ("enabled", "enabled-runtime")
+        )
+    return False
+
+
+def login_entry() -> str:
+    """
+    What starts the daemon at login, for messages.
+
+    Returns:
+        str: The unit, the registry value or the LaunchAgent.
+    """
+    if sys.platform == "win32":
+        return f"the value {RUN_VALUE} in HKEY_CURRENT_USER\\{RUN_KEY}"
+    if sys.platform == "darwin":
+        return f"the LaunchAgent {AGENT_LABEL}"
+    return f"the systemd unit {UNIT}"
+
+
+def enable(config: DaemonConfig) -> DaemonStatus:
+    """
+    Start the daemon at login, and now unless it runs.
+
+    Args:
+        config (DaemonConfig): Settings for a daemon started detached on
+            Windows. The unit's daemon reads them from config.yaml itself.
+
+    Returns:
+        DaemonStatus: The daemon.
+
+    Raises:
+        Exception: When the OS refuses, as described by `_enable_unit`,
+            `_enable_run_value` and `_enable_agent`, or on another OS.
+    """
+    if sys.platform == "win32":
+        return _enable_run_value(config)
+    if sys.platform == "darwin":
+        return _enable_agent()
+    if sys.platform.startswith("linux"):
+        return _enable_unit()
+    raise Exception(f"`pimp daemon enable` does not support {sys.platform}")
+
+
+def disable() -> DaemonStatus:
+    """
+    Stop starting the daemon at login, and stop it if it runs.
+
+    Returns:
+        DaemonStatus: The daemon, stopped.
+
+    Raises:
+        Exception: When the OS refuses, as described by `_disable_unit` and
+            `_disable_agent`, or on another OS.
+    """
+    if sys.platform == "win32":
+        _set_run_value(None)
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop()
+        return status()
+    if sys.platform == "darwin":
+        return _disable_agent()
+    if sys.platform.startswith("linux"):
+        return _disable_unit()
+    raise Exception(f"`pimp daemon disable` does not support {sys.platform}")
+
+
+# Linux: a systemd user unit next to the user's own units
+
+
+def pimp_command() -> list[str]:
+    """
+    The command that runs this pimp, for the unit's ExecStart and the
+    LaunchAgent.
+
+    Returns:
+        list[str]: The running `pimp`, as an absolute path. A PyApp
+            executable that passes its location gives it in `PYAPP`;
+            otherwise, as from `python -m pimpmyrice`, this interpreter
+            runs the package.
+    """
+    location = os.environ.get("PYAPP", "")
+    if os.path.isabs(location) and os.path.isfile(location):
+        return [location]
+    script = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if Path(script).name == "pimp" and os.path.isfile(script):
+        return [script]
+    return [sys.executable, "-P", "-m", "pimpmyrice"]
+
+
+def _systemd_quote(arg: str) -> str:
+    # ExecStart splits on spaces and expands % specifiers
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def unit_text(command: list[str]) -> str:
+    """
+    The unit `pimp daemon enable` writes. Apart from ExecStart and comments,
+    it matches packaging/systemd/pimpmyrice.service, which a test checks.
+
+    Args:
+        command (list[str]): The command that runs pimp.
+
+    Returns:
+        str: The unit file.
+    """
+    exec_start = " ".join(_systemd_quote(arg) for arg in command)
+    return f"""{_UNIT_MARKER}
+[Unit]
+Description=PimpMyRice daemon
+Documentation=https://pimpmyrice.vercel.app/docs
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart={exec_start} daemon start
+Restart=on-failure
+# Module commands start programs that outlive an apply, such as a bar, in
+# this unit's control group. A stop ends only the daemon.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target
+"""
+
+
+def _is_own_unit(fragment: str) -> bool:
+    try:
+        return USER_UNIT_FILE.exists() and os.path.samefile(fragment, USER_UNIT_FILE)
+    except OSError:
+        return False
+
+
+def _check_own_unit(properties: dict[str, str]) -> None:
+    """
+    Refuse a unit that `pimp daemon enable` did not write: one a package
+    installed, a masked one, or the user's own file in its place.
+    """
+    load_state = properties.get("LoadState")
+    fragment = properties.get("FragmentPath", "")
+    if load_state == "masked":
+        raise Exception(
+            f"{UNIT} is masked: if a package installed it, run "
+            f"`systemctl --user unmask {UNIT}` to start it at login again"
+        )
+    if load_state == "loaded" and fragment and not _is_own_unit(fragment):
+        raise Exception(
+            f'a package installed the unit "{fragment}": run '
+            f"`systemctl --user unmask {UNIT}` if you masked it, and "
+            f"`systemctl --user enable --now {UNIT}` if it is not enabled"
+        )
+    try:
+        with open(USER_UNIT_FILE, encoding="utf-8") as f:
+            first_line = f.readline().rstrip("\n")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError):
+        first_line = ""
+    if first_line != _UNIT_MARKER:
+        raise Exception(
+            f'"{USER_UNIT_FILE}" was not written by `pimp daemon enable`: '
+            "remove it, or manage it with systemctl"
+        )
+
+
+def _enable_unit() -> DaemonStatus:
+    """
+    Write the unit with this pimp's path, enable it and start it, after
+    stopping a daemon started outside it.
+
+    Raises:
+        Exception: Without a user manager, for a unit `pimp daemon enable`
+            did not write, or if systemctl fails or the daemon does not answer
+            within 15 seconds.
+    """
+    from pimpmyrice.files import write_atomic
+
+    properties = _unit_properties("LoadState", "FragmentPath")
+    if properties is None:
+        raise Exception(_NO_USER_MANAGER.format(action="enable"))
+    _check_own_unit(properties)
+    USER_UNIT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(USER_UNIT_FILE, unit_text(pimp_command()))
+    with restarting():
+        _reload_units()
+        state = unit_state()
+        if state == "active":
+            _systemctl("enable")
+            return status()
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop_process()
+        _systemctl("enable", now=True)
+        return _wait_for_unit(None)
+
+
+def _disable_unit() -> DaemonStatus:
+    """
+    Disable and stop the unit, remove its file, and stop a daemon started
+    outside it.
+
+    Raises:
+        Exception: Without a user manager, for a unit `pimp daemon enable`
+            did not write, or if systemctl fails or the daemon does not stop
+            within 10 seconds.
+    """
+    properties = _unit_properties("LoadState", "FragmentPath")
+    if properties is None:
+        raise Exception(_NO_USER_MANAGER.format(action="disable"))
+    load_state = properties.get("LoadState")
+    fragment = properties.get("FragmentPath", "")
+    if load_state == "loaded" and fragment and not _is_own_unit(fragment):
+        # a package's unit may be enabled for every user, which only a mask
+        # turns off for one
+        raise Exception(
+            f'a package installed the unit "{fragment}": turn it off with '
+            f"`systemctl --user mask {UNIT}`"
+        )
+    # a masked unit starts nothing, and its mask may be a link at our path
+    masked = load_state == "masked"
+    if not masked:
+        _check_own_unit(properties)
+    with restarting():
+        # a unit that fails to load can still be enabled
+        if not masked and (load_state == "loaded" or USER_UNIT_FILE.exists()):
+            _systemctl("disable", now=True)
+            if USER_UNIT_FILE.exists():
+                USER_UNIT_FILE.unlink()
+                _reload_units()
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop_process()
+    return status()
+
+
+# Windows: a Run value
+
+
+def run_command() -> str:
+    """
+    The command line the Run value holds: this environment's pythonw.exe,
+    which has no console window, runs `pimp daemon start --detach`. A uv or
+    pip install has pythonw.exe next to python.exe, and so has the PyApp
+    executable's python-build-standalone.
+
+    Returns:
+        str: The command line.
+
+    Raises:
+        Exception: Without pythonw.exe, or for a line over the 260
+            characters Windows runs.
+    """
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    command = f'"{pythonw}" -P -m pimpmyrice daemon start --detach'
+    if len(command) > _RUN_MAX:
+        raise Exception(
+            f"the command that would start the daemon at login has "
+            f"{len(command)} characters, and Windows runs at most {_RUN_MAX}: "
+            f"install pimp in a shorter path. The command: {command}"
+        )
+    if not pythonw.is_file():
+        raise Exception(
+            f'found no pythonw.exe next to "{sys.executable}", which would '
+            "start the daemon without a console window"
+        )
+    return command
+
+
+def _enable_run_value(config: DaemonConfig) -> DaemonStatus:
+    """
+    Write the Run value and start the daemon detached unless it runs. The
+    value starts it once at login and supervises nothing, so `unit_state`
+    stays None and start, stop and restart work by PID.
+    """
+    _set_run_value(run_command())
+    if not is_locked(SERVER_PID_FILE)[0]:
+        return start_detached(config.host, config.port, config.tray, verbose=False)
+    return status()
+
+
+def _approved_run_value() -> str | None:
+    """
+    The Run value, or None when it is missing or the user turned it off in
+    the Startup settings, so Windows does not run it at login.
+    """
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, RUN_VALUE)
+    except FileNotFoundError:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY) as key:
+            approved, _ = winreg.QueryValueEx(key, RUN_VALUE)
+    except FileNotFoundError:
+        # no mark: the entry runs
+        return str(value)
+    # Task Manager writes 02 for on and 03 for off as the first byte; an odd
+    # one means off
+    if isinstance(approved, bytes) and approved and approved[0] & 1:
+        return None
+    return str(value)
+
+
+def _set_run_value(command: str | None) -> None:
+    """
+    Write the Run value, or remove it for None. Either way the user's
+    Startup setting for it goes, so the new value runs at login and a removed
+    one leaves nothing behind.
+    """
+    if sys.platform != "win32":
+        raise Exception("the Run key exists only on Windows")
+    import winreg
+
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+    ) as key:
+        if command is not None:
+            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.DeleteValue(key, RUN_VALUE)
+    except FileNotFoundError:
+        pass
+
+
+# macOS: a LaunchAgent
+
+_AGENT_MARKER = (
+    "<!-- Written by `pimp daemon enable`; `pimp daemon disable` removes it. -->"
+)
+# what launchd gives an agent without a PATH of its own
+_LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+# $0 is pimp, or the interpreter of `python -P -m pimpmyrice` with the rest of
+# that command in $@. Once it is gone, the job exits 0, which KeepAlive leaves
+# down, instead of failing again every 10 seconds.
+_AGENT_SCRIPT = 'test -x "$0" || exit 0; exec "$0" "$@" daemon start'
+
+
+def _without_pyapp(path: str) -> str:
+    """
+    PATH without the Python folders the PyApp executable puts first. PyApp
+    unpacks Python into `<data>/pimpmyrice/<distribution id>/<version>`, and
+    the id changes with each build, so after an upgrade the new executable
+    puts only its own `python/bin` before the saved older ones.
+    `module_utils.command_env` (PR 2) strips the current one for module
+    commands. Only these exact folders go. With
+    `PYAPP_INSTALL_DIR_PIMPMYRICE` Python is in that folder instead, which
+    goes too: the daemon launchd starts lacks the variable and unpacks into
+    the default folder.
+    """
+    if "PYAPP" not in os.environ:
+        return path
+    # <project>/<id>/<version>/python/bin/python3
+    python_bin = Path(sys.executable).parent
+    override = bool(os.environ.get("PYAPP_INSTALL_DIR_PIMPMYRICE"))
+
+    def is_bundled(entry: str) -> bool:
+        folder = Path(os.path.normpath(entry))
+        if override:
+            return folder == python_bin
+        try:
+            parts = folder.relative_to(python_bin.parents[3]).parts
+        except ValueError:
+            return False
+        return parts[2:] == python_bin.parts[-2:]
+
+    return os.pathsep.join(e for e in path.split(os.pathsep) if not is_bundled(e))
+
+
+def _agent_domain() -> str:
+    # the user's GUI session, where launchd loads ~/Library/LaunchAgents
+    return f"gui/{os.getuid()}"
+
+
+def _agent_target() -> str:
+    return f"{_agent_domain()}/{AGENT_LABEL}"
+
+
+def agent_plist(command: list[str], path: str) -> str:
+    """
+    The LaunchAgent `pimp daemon enable` writes.
+
+    Args:
+        command (list[str]): The command that runs pimp.
+        path (str): PATH for the daemon and its module commands.
+
+    Returns:
+        str: The plist, marked as written by `pimp daemon enable`.
+    """
+    import plistlib
+
+    environment = {"PATH": path}
+    agent: dict[str, Any] = {
+        "Label": AGENT_LABEL,
+        "ProgramArguments": ["/bin/sh", "-c", _AGENT_SCRIPT, *command],
+        "EnvironmentVariables": environment,
+        "RunAtLoad": True,
+        # a crash restarts the daemon, and a clean exit leaves it down
+        "KeepAlive": {"SuccessfulExit": False},
+        "ProcessType": "Interactive",
+        "StandardOutPath": str(DAEMON_LOG_FILE),
+        "StandardErrorPath": str(DAEMON_LOG_FILE),
+    }
+    if TESTING:
+        # the test home is relative to the working directory, and launchd's is /
+        environment["PIMP_TESTING"] = "1"
+        agent["WorkingDirectory"] = str(HOME_DIR.parent.parent)
+    text = plistlib.dumps(agent, sort_keys=False).decode()
+    prolog, _, body = text.partition("<plist ")
+    return f"{prolog}{_AGENT_MARKER}\n<plist {body}"
+
+
+def _agent_info() -> dict[str, str] | None:
+    """
+    The top-level fields of `launchctl print` for the agent, such as
+    `state`, `pid` and `path`. Apple says its output "is NOT API", so only
+    these few are read.
+
+    Returns:
+        dict[str, str] | None: The fields, or None when the agent is not
+            loaded or launchctl reaches no GUI session, as over ssh.
+    """
+    try:
+        shown = subprocess.run(
+            ["launchctl", "print", _agent_target()],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if shown.returncode != 0:
+        return None
+    fields: dict[str, str] = {}
+    for line in shown.stdout.splitlines():
+        # nested blocks, such as the environment, are indented further
+        if line.startswith("\t") and not line.startswith("\t\t"):
+            key, sep, value = line.strip().partition(" = ")
+            if sep:
+                fields.setdefault(key, value)
+    return fields
+
+
+def _agent_state() -> UnitState | None:
+    info = _agent_info()
+    # The agent's own `pimp daemon start` runs the daemon itself: launchd
+    # starts it as the job's process, after sh execs it.
+    if info is None or info.get("pid") == str(os.getpid()):
+        return None
+    return "active" if info.get("state") == "running" else "enabled"
+
+
+def _stop_agent_daemon() -> int:
+    """
+    Stop the agent's daemon with SIGTERM, which leaves the agent down, and
+    wait until launchd no longer shows its PID. The daemon releases its lock before
+    its process exits, and `kickstart` does nothing for a job that still
+    runs, so a start right after the lock went would not start it.
+
+    Returns:
+        int: The PID of the stopped daemon.
+
+    Raises:
+        Exception: If it does not stop, or the job does not end, within 10
+            seconds each.
+    """
+    pid = stop_process()
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        info = _agent_info()
+        # a job that runs another daemon was started again meanwhile
+        if info is None or info.get("pid") != str(pid):
+            return pid
+        time.sleep(0.1)
+    raise Exception(
+        f"the daemon (pid {pid}) released its lock, but its process did not "
+        f"exit in {_STOP_TIMEOUT:.0f} s"
+    )
+
+
+def _launchctl(*args: str) -> None:
+    argv = ["launchctl", *args]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    if done.returncode != 0:
+        message = (done.stderr or done.stdout).strip()
+        raise Exception(f"`{' '.join(argv)}` failed: {message}")
+
+
+def _bootout() -> None:
+    """
+    Unload the agent, and wait until launchd no longer lists it: a
+    `bootstrap` of the label fails while it does.
+
+    Raises:
+        Exception: If launchctl fails, or launchd still lists the agent
+            after 10 seconds.
+    """
+    _launchctl("bootout", _agent_target())
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while _agent_info() is not None:
+        if time.monotonic() > deadline:
+            raise Exception(
+                f"launchd still lists {AGENT_LABEL} {_STOP_TIMEOUT:.0f} s after "
+                f"`launchctl bootout {_agent_target()}`"
+            )
+        time.sleep(0.1)
+
+
+def _bootstrap() -> None:
+    # launchd can refuse to load a label for a moment after unloading it
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            _launchctl("bootstrap", _agent_domain(), str(AGENT_FILE))
+            return
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def _check_own_agent(info: dict[str, str] | None) -> None:
+    """
+    Refuse an agent that `pimp daemon enable` did not write: one launchd
+    loaded from another plist, or the user's own file in its place.
+    """
+    loaded = (info or {}).get("path", "")
+    try:
+        # the plist may be gone while the agent stays loaded
+        own = (
+            not loaded
+            or loaded == str(AGENT_FILE)
+            or (AGENT_FILE.exists() and os.path.samefile(loaded, AGENT_FILE))
+        )
+    except OSError:
+        own = False
+    if not own:
+        raise Exception(
+            f'launchd loaded {AGENT_LABEL} from "{loaded}", which '
+            "`pimp daemon enable` did not write: manage it with launchctl, or "
+            "with whatever wrote it"
+        )
+    try:
+        text = AGENT_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if _AGENT_MARKER not in text.splitlines():
+        raise Exception(
+            f'"{AGENT_FILE}" was not written by `pimp daemon enable`: '
+            "remove it, or manage it with launchctl"
+        )
+
+
+def _enable_agent() -> DaemonStatus:
+    """
+    Write the LaunchAgent with this pimp's path and PATH, load it and let it
+    start the daemon, after stopping a daemon started outside it. An agent
+    that runs the daemon already keeps running it, and launchd reads the
+    new plist at the next login.
+
+    Raises:
+        Exception: For an agent `pimp daemon enable` did not write, or if
+            launchctl fails or the daemon does not answer within 15 seconds.
+    """
+    from pimpmyrice.files import write_atomic
+
+    command = pimp_command()
+    if command[0].startswith("/nix/store/"):
+        log.warning(
+            f'"{command[0]}" is in the Nix store, and the LaunchAgent stops '
+            "starting the daemon once a garbage collection removes it: with "
+            "nix-darwin, declare the daemon in `launchd.user.agents` instead"
+        )
+    with restarting():
+        info = _agent_info()
+        _check_own_agent(info)
+        AGENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        path = _without_pyapp(os.environ.get("PATH", "")) or _LAUNCHD_PATH
+        write_atomic(AGENT_FILE, agent_plist(command, path))
+        if info is not None and info.get("state") == "running":
+            return status()
+        if info is not None:
+            # loaded from the previous plist
+            _bootout()
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop_process()
+        # RunAtLoad starts the daemon
+        _bootstrap()
+        return _wait_for_unit(None)
+
+
+def _disable_agent() -> DaemonStatus:
+    """
+    Unload the LaunchAgent, which stops its daemon, remove its plist, and
+    stop a daemon started outside it.
+
+    Raises:
+        Exception: For an agent `pimp daemon enable` did not write, or if
+            launchctl fails, launchd still lists the agent after 10 seconds,
+            or the daemon does not stop within 10 seconds.
+    """
+    with restarting():
+        info = _agent_info()
+        _check_own_agent(info)
+        if info is not None:
+            # launchd sends the daemon SIGTERM
+            _bootout()
+            deadline = time.monotonic() + _STOP_TIMEOUT
+            while is_locked(SERVER_PID_FILE)[0] and time.monotonic() < deadline:
+                time.sleep(0.1)
+        AGENT_FILE.unlink(missing_ok=True)
+        if is_locked(SERVER_PID_FILE)[0]:
+            stop_process()
+    return status()
 
 
 # --- pairing ---
@@ -801,7 +1609,7 @@ def lan_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://192.168.1.20:5000".
+        str: Base URL, such as "http://192.168.1.20:5123".
 
     Raises:
         Exception: If the daemon listens only on this machine, or this
