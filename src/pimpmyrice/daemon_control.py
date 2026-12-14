@@ -831,7 +831,7 @@ def starts_at_login() -> bool:
         bool: Whether it starts at login. Always False on macOS for now.
     """
     if sys.platform == "win32":
-        return _run_value() is not None
+        return _approved_run_value() is not None
     if sys.platform.startswith("linux"):
         properties = _unit_properties("LoadState", "UnitFileState")
         return (
@@ -1111,7 +1111,7 @@ def _enable_run_value(config: DaemonConfig) -> DaemonStatus:
     return status()
 
 
-def _run_value() -> str | None:
+def _approved_run_value() -> str | None:
     """
     The Run value, or None when it is missing or the user turned it off in
     the Startup settings, so Windows does not run it at login.
