@@ -438,6 +438,12 @@ jobs:
           merge-multiple: true
           path: pyapp/
 
+      - name: Download the macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pkg-macos-arm64
+          path: pkg/
+
       - name: Create release dir
         run: |
           mkdir release
@@ -446,6 +452,7 @@ jobs:
           cp rpms/* release/
           cp setup/* release/
           cp pyapp/* release/
+          cp pkg/* release/
 
       - name: Extract changelog for version
         id: changelog

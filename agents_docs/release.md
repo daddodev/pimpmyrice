@@ -13,7 +13,7 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Builds the sdist and wheel with `uv build` and publishes them to PyPI through trusted publishing, in the `release` environment.
 - Generates a PKGBUILD from `packaging/aur/PKGBUILD.template`, which downloads the PyPI sdist, and pushes it to the `pimpmyrice` AUR package.
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`), once the smoke tests below pass.
-- Builds a `.deb`, an `.rpm`, the PyApp executables and the Windows installer below, and attaches them all to a GitHub release.
+- Builds a `.deb`, an `.rpm`, the PyApp executables and the Windows and macOS installers below, and attaches them all to a GitHub release.
 
 `packaging/aur/PKGBUILD-git` is the `pimpmyrice-git` AUR package, which builds the latest commit on `main`. No workflow publishes it. A change to the dependencies or the installed files goes into both PKGBUILDs. To publish the `-git` one, copy it into that AUR repository as `PKGBUILD`, with `pimpmyrice.install` next to it, write `.SRCINFO` with `makepkg --printsrcinfo`, commit and push. Bump `pkgrel` when only the PKGBUILD changes.
 
@@ -42,6 +42,27 @@ The `windows_installer` job in `pyapp.yaml` puts the `pyapp-windows-x86_64` exec
 
 To install without prompts: `pimpmyrice-<version>-windows-x86_64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=daemon`, or `/MERGETASKS=!daemon` to leave the daemon off. SmartScreen warns about the unsigned file until the user clicks "More info" and "Run anyway".
 
+## macOS installer
+
+The `macos_pkg` job in `pyapp.yaml` turns the `pyapp-macos-arm64` executable into `pimpmyrice-<version>-macos-arm64.pkg`, unsigned, and uploads it as the `pkg-macos-arm64` artifact.
+
+- `packaging/macos/build_pkg.sh` runs `pkgbuild` twice. The first package, `com.pimpmyrice.pimp`, puts `pimp` in `/usr/local/bin`, root-owned with mode 755. The second, `com.pimpmyrice.pimp.login`, holds no files, only `packaging/macos/login/postinstall`, and leaves no receipt. `productbuild` wraps both with `packaging/macos/distribution.xml`: the installer refuses Intel Macs, offers "Start the daemon at login" in its Customize pane, selected by default, and ends with `resources/conclusion.html`.
+- The postinstall runs as root. It takes the user at the console (`stat -f%Su /dev/console`) and runs `pimp daemon enable`, then `pimp daemon restart --detach`, as that user, in their launchd session and login shell (`launchctl asuser <uid> sudo -u <user> -i`), so the LaunchAgent gets their login shell's PATH. zsh reads `~/.zprofile` there, not `~/.zshrc`. The restart makes a daemon that the agent already ran before an upgrade run the new version. With no user at the console it does nothing. It logs to `/var/log/install.log` and never fails the install. The conclusion page says to run `pimp daemon enable` when the daemon doesn't start at login.
+- Installing a newer package replaces `pimp` and, with the choice selected, enables the daemon again, which keeps the existing agent.
+- `packaging/macos/smoke_test.sh` marks the package as a browser download and installs it twice. With the choice deselected (`-applyChoiceChangesXML`), it checks the receipt, the file's owner and mode, that `pimp` carries no quarantine flag, that `/usr/local/bin` kept its owner and mode, and that no agent appears. A new `zsh -l` finds `pimp` on `PATH` and runs `pimp info` under `PIMP_TESTING`. With the default choices, it checks that `launchctl print gui/<uid>/com.pimpmyrice.daemon` finds the agent, and that `pimp daemon status --json` reports the daemon running with `login: true`. That part runs outside `PIMP_TESTING`, on the runner's own user. Then it runs the removal steps below and checks that no file, receipt or agent stays.
+
+To install, a user opens the `.pkg`. macOS blocks an unsigned package on the first try. System Settings, Privacy & Security, "Open Anyway" lets it run. From a terminal, `sudo installer -pkg pimpmyrice-<version>-macos-arm64.pkg -target /` installs it without that step, and runs the login choice for the user at the console.
+
+To remove it:
+
+```sh
+pimp daemon disable
+sudo rm /usr/local/bin/pimp
+sudo pkgutil --forget com.pimpmyrice.pimp
+```
+
+PyApp unpacks Python for each user who runs `pimp`, into `~/Library/Application Support/pyapp/pimpmyrice/<hash>/<version>`. Removal leaves that folder and the config in the user's home.
+
 ## Fedora and Ubuntu packages
 
 COPR builds for `fedora-43-x86_64` and `fedora-44-x86_64`, which the COPR project must have enabled. The PPA builds for the release of the `ubuntu-26.04` runner that `deb_build` and `ppa_publish` use. When you change a target, change `publish_copr.sh`, the runner and the smoke-test containers together.
@@ -58,4 +79,4 @@ Neither distribution packages cyclopts 5, rich-rst 2 or textual-image, so the pa
 
 The PyPI, AUR and COPR jobs each fail when the version is not newer than what they read from the target. The PyPI job reads every published release. The AUR job reads the one package version. The COPR job reads only `.builds.latest.source_package.version`, so it can miss a newer version elsewhere in the build history. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
 
-`github_release` waits for the `.rpm` build, both smoke tests and the jobs in `pyapp.yaml`, the four executables and the Windows installer, and the RPM and SRPM uploads fail when no package was built.
+`github_release` waits for the `.rpm` build, both smoke tests and the jobs in `pyapp.yaml`, the four executables and the Windows and macOS installers, and the RPM and SRPM uploads fail when no package was built.

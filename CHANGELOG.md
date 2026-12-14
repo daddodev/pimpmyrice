@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
 - A Windows installer, `pimpmyrice-<version>-windows-x86_64-setup.exe`, installs `pimp.exe` for the current user in `%LOCALAPPDATA%\Programs\pimpmyrice` without admin and adds that folder to the user `Path`. On a fresh install, a checkbox runs `pimp daemon enable`. An upgrade keeps whether the daemon starts at login. Uninstalling it runs `pimp daemon disable`, removes the `Path` entry and deletes the Python that the executable unpacked. It is unsigned
 - The Nix flake has packages for aarch64-linux and aarch64-darwin
+- A macOS installer, `pimpmyrice-<version>-macos-arm64.pkg`, puts the `pimp` executable in `/usr/local/bin` and runs `pimp daemon enable` for the user at the screen, a choice in its Customize pane that is on by default. It is unsigned and needs an admin password. To remove it, run `pimp daemon disable`, `sudo rm /usr/local/bin/pimp` and `sudo pkgutil --forget com.pimpmyrice.pimp`
 
 ### Changed
 
