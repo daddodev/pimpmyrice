@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>pimpmyrice</title>
-    <!-- python-build-standalone's aarch64-apple-darwin build needs macOS 11 -->
-    <allowed-os-versions>
-        <os-version min="11.0"/>
-    </allowed-os-versions>
     <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>

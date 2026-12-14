@@ -32,7 +32,7 @@ The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the
 
 The `macos_pkg` job in `pyapp.yaml` turns the `pyapp-macos-arm64` executable into `pimpmyrice-<version>-macos-arm64.pkg`, unsigned, and uploads it as the `pkg-macos-arm64` artifact.
 
-- `packaging/macos/build_pkg.sh` runs `pkgbuild`, which packs `pimp` for `/usr/local/bin`, root-owned with mode 755, under the package identifier `com.pimpmyrice.pimp`. `productbuild` then wraps it with `packaging/macos/distribution.xml`: the installer refuses Intel Macs and macOS before 11, and its last page, `resources/conclusion.html`, says to run `pimp daemon enable`. The installer runs as root, so it can't enable the daemon for the user.
+- `packaging/macos/build_pkg.sh` runs `pkgbuild`, which packs `pimp` for `/usr/local/bin`, root-owned with mode 755, under the package identifier `com.pimpmyrice.pimp`. `productbuild` then wraps it with `packaging/macos/distribution.xml`: the installer refuses Intel Macs, and its last page, `resources/conclusion.html`, says to run `pimp daemon enable`. The installer runs as root, so it can't enable the daemon for the user.
 - The package has no install scripts. Installing a newer one replaces `pimp`.
 - `packaging/macos/smoke_test.sh` marks the package as a browser download, installs it with `sudo installer -pkg <file> -target /`, and checks the receipt, the file's owner and mode, that `pimp` carries no quarantine flag, and that `/usr/local/bin` kept its owner and mode. A new `zsh -l` finds `pimp` on `PATH` and runs `pimp info` under `PIMP_TESTING`. Then it runs the removal steps below and checks that nothing stays.
 
