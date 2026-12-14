@@ -16,7 +16,7 @@ from typing_extensions import assert_never
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
 from pimpmyrice.config_file import read_gui_config
-from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.config_paths import MODULES_DIR, PIMP_CONFIG_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
 from pimpmyrice.results import (
@@ -194,7 +194,8 @@ async def execute(
 
 def info(tm: ThemeManager) -> InfoResult:
     """
-    The current theme, its palette, the counts and the daemon's state.
+    The current theme, its palette, the counts, the daemon's state and
+    the config folder.
 
     Args:
         tm (ThemeManager): The theme manager.
@@ -217,4 +218,5 @@ def info(tm: ThemeManager) -> InfoResult:
         modules=len(tm.mm.modules),
         enabled_modules=sum(m.enabled for m in tm.mm.modules.values()),
         daemon=daemon_control.status(),
+        config_dir=str(PIMP_CONFIG_DIR),
     )

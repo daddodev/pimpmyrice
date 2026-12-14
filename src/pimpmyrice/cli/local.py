@@ -134,7 +134,7 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
         ]
         if flags:
             raise Exception(
-                f"the systemd unit {daemon_control.UNIT} runs the daemon with "
+                f"{daemon_control.login_entry()} runs the daemon with "
                 "the settings in config.yaml: set them under `daemon:` there "
                 f"instead of {' and '.join(flags)}"
             )
@@ -144,7 +144,8 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
             with daemon_control.restarting():
                 status = daemon_control.restart_unit(unit)
         log.info(
-            f"daemon {action.action}ed by {daemon_control.UNIT} (pid {status.pid})"
+            f"daemon {action.action}ed by {daemon_control.login_entry()} "
+            f"(pid {status.pid})"
         )
         return status
 

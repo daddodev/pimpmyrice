@@ -361,7 +361,8 @@ def qr_code(data: str) -> Text:
 def _info(result: InfoResult) -> RenderableType:
     table = Table(box=None, pad_edge=False, show_header=False)
     table.add_column(style="dim")
-    table.add_column()
+    # a long config path wraps instead of ending in an ellipsis
+    table.add_column(overflow="fold")
     table.add_row("theme", Text(result.theme or "none", style="bold"))
     table.add_row("mode", result.mode)
     if result.palette:
@@ -369,6 +370,7 @@ def _info(result: InfoResult) -> RenderableType:
     table.add_row("themes", str(result.themes))
     table.add_row("modules", f"{result.modules}, {result.enabled_modules} enabled")
     table.add_row("daemon", _daemon(result.daemon))
+    table.add_row("config", result.config_dir)
     table.add_row("version", f"pimpmyrice {result.version}")
     return table
 
@@ -381,5 +383,6 @@ def _info_plain(result: InfoResult) -> str:
         f"modules: {result.modules}",
         f"enabled_modules: {result.enabled_modules}",
         f"daemon: {_daemon_line(result.daemon)}",
+        f"config_dir: {result.config_dir}",
         f"version: {result.version}",
     )
