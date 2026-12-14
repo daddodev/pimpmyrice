@@ -174,6 +174,8 @@ class InfoResult(BaseModel):
     modules: int
     enabled_modules: int
     daemon: DaemonStatus
+    # the folder that holds config.yaml, themes and modules
+    config_dir: str
 
 
 class ThemesResult(BaseModel):

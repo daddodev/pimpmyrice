@@ -35,7 +35,14 @@ def _os_dir(variable: str, default: Path) -> Path:
     return Path(value) if value else default
 
 
+# The Linux config folder of 0.4.3, which ignored XDG_CONFIG_HOME. None on
+# the other OSes, where 0.4.3 used PIMP_CONFIG_DIR too.
+OLD_CONFIG_DIR: Path | None = None
+
 # --- Platform-specific directories ---
+# On Windows and macOS the config stays in ~/pimpmyrice, where 0.4.3 kept it
+# and where Explorer and Finder show it. Modules still get the OS config
+# folder as {{CONFIG_DIR}}.
 match sys.platform:
     case "win32":
         CLIENT_OS = Os.WINDOWS
@@ -43,7 +50,7 @@ match sys.platform:
         OS_CONFIG_DIR = _os_dir("APPDATA", HOME_DIR / "AppData" / "Roaming")
         OS_CACHE_DIR = _os_dir("LOCALAPPDATA", HOME_DIR / "AppData" / "Local")
 
-        PIMP_CONFIG_DIR = OS_CONFIG_DIR / APP_NAME
+        PIMP_CONFIG_DIR = HOME_DIR / APP_NAME
         PIMP_CACHE_DIR = OS_CACHE_DIR / APP_NAME
         PIMP_RUNTIME_DIR = PIMP_CACHE_DIR
 
@@ -57,16 +64,17 @@ match sys.platform:
         PIMP_CONFIG_DIR = OS_CONFIG_DIR / APP_NAME
         PIMP_CACHE_DIR = OS_CACHE_DIR / APP_NAME
         PIMP_RUNTIME_DIR = OS_RUNTIME_DIR / APP_NAME
+        OLD_CONFIG_DIR = HOME_DIR / ".config" / APP_NAME
 
     case "darwin":
         CLIENT_OS = Os.MAC
 
         OS_CONFIG_DIR = HOME_DIR / "Library/Application Support"
         OS_CACHE_DIR = HOME_DIR / "Library/Caches"
-        PIMP_RUNTIME_DIR = HOME_DIR / "Library/Application Support" / APP_NAME / "run"
 
-        PIMP_CONFIG_DIR = OS_CONFIG_DIR / APP_NAME
+        PIMP_CONFIG_DIR = HOME_DIR / APP_NAME
         PIMP_CACHE_DIR = OS_CACHE_DIR / APP_NAME
+        PIMP_RUNTIME_DIR = OS_CONFIG_DIR / APP_NAME / "run"
 
     case _:
         raise RuntimeError(f"Unsupported platform: {sys.platform}")

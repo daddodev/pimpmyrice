@@ -1231,6 +1231,9 @@
         },
         "daemon": {
           "$ref": "#/$defs/DaemonStatus"
+        },
+        "config_dir": {
+          "type": "string"
         }
       },
       "required": [
@@ -1242,7 +1245,8 @@
         "themes",
         "modules",
         "enabled_modules",
-        "daemon"
+        "daemon",
+        "config_dir"
       ],
       "title": "InfoResult",
       "type": "object"

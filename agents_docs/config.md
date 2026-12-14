@@ -7,12 +7,14 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
 `config_paths.py` computes every path once, when first imported.
 
 - `HOME_DIR` is the user's home, or `./tests/files` resolved from the working directory when `PIMP_TESTING` is set.
-- On Linux the config, cache and runtime roots come from `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR`, with `HOME_DIR/.config`, `.cache` and `.local/run` as fallbacks. macOS uses `~/Library/Application Support` and `~/Library/Caches`. Windows uses `%APPDATA%` and `%LOCALAPPDATA%`.
+- On Linux the config, cache and runtime roots come from `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR`, with `HOME_DIR/.config`, `.cache` and `.local/run` as fallbacks. The config folder is `<config root>/pimpmyrice`.
+- On Windows and macOS the config folder is `HOME_DIR/pimpmyrice`, where 0.4.3 kept it. The config root, `%APPDATA%` or `~/Library/Application Support`, is only `{{CONFIG_DIR}}` in module paths. The cache root is `%LOCALAPPDATA%` or `~/Library/Caches`.
 - Under `PIMP_TESTING` the environment variables are ignored, so every root falls back under `HOME_DIR`, on every OS.
-- Each root gets a `pimpmyrice/` subdirectory. macOS keeps runtime files in `run/` inside the config one, and Windows keeps them in the cache one.
+- The cache and runtime roots each get a `pimpmyrice/` subdirectory. macOS keeps runtime files in `~/Library/Application Support/pimpmyrice/run`, and Windows keeps them in the cache folder.
+- `pimp info` shows the config folder.
 
 ```
-<config>/pimpmyrice/
+<config folder>/
     config.yaml              current theme and mode, disabled_modules, daemon settings
     base_style.yaml          a default for every style keyword
     themes/<name>/           theme.yaml and wallpapers
@@ -85,6 +87,12 @@ Before 0.5.0 every config file was JSON. Each loader calls `migrate_json_to_yaml
   1. A JSON with a backup next to it, `<name>.json.bak` or any `<name>.json.bak.N`, was already migrated. If the backup is a hard link to the JSON, an earlier migration stopped mid-rename and the JSON name is removed. Otherwise the JSON reappeared, for example from a dotfiles manager, and is ignored with one warning per process.
   2. A YAML that holds the JSON's data finishes an interrupted migration: the JSON moves to a backup.
   3. Otherwise the JSON wins and a losing YAML moves to `<name>.yaml.bak`. For modules `module.yaml` wins: a `module.json` with other data, or one that does not parse, is warned about and left in place.
+
+### Config from 0.4.3
+
+0.4.3 kept the config in `~/pimpmyrice` on Windows and macOS, and in `~/.config/pimpmyrice` on Linux whatever `XDG_CONFIG_HOME` said. On Windows and macOS this version reads the same folder, and the JSON to YAML migration converts its files on load. 0.4.3's `venv/`, `.tmp/`, `pimpmyrice.log` and `remote_repos/` stay in the folder, unused. `test_reads_a_0_4_3_config_in_place` runs `pimp info` on files 0.4.3 wrote (`tests/legacy_0_4_3/`).
+
+On Linux with another `XDG_CONFIG_HOME`, `create_config_dirs` warns with both paths while `~/.config/pimpmyrice` exists and `$XDG_CONFIG_HOME/pimpmyrice` doesn't. It moves nothing, since that folder is often a link into a dotfiles repository. The warning shows once: the same call creates the new folder.
 
 ### Dict migrations
 
