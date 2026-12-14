@@ -275,8 +275,9 @@ def _duration(seconds: float) -> str:
 
 
 def _daemon_line(status: DaemonStatus) -> str:
+    login = ", starts at login" if status.login else ""
     if not status.running:
-        return "not running"
+        return f"not running{login}"
     parts = [f"running, pid {status.pid}" if status.pid else "running"]
     if status.host is not None and status.port is not None:
         parts.append(f"on {status.host}:{status.port}")
@@ -284,7 +285,7 @@ def _daemon_line(status: DaemonStatus) -> str:
         parts.append(f"up {_duration(status.uptime)}")
     if status.version:
         parts.append(f"pimpmyrice {status.version}")
-    return ", ".join(parts)
+    return ", ".join(parts) + login
 
 
 def _daemon(status: DaemonStatus) -> RenderableType:
@@ -294,6 +295,7 @@ def _daemon(status: DaemonStatus) -> RenderableType:
 def _daemon_plain(status: DaemonStatus) -> str:
     return _plain(
         f"running: {str(status.running).lower()}",
+        f"login: {str(status.login).lower()}",
         *(
             f"{field}: {value}"
             for field, value in (

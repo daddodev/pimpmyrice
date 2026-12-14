@@ -189,7 +189,7 @@ module_app = App(
 )
 daemon_app = App(
     name="daemon",
-    help="Start, stop, inspect and pair the daemon.\n\n"
+    help="Start, stop, inspect and pair the daemon, and start it at login.\n\n"
     "For example: pimp daemon start --detach",
 )
 completions_app = App(
@@ -1085,6 +1085,38 @@ def daemon_status() -> object:
     from pimpmyrice.cli import local
 
     return local.Daemon(action="status")
+
+
+@daemon_app.command(name="enable")
+def daemon_enable() -> object:
+    """Start the daemon at login, and now unless it runs.
+
+    On Linux it writes a systemd user unit that runs this pimp, in
+    ~/.config/systemd/user, enables it and starts it. A package's unit is
+    left to systemctl. On Windows it adds the PimpMyRice value to the Run
+    key of the current user, which starts the daemon without a console
+    window. The daemon takes its settings from config.yaml.
+
+    For example:
+
+        pimp daemon enable
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="enable")
+
+
+@daemon_app.command(name="disable")
+def daemon_disable() -> object:
+    """Stop starting the daemon at login, and stop it if it runs.
+
+    For example:
+
+        pimp daemon disable
+    """
+    from pimpmyrice.cli import local
+
+    return local.Daemon(action="disable")
 
 
 @daemon_app.command(name="pair")
