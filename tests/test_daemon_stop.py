@@ -72,12 +72,14 @@ def pid_file() -> Iterator[Path]:
     ThemeManager().store.save(example_theme(THEME))
     path = MODULES_DIR / MODULE / "command.pid"
     path.parent.mkdir(parents=True)
+    # the path goes in as an argument: repr() could quote it with the
+    # double quotes that delimit the program
     code = (
-        "import os, time; "
-        f"open({path.as_posix()!r}, 'w').write(str(os.getpid())); "
+        "import os, sys, time; "
+        "open(sys.argv[1], 'w').write(str(os.getpid())); "
         "time.sleep(120)"
     )
-    command = f'"{sys.executable}" -c "{code}"'
+    command = f'"{sys.executable}" -c "{code}" "{path.as_posix()}"'
     save_yaml(
         MODULES_DIR / MODULE / "module.yaml",
         {"on_events": {"theme_apply": [{"action": "shell", "command": command}]}},
