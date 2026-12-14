@@ -140,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `theme export` failed when the output folder did not exist before the wallpaper was copied
 - The release workflow ranked `0.5.0rc1` above `0.5.0` and treated a failed PyPI or AUR lookup as nothing published
 - A `python` action could see another module's `module_dir`, `templates_dir` and `files_dir`, left in the theme_dict by a stage 1 module, and saw its own only after a `shell` or `file` action. Every `python` action now finds its own module's path variables in the theme_dict while it runs, and they leave the theme_dict when it returns
+- A `detached: true` shell command on Windows lost the backslashes in its paths, because pimp split it by POSIX rules. Windows now gets the command line whole
+- On Windows, every module shell command run by the daemon opened a console window, because the daemon has no console. Module commands now start with `CREATE_NO_WINDOW`
+- `pimp module install` failed on Windows accounts without Developer Mode, because init could not create the `<target>.j2` symlink. Init now logs a warning and goes on. A failed `link` action still fails, and on Windows both messages name Developer Mode
 - `pimp module delete` failed on Windows for a module cloned with git: git marks its object files read-only, and Windows refused to delete them
 - On Windows, `pimp daemon stop` and the tray's "Stop server" ended the daemon with TerminateProcess, which left the module commands of a running apply behind. Both now ask the daemon to stop through `POST /v1/shutdown`, a new route that needs the token, and `pimp daemon stop` terminates it only when it is still running 10 s later
 
