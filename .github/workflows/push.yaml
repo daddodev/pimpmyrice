@@ -57,9 +57,16 @@ jobs:
   # TESTING
 
   pytest:
-    name: Pytest
+    name: Pytest (${{ matrix.os }})
     needs: setup
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -80,8 +87,67 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: test-results-${{ matrix.os }}
           path: reports/test-results.xml
+
+  # Branch protection requires a check named "Pytest", and the matrix names
+  # its jobs "Pytest (<os>)", so this job reports their combined result.
+  pytest_result:
+    name: Pytest
+    needs: pytest
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the Pytest jobs
+        run: test "${{ needs.pytest.result }}" = success
+
+  # Installs pimp as a user would and runs a test daemon, in the test home.
+  smoke:
+    name: Smoke (${{ matrix.os }})
+    needs: setup
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PIMP_TESTING: "1"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      # PIMP_TESTING puts the test home in ./tests/files, so pimp runs from
+      # an empty directory, not the checkout.
+      - name: Run pimp and a test daemon
+        working-directory: ${{ runner.temp }}
+        run: |
+          port=$(uv run --no-project python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          pimp info
+          pimp daemon start --detach --port "$port" --no-tray
+          pimp --json daemon status | tee status.json
+          grep -q '"running": true' status.json
+          pimp theme list
+          pimp daemon stop
+          pimp --json daemon status | tee status.json
+          grep -q '"running": false' status.json
+
+      - name: Show the daemon log
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          find tests/files -name daemon.log -exec cat {} + || true
+          pimp daemon stop || true
 
   # FORMATTING
 
