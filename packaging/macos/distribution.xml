@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>pimpmyrice</title>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>
+    <!-- Installer installs the choices in this order: pimp before the script that runs it. -->
     <choices-outline>
-        <line choice="default">
-            <line choice="com.pimpmyrice.pimp"/>
-        </line>
+        <line choice="com.pimpmyrice.pimp"/>
+        <line choice="com.pimpmyrice.pimp.login"/>
     </choices-outline>
-    <choice id="default"/>
     <choice id="com.pimpmyrice.pimp" visible="false">
         <pkg-ref id="com.pimpmyrice.pimp"/>
     </choice>
+    <choice id="com.pimpmyrice.pimp.login" start_selected="true"
+        title="Start the daemon at login"
+        description="Runs pimp daemon enable for the user logged in at the screen: a LaunchAgent starts the daemon now and at each login. pimp daemon disable turns it off.">
+        <pkg-ref id="com.pimpmyrice.pimp.login"/>
+    </choice>
     <pkg-ref id="com.pimpmyrice.pimp" version="@VERSION@" onConclusion="none">pimp.pkg</pkg-ref>
+    <pkg-ref id="com.pimpmyrice.pimp.login" version="@VERSION@" onConclusion="none">login.pkg</pkg-ref>
 </installer-gui-script>

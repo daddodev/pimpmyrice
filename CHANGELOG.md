@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The daemon's file watcher also reloads global styles, palettes, palette generators and `config.yaml`. A style or palette the current theme names with `from_global` applies it again; `config.yaml` never applies anything
 - `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
 - The Nix flake has packages for aarch64-linux and aarch64-darwin
-- A macOS installer, `pimpmyrice-<version>-macos-arm64.pkg`, puts the `pimp` executable in `/usr/local/bin`. It is unsigned and needs an admin password. Its last page says to run `pimp daemon enable`. To remove it, run `sudo rm /usr/local/bin/pimp` and `sudo pkgutil --forget com.pimpmyrice.pimp`
+- A macOS installer, `pimpmyrice-<version>-macos-arm64.pkg`, puts the `pimp` executable in `/usr/local/bin` and runs `pimp daemon enable` for the user at the screen, a choice in its Customize pane that is on by default. It is unsigned and needs an admin password. To remove it, run `pimp daemon disable`, `sudo rm /usr/local/bin/pimp`, `sudo pkgutil --forget com.pimpmyrice.pimp` and `sudo pkgutil --forget com.pimpmyrice.pimp.login`
 
 ### Changed
 

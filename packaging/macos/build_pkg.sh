@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the unsigned macOS installer: pkgbuild packs pimp for /usr/local/bin,
-# then productbuild wraps it with distribution.xml, which adds the arm64-only
-# check and the conclusion page.
+# and login/postinstall in a package without files, for the "Start the daemon
+# at login" choice. productbuild wraps both with distribution.xml, which adds
+# the arm64-only check, that choice and the conclusion page.
 # Usage: build_pkg.sh <pimp executable> <version> <output .pkg>
 set -euo pipefail
 
@@ -23,6 +24,13 @@ pkgbuild \
     --version "$version" \
     --ownership recommended \
     "$work/packages/pimp.pkg"
+
+pkgbuild \
+    --nopayload \
+    --scripts "$here/login" \
+    --identifier com.pimpmyrice.pimp.login \
+    --version "$version" \
+    "$work/packages/login.pkg"
 
 sed "s/@VERSION@/$version/g" "$here/distribution.xml" >"$work/distribution.xml"
 

@@ -32,18 +32,20 @@ The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the
 
 The `macos_pkg` job in `pyapp.yaml` turns the `pyapp-macos-arm64` executable into `pimpmyrice-<version>-macos-arm64.pkg`, unsigned, and uploads it as the `pkg-macos-arm64` artifact.
 
-- `packaging/macos/build_pkg.sh` runs `pkgbuild`, which packs `pimp` for `/usr/local/bin`, root-owned with mode 755, under the package identifier `com.pimpmyrice.pimp`. `productbuild` then wraps it with `packaging/macos/distribution.xml`: the installer refuses Intel Macs, and its last page, `resources/conclusion.html`, says to run `pimp daemon enable`. The installer runs as root, so it can't enable the daemon for the user.
-- The package has no install scripts. Installing a newer one replaces `pimp`.
-- `packaging/macos/smoke_test.sh` marks the package as a browser download, installs it with `sudo installer -pkg <file> -target /`, and checks the receipt, the file's owner and mode, that `pimp` carries no quarantine flag, and that `/usr/local/bin` kept its owner and mode. A new `zsh -l` finds `pimp` on `PATH` and runs `pimp info` under `PIMP_TESTING`. Then it runs the removal steps below and checks that nothing stays.
+- `packaging/macos/build_pkg.sh` runs `pkgbuild` twice. The first package, `com.pimpmyrice.pimp`, puts `pimp` in `/usr/local/bin`, root-owned with mode 755. The second, `com.pimpmyrice.pimp.login`, holds no files, only `packaging/macos/login/postinstall`. `productbuild` wraps both with `packaging/macos/distribution.xml`: the installer refuses Intel Macs, offers "Start the daemon at login" in its Customize pane, selected by default, and ends with `resources/conclusion.html`.
+- The postinstall runs as root. It takes the user at the console (`stat -f%Su /dev/console`) and runs `pimp daemon enable`, then `pimp daemon restart`, as that user, in their launchd session and login shell (`launchctl asuser <uid> sudo -u <user> -i`), so the LaunchAgent gets the PATH their Terminal has. The restart makes a daemon that the agent already ran before an upgrade run the new version. With no user at the console it does nothing. It logs to `/var/log/install.log` and never fails the install. The conclusion page says to run `pimp daemon enable` when the daemon doesn't start at login.
+- Installing a newer package replaces `pimp` and, with the choice selected, enables the daemon again, which keeps the existing agent.
+- `packaging/macos/smoke_test.sh` marks the package as a browser download and installs it twice. With the choice deselected (`-applyChoiceChangesXML`), it checks the receipt, the file's owner and mode, that `pimp` carries no quarantine flag, that `/usr/local/bin` kept its owner and mode, and that no agent appears. A new `zsh -l` finds `pimp` on `PATH` and runs `pimp info` under `PIMP_TESTING`. With the default choices, it checks that `launchctl print gui/<uid>/com.pimpmyrice.daemon` finds the agent, and that `pimp daemon status --json` reports the daemon running with `login: true`. That part runs outside `PIMP_TESTING`, on the runner's own user. Then it runs the removal steps below and checks that no file, receipt or agent stays.
 
-To install, a user opens the `.pkg`. macOS blocks an unsigned package on the first try. System Settings, Privacy & Security, "Open Anyway" lets it run. From a terminal, `sudo installer -pkg pimpmyrice-<version>-macos-arm64.pkg -target /` installs it without that step.
+To install, a user opens the `.pkg`. macOS blocks an unsigned package on the first try. System Settings, Privacy & Security, "Open Anyway" lets it run. From a terminal, `sudo installer -pkg pimpmyrice-<version>-macos-arm64.pkg -target /` installs it without that step, and runs the login choice for the user at the console.
 
 To remove it:
 
 ```sh
-pimp daemon disable   # if the daemon was enabled
+pimp daemon disable
 sudo rm /usr/local/bin/pimp
 sudo pkgutil --forget com.pimpmyrice.pimp
+sudo pkgutil --forget com.pimpmyrice.pimp.login
 ```
 
 PyApp unpacks Python for each user who runs `pimp`, into `~/Library/Application Support/pyapp/pimpmyrice/<hash>/<version>`. Removal leaves that folder and the config in the user's home.
