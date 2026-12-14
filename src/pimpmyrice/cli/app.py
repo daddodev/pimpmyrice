@@ -999,7 +999,7 @@ def _port(_type: object, value: int | None) -> None:
 
 
 PORT_OPTION = Parameter(
-    help="Port to listen on, instead of daemon.port in config.yaml (5000 by default).",
+    help="Port to listen on, instead of daemon.port in config.yaml (5123 by default).",
     validator=_port,
 )
 NO_TRAY_OPTION = Parameter(help="Run without the tray icon.")
@@ -1132,7 +1132,7 @@ def daemon_pair(
         str | None,
         Parameter(
             help="URL the device reaches the daemon at, such as "
-            "http://192.168.1.20:5000. Defaults to this machine's address on "
+            "http://192.168.1.20:5123. Defaults to this machine's address on "
             "the network and the daemon's port."
         ),
     ] = None,

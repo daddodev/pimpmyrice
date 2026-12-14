@@ -38,9 +38,15 @@ def ctx() -> Iterator[DaemonContext]:
 
 
 @pytest.fixture
-def client(ctx: DaemonContext) -> Iterator[TestClient]:
+def stops() -> list[None]:
+    """One item for each shutdown the app asked for."""
+    return []
+
+
+@pytest.fixture
+def client(ctx: DaemonContext, stops: list[None]) -> Iterator[TestClient]:
     """The daemon's app with its lifespan, without the file watcher."""
-    app = create_app(ctx, TOKEN, watch=False)
+    app = create_app(ctx, TOKEN, lambda: stops.append(None), watch=False)
     with TestClient(app, base_url="http://127.0.0.1") as test_client:
         yield test_client
 
@@ -130,7 +136,10 @@ def test_another_core_version_does_not_run(client: TestClient) -> None:
 
 
 def test_every_route_checks_the_token(
-    ctx: DaemonContext, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ctx: DaemonContext,
+    client: TestClient,
+    stops: list[None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx.tm.store.save(example_theme("route_wall"))
 
@@ -151,6 +160,7 @@ def test_every_route_checks_the_token(
             {"content": image, "headers": {"Content-Type": "image/jpeg"}},
             False,
         ),
+        ("POST", "/v1/shutdown", {}, False),
     ]
     for method, url, options, takes_query in routes:
         headers = options.pop("headers", {})
@@ -165,9 +175,13 @@ def test_every_route_checks_the_token(
         assert status({}) == 401, url
         assert status({"Authorization": "Bearer wrong"}) == 401, url
         assert status({"Authorization": TOKEN}) == 401, url
-        assert status(AUTH) in (200, 201), url
         # `EventSource` and `<img src>` cannot set headers
         assert status({}, f"?token={TOKEN}") == (200 if takes_query else 401), url
+        assert not stops, url
+        assert status(AUTH) in (200, 201, 202), url
+
+    # only the last request stopped the daemon
+    assert stops == [None]
 
 
 def test_hello_and_unknown_prefixes(client: TestClient) -> None:

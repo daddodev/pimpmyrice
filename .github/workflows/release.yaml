@@ -425,6 +425,12 @@ jobs:
           name: rpms
           path: rpms/
 
+      - name: Download the Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: setup-windows-x86_64
+          path: setup/
+
       - name: Download the PyApp executables
         uses: actions/download-artifact@v4
         with:
@@ -444,6 +450,7 @@ jobs:
           cp python_build/* release/
           cp debs/* release/
           cp rpms/* release/
+          cp setup/* release/
           cp pyapp/* release/
           cp pkg/* release/
 

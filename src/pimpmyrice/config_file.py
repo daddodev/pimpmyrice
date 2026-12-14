@@ -29,7 +29,7 @@ class DaemonConfig(BaseModel):
     """How `pimp daemon start` runs the daemon. Its flags override these."""
 
     host: str = "127.0.0.1"
-    port: int = Field(default=5000, ge=1, le=65535)
+    port: int = Field(default=5123, ge=1, le=65535)
     tray: bool = True
 
 

@@ -9,6 +9,7 @@ works, and says what to install, without the daemon extra.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import logging
 import os
@@ -79,6 +80,7 @@ _INSTALL_HINT = (
     '`uv tool install "pimpmyrice[daemon]"` or `pip install "pimpmyrice[daemon]"`'
 )
 RESTART_HINT = "run `pimp daemon restart`"
+SHUTDOWN_ROUTE = "/v1/shutdown"
 _ADDRESS_TIMEOUT = 2.0
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
@@ -292,7 +294,7 @@ def connect_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://127.0.0.1:5000".
+        str: Base URL, such as "http://127.0.0.1:5123".
     """
     return _http_url(connect_host(host), port)
 
@@ -601,8 +603,14 @@ def stop() -> int:
 
 def stop_process() -> int:
     """
-    Stop the daemon with SIGTERM, past its systemd unit, and wait until it
-    releases its lock.
+    Stop the daemon, past its systemd unit, and wait until it releases its
+    lock.
+
+    On Linux and macOS it sends SIGTERM. Windows has no such signal: os.kill
+    there is TerminateProcess, which leaves the module commands of a running
+    apply behind. So on Windows it asks the daemon to stop through
+    `POST /v1/shutdown`, and terminates it only when the request fails or
+    the daemon does not stop within 10 seconds.
 
     Returns:
         int: The PID of the stopped daemon.
@@ -619,14 +627,67 @@ def stop_process() -> int:
     if pid <= 0:
         raise Exception("the daemon is starting, try again")
 
-    os.kill(pid, signal.SIGTERM)
+    if sys.platform == "win32" and request_shutdown(pid):
+        if _wait_for_exit():
+            return pid
+        log.warning(
+            f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s, "
+            "terminating it"
+        )
 
+    os.kill(pid, signal.SIGTERM)
+    if _wait_for_exit():
+        return pid
+    raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
+
+
+def _wait_for_exit() -> bool:
+    """Wait up to the stop timeout for the daemon to release its lock."""
     deadline = time.monotonic() + _STOP_TIMEOUT
     while time.monotonic() < deadline:
         if not is_locked(SERVER_PID_FILE)[0]:
-            return pid
+            return True
         time.sleep(0.1)
-    raise Exception(f"the daemon (pid {pid}) did not stop in {_STOP_TIMEOUT:.0f} s")
+    return False
+
+
+def request_shutdown(pid: int) -> bool:
+    """
+    Ask the daemon to stop through `POST /v1/shutdown`, as SIGTERM would.
+
+    Args:
+        pid (int): PID of the process that holds the daemon's lock.
+
+    Returns:
+        bool: Whether the daemon accepted. It exits once its commands end.
+    """
+    address = read_address(pid)
+    if address is None:
+        return False
+    connection = http.client.HTTPConnection(
+        connect_host(address.host), address.port, timeout=5
+    )
+    try:
+        connection.connect()
+        # the address it reached, so the Host header passes the daemon's
+        # host check whatever name the daemon was started with
+        peer = str(connection.sock.getpeername()[0])
+        headers = {
+            "Authorization": f"Bearer {read_token()}",
+            "Host": f"[{peer}]:{address.port}"
+            if ":" in peer
+            else f"{peer}:{address.port}",
+        }
+        connection.request("POST", SHUTDOWN_ROUTE, headers=headers)
+        status = connection.getresponse().status
+    except Exception as exc:
+        log.debug("could not ask the daemon to stop", exc_info=exc)
+        return False
+    finally:
+        connection.close()
+    if status != 202:
+        log.debug(f"the daemon answered the shutdown with status {status}")
+    return status == 202
 
 
 def restarting() -> Lock:
@@ -1548,7 +1609,7 @@ def lan_url(host: str, port: int) -> str:
         port (int): Port the daemon binds.
 
     Returns:
-        str: Base URL, such as "http://192.168.1.20:5000".
+        str: Base URL, such as "http://192.168.1.20:5123".
 
     Raises:
         Exception: If the daemon listens only on this machine, or this
