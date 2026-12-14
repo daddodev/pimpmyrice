@@ -1370,6 +1370,26 @@ def _launchctl(*args: str) -> None:
         raise Exception(f"`{' '.join(argv)}` failed: {message}")
 
 
+def _bootout() -> None:
+    """
+    Unload the agent, and wait until launchd no longer lists it: a
+    `bootstrap` of the label fails while it does.
+
+    Raises:
+        Exception: If launchctl fails, or launchd still lists the agent
+            after 10 seconds.
+    """
+    _launchctl("bootout", _agent_target())
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while _agent_info() is not None:
+        if time.monotonic() > deadline:
+            raise Exception(
+                f"launchd still lists {AGENT_LABEL} {_STOP_TIMEOUT:.0f} s after "
+                f"`launchctl bootout {_agent_target()}`"
+            )
+        time.sleep(0.1)
+
+
 def _bootstrap() -> None:
     # launchd can refuse to load a label for a moment after unloading it
     deadline = time.monotonic() + 5
@@ -1448,7 +1468,7 @@ def _enable_agent() -> DaemonStatus:
             return status()
         if info is not None:
             # loaded from the previous plist
-            _launchctl("bootout", _agent_target())
+            _bootout()
         if is_locked(SERVER_PID_FILE)[0]:
             stop_process()
         # RunAtLoad starts the daemon
@@ -1463,14 +1483,15 @@ def _disable_agent() -> DaemonStatus:
 
     Raises:
         Exception: For an agent `pimp daemon enable` did not write, or if
-            launchctl fails or the daemon does not stop within 10 seconds.
+            launchctl fails, launchd still lists the agent after 10 seconds,
+            or the daemon does not stop within 10 seconds.
     """
     with restarting():
         info = _agent_info()
         _check_own_agent(info)
         if info is not None:
             # launchd sends the daemon SIGTERM
-            _launchctl("bootout", _agent_target())
+            _bootout()
             deadline = time.monotonic() + _STOP_TIMEOUT
             while is_locked(SERVER_PID_FILE)[0] and time.monotonic() < deadline:
                 time.sleep(0.1)

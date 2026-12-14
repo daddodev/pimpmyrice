@@ -258,12 +258,19 @@ class FakeLaunchctl:
         self.calls: list[str] = []
         # prints that still show a job running whose daemon released its lock
         self.exiting = 0
+        # prints that still list a job after its bootout
+        self.unloading = 0
 
     def run(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         assert argv[0] == "launchctl"
         target = f"gui/501/{daemon_control.AGENT_LABEL}"
         command = argv[1:]
         if command == ["print", target]:
+            if self.unloading:
+                self.unloading -= 1
+                if not self.unloading:
+                    self.loaded = None
+                    self.pid = 0
             if self.loaded is None:
                 return subprocess.CompletedProcess(
                     argv, 113, stdout="", stderr="Could not find service"
@@ -286,14 +293,17 @@ class FakeLaunchctl:
         self.calls.append(" ".join(command))
         match command:
             case ["bootstrap", "gui/501", path]:
-                assert self.loaded is None
+                if self.loaded is not None:
+                    return subprocess.CompletedProcess(
+                        argv, 5, stdout="", stderr="Bootstrap failed: 5"
+                    )
                 self.loaded = plistlib.loads(Path(path).read_bytes())
                 if self.loaded["RunAtLoad"]:
                     self.pid += 100
             case ["bootout", t] if t == target:
-                assert self.loaded is not None
-                self.loaded = None
-                self.pid = 0
+                assert self.loaded is not None and not self.unloading
+                # launchd lists the job for a moment after it returns
+                self.unloading = 3
             case ["kickstart", *kill, t] if t == target:
                 assert self.loaded is not None
                 if kill == ["-k"] or not self.pid:
@@ -420,6 +430,8 @@ def test_enable_loads_the_agent_and_disable_unloads_it(
     assert not disabled.login
     assert not daemon_control.AGENT_FILE.exists()
     assert launchctl.calls == [f"bootout gui/501/{daemon_control.AGENT_LABEL}"]
+    # it waited until launchd no longer lists the agent
+    assert launchctl.loaded is None
     # launchd stopped its daemon; none ran outside it
     assert stopped == []
 
