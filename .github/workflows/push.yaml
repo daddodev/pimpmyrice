@@ -71,8 +71,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # without a pin, uv takes the runner's newest Python, on macOS one with
+      # no pydantic-core wheel yet
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ needs.setup.outputs.python-version }}
 
       - name: Install dependencies
         run: |

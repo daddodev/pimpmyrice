@@ -90,7 +90,9 @@ def test_dump_style_converts_paths() -> None:
 
     dumped = dump_style(style)
 
-    assert dumped == {"image": "/a/b.png", "list": ["c.png"]}
+    # str() of a path, so the native separator: templates write it into app
+    # configs on the same OS
+    assert dumped == {"image": str(PurePath("/a/b.png")), "list": ["c.png"]}
     json.dumps(dumped)
 
 
