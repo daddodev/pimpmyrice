@@ -88,24 +88,56 @@ end;
 { PyApp unpacks Python into %LOCALAPPDATA%\pyapp\data\pimpmyrice\<distribution
   id>\<version> on the first run, and keeps a copy of the embedded archive in
   %LOCALAPPDATA%\pyapp\cache\distributions\<distribution id>. Only the
-  executable knows its distribution id, so its own self commands remove both.
-  The daemon must be stopped first: Windows can't delete the files of a
-  running pythonw.exe. }
-procedure RemoveUnpacked(const Exe: String);
+  executable knows its distribution id, so it names the folder (`self
+  python-path`) and removes the archive (`self cache dist --remove`).
+  PyApp's `self remove` would delete files until it reached one in use and
+  leave a broken runtime that PyApp still takes as unpacked. Windows refuses
+  to rename a folder while a program runs from it, so moving the folder aside
+  first either takes the whole runtime or changes nothing.
+  Returns False when a program still runs from the runtime, which stays. The
+  daemon must be stopped first. }
+function RemoveUnpacked(const Exe: String): Boolean;
 var
-  Attempt: Integer;
+  Output: TExecOutput;
+  Code, Attempt: Integer;
+  Dir, Doomed: String;
 begin
-  for Attempt := 1 to 5 do
+  Result := True;
+  if not ExecAndCaptureOutput(Exe, 'self python-path', '', SW_SHOWNORMAL,
+      ewWaitUntilTerminated, Code, Output) or (Code <> 0) or Output.Error or
+     (GetArrayLength(Output.StdOut) = 0) then
   begin
-    if RunPimp(Exe, 'self remove') = 0 then
-      Break;
-    { a stopped process can hold its files for a moment }
-    Sleep(1000);
+    Log('Could not ask ' + Exe + ' where its Python is; leaving it');
+    Exit;
+  end;
+  { <install dir>\python\python.exe, by PYAPP_DISTRIBUTION_PYTHON_PATH in
+    pyapp.yaml }
+  Dir := ExtractFileDir(ExtractFileDir(Trim(Output.StdOut[0])));
+  if DirExists(Dir) then
+  begin
+    Doomed := Dir + '.removing';
+    if DirExists(Doomed) then
+      DelTree(Doomed, True, True, True);
+    for Attempt := 1 to 5 do
+    begin
+      if RenameFile(Dir, Doomed) then
+        Break;
+      { a stopped process can hold its files for a moment }
+      Sleep(1000);
+    end;
+    if DirExists(Dir) then
+    begin
+      Log('A program still runs from ' + Dir);
+      Result := False;
+      Exit;
+    end;
+    if not DelTree(Doomed, True, True, True) then
+      Log('Could not delete all of ' + Doomed);
   end;
   RunPimp(Exe, 'self cache dist --remove');
 end;
 
-{ What the self commands leave: the empty folders above the version's, and
+{ What RemoveUnpacked leaves: the empty folders above the version's, and
   the lock files. RemoveDir only removes empty folders, so other versions and
   other PyApp programs keep theirs. }
 procedure RemoveEmptyPyAppFolders;
@@ -244,7 +276,10 @@ begin
       WasEnabled := False;
     end;
     RunPimp(OldExe, 'daemon stop');
-    RemoveUnpacked(OldExe);
+    { A pimp command still running keeps the previous runtime. Only disk is
+      lost, so the upgrade goes on. }
+    if not RemoveUnpacked(OldExe) then
+      Log('Leaving the previous version''s Python: a pimp command runs from it');
     RemoveEmptyPyAppFolders;
   end;
 end;
@@ -278,7 +313,16 @@ begin
     begin
       { removes the Run value and its Startup setting, and stops the daemon }
       RunPimp(Exe, 'daemon disable');
-      RemoveUnpacked(Exe);
+      { Nothing would remove the runtime once pimp.exe is gone, so stop
+        before any file goes. Abort here leaves the install as it was, and
+        the uninstaller exits non-zero. }
+      if not RemoveUnpacked(Exe) then
+      begin
+        SuppressibleMsgBox('A pimp command is still running. Close it and ' +
+          'uninstall pimpmyrice again. pimp daemon disable has already run.',
+          mbError, MB_OK, IDOK);
+        Abort;
+      end;
     end;
     RemoveFromPath;
   end

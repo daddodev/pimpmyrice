@@ -1,7 +1,8 @@
 # Checks the Windows installer on a CI runner: silent installs with and
 # without the daemon task, `pimp info` from a shell that reads Path from the
-# registry, upgrades that keep whether the daemon starts at login, and silent
-# uninstalls that leave no Path entry, no Run value and no unpacked Python.
+# registry, upgrades that keep whether the daemon starts at login, an uninstall
+# that stops while a pimp command runs, and silent uninstalls that leave no
+# Path entry, no Run value and no unpacked Python.
 # The installer's daemon task runs a real `pimp daemon enable`, which writes
 # the user's Run value and starts a daemon on the default port. Run this only
 # on a throwaway machine, such as a CI runner.
@@ -62,13 +63,18 @@ function Invoke-Installer([string[]]$arguments) {
     if ($process.ExitCode -ne 0) { Fail "setup exited with $($process.ExitCode)" }
 }
 
-function Invoke-Uninstaller {
+function Invoke-Uninstaller([switch]$ExpectFailure) {
     $script:step++
     $log = Join-Path $logs "uninstall-$script:step.log"
     $uninstaller = Join-Path $app 'unins000.exe'
     Write-Host "== $uninstaller"
     $process = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log") -PassThru
     $process.WaitForExit()
+    if ($ExpectFailure) {
+        if ($process.ExitCode -eq 0) { Fail 'the uninstaller exited with 0 while pimp ran' }
+        Write-Host "The uninstaller exited with $($process.ExitCode)"
+        return
+    }
     if ($process.ExitCode -ne 0) { Fail "the uninstaller exited with $($process.ExitCode)" }
     # The uninstaller runs a copy of itself from %TEMP%; wait for that copy too.
     $deadline = (Get-Date).AddMinutes(3)
@@ -211,6 +217,48 @@ try {
     Assert-Enabled
     Set-StartupOff
     $daemonPid = (Get-DaemonStatus).pid
+
+    # 8. A pimp command runs from the runtime, here a test daemon in the
+    # foreground, so the uninstall must stop before it removes anything.
+    $busy = Join-Path $env:RUNNER_TEMP 'busy'
+    New-Item -ItemType Directory -Force $busy | Out-Null
+    $env:PIMP_TESTING = '1'
+    try {
+        $command = Start-Process -FilePath $exe -ArgumentList @('daemon', 'start', '--port', '5872', '--no-tray') -WorkingDirectory $busy -PassThru -NoNewWindow
+        Push-Location $busy
+        try {
+            $deadline = (Get-Date).AddMinutes(2)
+            while (-not (Get-DaemonStatus).running) {
+                if ($command.HasExited) { Fail "the foreground pimp exited with $($command.ExitCode)" }
+                if ((Get-Date) -gt $deadline) { Fail 'the foreground pimp did not start' }
+                Start-Sleep -Seconds 1
+            }
+        } finally {
+            Pop-Location
+        }
+    } finally {
+        Remove-Item Env:PIMP_TESTING
+    }
+    $runtime = @(Get-UnpackedPythons)
+    if ($runtime.Count -ne 1) { Fail "expected one unpacked python.exe, found $($runtime.Count)" }
+    Invoke-Uninstaller -ExpectFailure
+    if (-not (Test-Path $exe)) { Fail "the failed uninstall removed $exe" }
+    if (-not (Test-Path $uninstallKey)) { Fail 'the failed uninstall removed its uninstall key' }
+    Assert-PathOnce $withApp
+    if (-not (Test-Path $runtime[0].FullName)) { Fail 'the failed uninstall removed the runtime' }
+    Invoke-NewShell "`$env:PIMP_TESTING = '1'; pimp info; exit `$LASTEXITCODE"
+
+    # 9. With the command stopped, the uninstall goes through.
+    Push-Location $busy
+    try {
+        $env:PIMP_TESTING = '1'
+        & $exe daemon stop
+        if ($LASTEXITCODE -ne 0) { Fail "pimp daemon stop exited with $LASTEXITCODE" }
+    } finally {
+        Remove-Item Env:PIMP_TESTING
+        Pop-Location
+    }
+    if (-not $command.WaitForExit(60000)) { Fail 'the foreground pimp did not exit' }
     Invoke-Uninstaller
     Assert-Uninstalled
     if ($null -ne (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue)) { Fail 'the daemon still runs after the uninstall' }
