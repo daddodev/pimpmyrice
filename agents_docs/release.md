@@ -46,7 +46,7 @@ sudo rm /usr/local/bin/pimp
 sudo pkgutil --forget com.pimpmyrice.pimp
 ```
 
-PyApp's unpacked Python stays in `~/Library/Application Support/pyapp`, and the config in the user's home.
+PyApp unpacks Python for each user who runs `pimp`, into `~/Library/Application Support/pyapp/pimpmyrice/<hash>/<version>`. Removal leaves that folder and the config in the user's home.
 
 ## Fedora and Ubuntu packages
 
