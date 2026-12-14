@@ -1,7 +1,7 @@
-# Checks the Windows installer on a CI runner: a silent install, `pimp info`
-# from a shell that reads Path from the registry, upgrades with and without the
-# daemon task, and a silent uninstall that leaves no Path entry, no Run value
-# and no unpacked Python.
+# Checks the Windows installer on a CI runner: silent installs with and
+# without the daemon task, `pimp info` from a shell that reads Path from the
+# registry, upgrades that keep whether the daemon starts at login, and silent
+# uninstalls that leave no Path entry, no Run value and no unpacked Python.
 # The installer's daemon task runs a real `pimp daemon enable`, which writes
 # the user's Run value and starts a daemon on the default port. Run this only
 # on a throwaway machine, such as a CI runner.
@@ -18,6 +18,7 @@ $pyapp = Join-Path $env:LOCALAPPDATA 'pyapp'
 $unpacked = Join-Path $pyapp 'data\pimpmyrice'
 $envKey = 'HKCU:\Environment'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{DE58BF12-FE33-4818-B966-3C80F738D829}_is1'
 $logs = Join-Path $env:RUNNER_TEMP 'installer-logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
@@ -36,10 +37,18 @@ function Set-UserPath([string]$value) {
     Set-ItemProperty -Path $envKey -Name Path -Value $value -Type ExpandString
 }
 
-function Get-RunValue {
-    $item = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+function Get-PimpValue([string]$key) {
+    $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
     if ($null -eq $item -or -not ($item.PSObject.Properties.Name -contains 'PimpMyRice')) { return $null }
     return $item.PimpMyRice
+}
+
+function Get-RunValue { return Get-PimpValue $runKey }
+
+# What Task Manager writes when the user turns the entry off
+function Set-StartupOff {
+    if (-not (Test-Path $approvedKey)) { New-Item -Path $approvedKey -Force | Out-Null }
+    Set-ItemProperty -Path $approvedKey -Name PimpMyRice -Type Binary -Value ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 }
 
 function Invoke-Installer([string[]]$arguments) {
@@ -54,7 +63,8 @@ function Invoke-Installer([string[]]$arguments) {
 }
 
 function Invoke-Uninstaller {
-    $log = Join-Path $logs 'uninstall.log'
+    $script:step++
+    $log = Join-Path $logs "uninstall-$script:step.log"
     $uninstaller = Join-Path $app 'unins000.exe'
     Write-Host "== $uninstaller"
     $process = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log") -PassThru
@@ -120,6 +130,19 @@ function Assert-Enabled {
     if (-not $status.login) { Fail 'pimp daemon status reports login: false' }
 }
 
+function Assert-Uninstalled {
+    $path = Get-UserPath
+    if ($null -eq $path) { Fail 'the uninstall deleted the user Path' }
+    if ($path.Kind -ne 'ExpandString') { Fail "the user Path is $($path.Kind) after the uninstall" }
+    if ($path.Value -cne $seed) { Fail "the user Path is '$($path.Value)' after the uninstall, expected '$seed'" }
+    if ($null -ne (Get-RunValue)) { Fail 'the Run value is still there after the uninstall' }
+    if ($null -ne (Get-PimpValue $approvedKey)) { Fail 'the StartupApproved value is still there after the uninstall' }
+    if (Test-Path $pyapp) {
+        Get-ChildItem $pyapp -Recurse | ForEach-Object { Write-Host $_.FullName }
+        Fail "$pyapp is still there after the uninstall"
+    }
+}
+
 $originalPath = Get-UserPath
 try {
     if ($null -ne (Get-Command pimp -ErrorAction SilentlyContinue)) { Fail 'pimp is on PATH before the install' }
@@ -132,7 +155,7 @@ try {
     Set-UserPath $seed
     $withApp = "$seed;$app"
 
-    # 1. Install without the daemon task.
+    # 1. A fresh install without the daemon task.
     Invoke-Installer @('/MERGETASKS=!daemon')
     if (-not (Test-Path $exe)) { Fail "$exe is missing" }
     Assert-PathOnce $withApp
@@ -145,39 +168,52 @@ try {
     if ($archives.Count -ne 1) { Fail "expected one cached archive, found $($archives.Count)" }
     Write-Host "PyApp cached the archive as $($archives[0].FullName)"
 
-    # 2. An upgrade without the task: the previous pimp.exe removes its Python.
-    Invoke-Installer @('/MERGETASKS=!daemon')
+    # 2. An upgrade: the previous pimp.exe removes its Python. The task shows
+    # only on a fresh install, so /TASKS=daemon changes nothing here.
+    Invoke-Installer @('/TASKS=daemon')
     Assert-PathOnce $withApp
     if (Test-Path $unpacked) { Fail "$unpacked is still there after the upgrade" }
     if (Test-Path (Join-Path $pyapp 'cache\distributions')) { Fail 'the cached archive is still there after the upgrade' }
-    if ($null -ne (Get-RunValue)) { Fail 'the Run value appeared' }
+    if ($null -ne (Get-RunValue)) { Fail 'the upgrade enabled the daemon' }
 
-    # 3. An upgrade with the task enables the daemon.
+    # 3. Uninstall.
+    Invoke-Uninstaller
+    Assert-Uninstalled
+
+    # 4. A fresh install with the daemon task.
     Invoke-Installer @('/TASKS=daemon')
     Assert-PathOnce $withApp
     Assert-Enabled
     $firstPid = (Get-DaemonStatus).pid
 
-    # 4. An upgrade without the task keeps it enabled: the daemon stops, its
-    # Python goes, and `pimp daemon enable` unpacks it again and starts it.
-    Invoke-Installer @('/MERGETASKS=!daemon')
+    # 5. An upgrade keeps it enabled: the daemon stops, its Python goes, and
+    # `pimp daemon enable` unpacks the new one and starts it.
+    Invoke-Installer @()
     Assert-PathOnce $withApp
     Assert-Enabled
-    if ((Get-DaemonStatus).pid -eq $firstPid) { Fail 'the daemon kept running through the upgrade' }
+    $secondPid = (Get-DaemonStatus).pid
+    if ($secondPid -eq $firstPid) { Fail 'the daemon kept running through the upgrade' }
 
-    # 5. The uninstall leaves no trace.
+    # 6. The user turned the entry off in Task Manager: an upgrade must not turn
+    # it on again, so it removes the entry.
+    Set-StartupOff
+    if ((Get-DaemonStatus).login) { Fail 'pimp daemon status reports login: true for an entry turned off' }
+    Invoke-Installer @()
+    Assert-PathOnce $withApp
+    if ($null -ne (Get-RunValue)) { Fail 'the upgrade kept the Run value of an entry turned off' }
+    if ($null -ne (Get-PimpValue $approvedKey)) { Fail 'the upgrade left the StartupApproved value' }
+    if ($null -ne (Get-Process -Id $secondPid -ErrorAction SilentlyContinue)) { Fail 'the daemon still runs after the upgrade' }
+
+    # 7. Enabled again with pimp and turned off again in Task Manager, then
+    # uninstalled.
+    & $exe daemon enable
+    if ($LASTEXITCODE -ne 0) { Fail "pimp daemon enable exited with $LASTEXITCODE" }
+    Assert-Enabled
+    Set-StartupOff
     $daemonPid = (Get-DaemonStatus).pid
     Invoke-Uninstaller
-    $path = Get-UserPath
-    if ($null -eq $path) { Fail 'the uninstall deleted the user Path' }
-    if ($path.Kind -ne 'ExpandString') { Fail "the user Path is $($path.Kind) after the uninstall" }
-    if ($path.Value -cne $seed) { Fail "the user Path is '$($path.Value)' after the uninstall, expected '$seed'" }
-    if ($null -ne (Get-RunValue)) { Fail 'the Run value is still there after the uninstall' }
+    Assert-Uninstalled
     if ($null -ne (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue)) { Fail 'the daemon still runs after the uninstall' }
-    if (Test-Path $pyapp) {
-        Get-ChildItem $pyapp -Recurse | ForEach-Object { Write-Host $_.FullName }
-        Fail "$pyapp is still there after the uninstall"
-    }
     Write-Host 'The installer smoke test passed'
 } finally {
     if ($null -eq $originalPath) {

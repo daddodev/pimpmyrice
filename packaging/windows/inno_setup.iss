@@ -33,7 +33,9 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Tasks]
-Name: daemon; Description: "Start the pimp daemon at login (runs pimp daemon enable)"
+; Only on a fresh install. An upgrade keeps whether the daemon starts at login,
+; which the user may have changed since with pimp or in Task Manager.
+Name: daemon; Description: "Start the pimp daemon at login (runs pimp daemon enable)"; Check: IsFreshInstall
 
 [Files]
 Source: "{#ExeSource}"; DestDir: "{app}"; DestName: "pimp.exe"; Flags: ignoreversion
@@ -44,9 +46,34 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   // the value `pimp daemon enable` writes, outside PIMP_TESTING
   RunValue = 'PimpMyRice';
+  // where Windows records that the user turned a Run entry off
+  StartupApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{DE58BF12-FE33-4818-B966-3C80F738D829}_is1';
 
 var
+  Upgrading: Boolean;
   WasEnabled: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  Upgrading := RegKeyExists(HKCU, UninstallKey);
+  Result := True;
+end;
+
+function IsFreshInstall: Boolean;
+begin
+  Result := not Upgrading;
+end;
+
+{ Task Manager and Settings write a binary value whose first byte is odd when
+  the user turned the entry off. }
+function StartupTurnedOff: Boolean;
+var
+  Data: AnsiString;
+begin
+  Result := RegQueryBinaryValue(HKCU, StartupApprovedKey, RunValue, Data) and
+    (Length(Data) > 0) and (Ord(Data[1]) and 1 = 1);
+end;
 
 function RunPimp(const Exe, Params: String): Integer;
 var
@@ -209,6 +236,13 @@ begin
   OldExe := ExpandConstant('{app}\pimp.exe');
   if FileExists(OldExe) then
   begin
+    { `pimp daemon enable` would turn an entry the user turned off back on,
+      and the value would name a removed Python, so remove it instead. }
+    if WasEnabled and StartupTurnedOff then
+    begin
+      RunPimp(OldExe, 'daemon disable');
+      WasEnabled := False;
+    end;
     RunPimp(OldExe, 'daemon stop');
     RemoveUnpacked(OldExe);
     RemoveEmptyPyAppFolders;
@@ -242,7 +276,7 @@ begin
     Exe := ExpandConstant('{app}\pimp.exe');
     if FileExists(Exe) then
     begin
-      { removes the Run value and stops the daemon }
+      { removes the Run value and its Startup setting, and stops the daemon }
       RunPimp(Exe, 'daemon disable');
       RemoveUnpacked(Exe);
     end;
