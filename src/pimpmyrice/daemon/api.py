@@ -1,7 +1,8 @@
 """
 The `/v1` routes. Each checks the token. `pimp` and the app send commands
 to `/v1/command`; the other routes serve what a command cannot: the event
-stream, wallpapers for `<img src>`, and image uploads.
+stream, wallpapers for `<img src>`, image uploads, and the shutdown that
+`pimp daemon stop` sends on Windows.
 """
 
 from __future__ import annotations
@@ -134,13 +135,17 @@ def _guarded(endpoint: Endpoint, token: str, allow_query: bool = False) -> Endpo
     return guarded
 
 
-def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
+def build_routes(
+    ctx: DaemonContext, token: str, shutdown: Callable[[], None]
+) -> list[Route]:
     """
     The routes under `/v1`.
 
     Args:
         ctx (DaemonContext): The daemon.
         token (str): The token each request must carry.
+        shutdown (Callable[[], None]): Makes the daemon exit as it does on
+            SIGTERM.
 
     Returns:
         list[Route]: The routes.
@@ -238,6 +243,13 @@ def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
             raise HTTPException(400, str(exc)) from exc
         return JSONResponse(Upload(id=upload_id).model_dump(), status_code=201)
 
+    async def stop(_: Request) -> Response:
+        # Windows has no SIGTERM to send: os.kill there is TerminateProcess,
+        # which leaves the module commands of a running apply behind
+        log.info("stopping the daemon on request")
+        shutdown()
+        return Response(status_code=202)
+
     return [
         Route("/hello", _guarded(hello, token)),
         Route("/command", _guarded(command, token), methods=["POST"]),
@@ -247,6 +259,7 @@ def build_routes(ctx: DaemonContext, token: str) -> list[Route]:
             _guarded(wallpaper, token, allow_query=True),
         ),
         Route("/uploads", _guarded(upload, token), methods=["POST"]),
+        Route("/shutdown", _guarded(stop, token), methods=["POST"]),
     ]
 
 

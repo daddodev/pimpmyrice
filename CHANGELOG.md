@@ -144,6 +144,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, every module shell command run by the daemon opened a console window, because the daemon has no console. Module commands now start with `CREATE_NO_WINDOW`
 - `pimp module install` failed on Windows accounts without Developer Mode, because init could not create the `<target>.j2` symlink. Init now logs a warning and goes on. A failed `link` action still fails, and on Windows both messages name Developer Mode
 - `pimp module delete` failed on Windows for a module cloned with git: git marks its object files read-only, and Windows refused to delete them
+- On Windows, `pimp daemon stop` and the tray's "Stop server" ended the daemon with TerminateProcess, which left the module commands of a running apply behind. Both now ask the daemon to stop through `POST /v1/shutdown`, a new route that needs the token, and `pimp daemon stop` terminates it only when it is still running 10 s later
 
 ## [0.4.3] - 2025-08-15
 
