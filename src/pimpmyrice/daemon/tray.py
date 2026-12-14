@@ -8,7 +8,7 @@ import subprocess
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock, Thread
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -81,6 +81,9 @@ class NoopTray:
 
 class TrayIcon:
     def __init__(self) -> None:
+        # set by the server once it runs, so "Stop server" stops the daemon
+        # as `POST /v1/shutdown` does
+        self.on_stop: Callable[[], None] | None = None
         if os.environ.get("XDG_SESSION_TYPE") == "wayland":
             os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
 
@@ -115,7 +118,11 @@ class TrayIcon:
             subprocess.Popen([exe])
 
         def stop_server() -> None:
-            os.kill(os.getpid(), signal.SIGTERM)
+            if self.on_stop is not None:
+                self.on_stop()
+            else:
+                # the daemon is still loading, before it handles SIGTERM
+                os.kill(os.getpid(), signal.SIGTERM)
 
         if not MASK_FILE.exists():
             raise RuntimeError(f"tray icon missing: {MASK_FILE}")
