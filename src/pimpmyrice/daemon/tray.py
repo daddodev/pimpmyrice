@@ -32,6 +32,10 @@ MASK_FILE = Path(__file__).parent / "assets" / "tray-mask.png"
 # and `pimp daemon start --detach` gives up after 15 s.
 TRAY_START_TIMEOUT = 10.0
 
+# How often the running tray looks for the app again, so that "Open GUI"
+# turns on for an app installed or first started after the daemon.
+GUI_CHECK_INTERVAL = 5.0
+
 # Rice, ink and blush of the logo where no theme applies. The tray uses them
 # until it gets a palette.
 DEFAULT_COLORS = {"rice": "#f3e9d2", "ink": "#1b1f23", "blush": "#ff6f7d"}
@@ -110,37 +114,55 @@ class TrayIcon:
         # set by the server once it runs, so "Stop server" stops the daemon
         # as `POST /v1/shutdown` does
         self.on_stop: Callable[[], None] | None = None
-
-        def open_gui() -> None:
-            # looked up on each click: the app writes its path when it starts,
-            # which can be after the daemon
-            exe = find_gui()
-            if exe is None:
-                log.error(
-                    'found no app: "%s" names none, and "%s" is not on PATH',
-                    GUI_PATH_FILE,
-                    GUI_CMD,
-                )
-                return
-            subprocess.Popen([exe])
-
-        def stop_server() -> None:
-            if self.on_stop is not None:
-                self.on_stop()
-            else:
-                # the daemon is still loading, before it handles SIGTERM
-                os.kill(os.getpid(), signal.SIGTERM)
-
+        self._has_gui = find_gui() is not None
+        self._check_gui: asyncio.Task[None] | None = None
         self._colors = DEFAULT_COLORS
         self._tray = traykit.Tray(
             "pimpmyrice",
             render_logo(self._colors),
             title="PimpMyRice daemon",
-            menu=[
-                traykit.MenuItem("Open GUI", open_gui, default=True),
-                traykit.MenuItem("Stop server", stop_server),
-            ],
+            menu=self._menu(),
         )
+
+    def _menu(self) -> list[traykit.MenuItem]:
+        return [
+            traykit.MenuItem(
+                "Open GUI", self._open_gui, default=True, enabled=self._has_gui
+            ),
+            traykit.MenuItem("Stop server", self._stop_server),
+        ]
+
+    def _open_gui(self) -> None:
+        # looked up on each click: the app can have moved since the last check
+        exe = find_gui()
+        if exe is None:
+            log.error(
+                'found no app: "%s" names none, and "%s" is not on PATH',
+                GUI_PATH_FILE,
+                GUI_CMD,
+            )
+            self.check_gui()
+            return
+        subprocess.Popen([exe])
+
+    def _stop_server(self) -> None:
+        if self.on_stop is not None:
+            self.on_stop()
+        else:
+            # the daemon is still loading, before it handles SIGTERM
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    def check_gui(self) -> None:
+        """Turn "Open GUI" on when `find_gui` finds the app, and off when not."""
+        has_gui = find_gui() is not None
+        if has_gui != self._has_gui:
+            self._has_gui = has_gui
+            self._tray.menu = self._menu()
+
+    async def _check_gui_forever(self) -> None:
+        while True:
+            await asyncio.sleep(GUI_CHECK_INTERVAL)
+            self.check_gui()
 
     def set_palette(self, palette: Palette | None) -> None:
         """Recolor the icon from a palette, or back to the default colors for None."""
@@ -154,6 +176,8 @@ class TrayIcon:
         try:
             async with asyncio.timeout(TRAY_START_TIMEOUT):
                 await self._tray.start()
+            log.debug("the tray icon started")
+            self._check_gui = asyncio.create_task(self._check_gui_forever())
         except traykit.TrayUnavailable as exc:
             log.info("running without a tray icon: %s", exc)
         except TimeoutError:
@@ -169,4 +193,6 @@ class TrayIcon:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        if self._check_gui is not None:
+            self._check_gui.cancel()
         await self._tray.stop()

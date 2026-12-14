@@ -189,7 +189,7 @@ async def run_server(
 
     def shutdown() -> None:
         # what uvicorn's SIGTERM handler does, minus the signal it raises
-        # again once it stopped; the tray calls this from its own thread
+        # again once it stopped; the tray's "Stop server" calls it too
         server.should_exit = True
 
     with Lock(SERVER_PID_FILE):

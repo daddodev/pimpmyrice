@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
 from types import SimpleNamespace
 from typing import Any
 
@@ -178,3 +179,69 @@ async def test_a_tray_that_does_not_start_does_not_hold_up_the_daemon(
             pass
     assert cancelled == [True]
     assert caplog.messages == ["the tray icon did not start in 0 s, running without it"]
+
+
+def test_open_gui_is_greyed_out_until_the_app_is_found(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    found: list[str | None] = [None]
+    monkeypatch.setattr(tray_module, "find_gui", lambda: found[0])
+    started: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", started.append)
+    tray = TrayIcon()
+    assert [(i.label, i.enabled) for i in tray._tray.menu] == [
+        ("Open GUI", False),
+        ("Stop server", True),
+    ]
+    menu = tray._tray.menu
+    tray.check_gui()
+    assert tray._tray.menu is menu
+
+    found[0] = "/opt/pimp-gui"
+    tray.check_gui()
+    open_gui = tray._tray.menu[0]
+    assert open_gui.enabled and open_gui.default
+    open_gui.action()
+    assert started == [["/opt/pimp-gui"]]
+
+    # an app removed since the last check: the click logs it and greys it out
+    found[0] = None
+    with caplog.at_level(logging.ERROR, logger="pimpmyrice.daemon.tray"):
+        open_gui.action()
+    assert started == [["/opt/pimp-gui"]]
+    assert caplog.messages[0].startswith("found no app")
+    assert not tray._tray.menu[0].enabled
+
+
+@pytest.mark.asyncio
+async def test_the_running_tray_finds_an_app_started_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found: list[str | None] = [None]
+    monkeypatch.setattr(tray_module, "find_gui", lambda: found[0])
+    monkeypatch.setattr(tray_module, "GUI_CHECK_INTERVAL", 0.01)
+    tray = TrayIcon()
+
+    async def noop() -> None:
+        pass
+
+    monkeypatch.setattr(tray._tray, "start", noop)
+    monkeypatch.setattr(tray._tray, "stop", noop)
+    async with tray:
+        found[0] = "/opt/pimp-gui"
+        async with asyncio.timeout(5):
+            while not tray._tray.menu[0].enabled:
+                await asyncio.sleep(0.01)
+    assert tray._check_gui is not None
+    await asyncio.sleep(0)
+    assert tray._check_gui.cancelled()
+
+
+def test_stop_server_calls_the_servers_stop() -> None:
+    tray = TrayIcon()
+    stops: list[bool] = []
+    tray.on_stop = lambda: stops.append(True)
+    stop_server = tray._tray.menu[1]
+    assert stop_server.label == "Stop server"
+    stop_server.action()
+    assert stops == [True]
