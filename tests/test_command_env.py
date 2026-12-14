@@ -16,7 +16,8 @@ USER_PATH = [os.path.abspath("user-bin"), PYTHON_DIR]
 
 @pytest.fixture
 def pyapp(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PYAPP", "1")
+    # the executable's path, from PYAPP_PASS_LOCATION
+    monkeypatch.setenv("PYAPP", os.path.abspath("pimp"))
     monkeypatch.setenv("PYAPP_COMMAND_NAME", "self")
     # twice, as when a module command starts the executable again
     path = [*PYAPP_PATH, *PYAPP_PATH, *USER_PATH]

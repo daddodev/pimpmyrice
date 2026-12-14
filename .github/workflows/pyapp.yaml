@@ -84,6 +84,9 @@ jobs:
           PYAPP_SKIP_INSTALL: "1"
           # each version unpacks its own copy, so clearing PyApp's cache breaks nothing
           PYAPP_FULL_ISOLATION: "1"
+          # PYAPP holds the executable's path instead of 1, so pimp can name
+          # the executable, not this version's unpacked Python
+          PYAPP_PASS_LOCATION: "1"
         run: |
           archive="$PWD/build/python.tar.zst"
           if [ "$RUNNER_OS" = Windows ]; then archive=$(cygpath -m "$archive"); fi
