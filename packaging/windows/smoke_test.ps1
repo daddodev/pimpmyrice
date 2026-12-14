@@ -138,7 +138,7 @@ try {
     Assert-PathOnce $withApp
     if ($null -ne (Get-RunValue)) { Fail 'the Run value exists without the daemon task' }
     Invoke-NewShell "`$c = Get-Command pimp -ErrorAction Stop; if (`$c.Source -ne '$exe') { Write-Error `"pimp is `$(`$c.Source)`"; exit 3 }; `$env:PIMP_TESTING = '1'; pimp info; exit `$LASTEXITCODE"
-    $pythons = Get-UnpackedPythons
+    $pythons = @(Get-UnpackedPythons)
     if ($pythons.Count -ne 1) { Fail "expected one unpacked python.exe under $unpacked, found $($pythons.Count)" }
     Write-Host "PyApp unpacked Python into $($pythons[0].Directory.Parent.FullName)"
     $archives = @(Get-ChildItem (Join-Path $pyapp 'cache\distributions') -File)
