@@ -18,6 +18,29 @@ target="gui/$(id -u)/$label"
 plist=~/Library/LaunchAgents/$label.plist
 work=$(mktemp -d)
 
+# Undo the install whatever failed, best effort, and keep the status. On
+# success the removal steps below have done it already.
+cleanup() {
+    status=$?
+    set +e
+    if [ -x "$bin" ]; then
+        "$bin" daemon disable
+    fi
+    if launchctl print "$target" >/dev/null 2>&1; then
+        launchctl bootout "$target"
+    fi
+    rm -f "$plist"
+    sudo rm -f "$bin"
+    for receipt in "$id" "$login_id"; do
+        if pkgutil --pkgs | grep -qx "$receipt"; then
+            sudo pkgutil --forget "$receipt"
+        fi
+    done
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+
 # The distribution has the arm64 check, the login choice and the conclusion.
 pkgutil --expand "$pkg" "$work/pkg"
 dist=$work/pkg/Distribution
@@ -95,6 +118,11 @@ grep 'pimpmyrice: ' /var/log/install.log
 grep -q "pimpmyrice: the daemon starts at login for $(id -un)" /var/log/install.log
 launchctl print "$target"
 test "$(plutil -extract ProgramArguments.3 raw "$plist")" = "$bin"
+# the daemon's PATH lacks the Python PyApp unpacked for the postinstall's pimp
+agent_path=$(plutil -extract EnvironmentVariables.PATH raw "$plist")
+case "$agent_path" in
+*pyapp/pimpmyrice/*) echo "the agent's PATH holds PyApp's Python"; exit 1 ;;
+esac
 "$bin" --json daemon status | tee "$work/status.json"
 jq -e '.running and .login and .port == 5123' "$work/status.json"
 "$bin" theme list
