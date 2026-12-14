@@ -13,11 +13,20 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Builds the sdist and wheel with `uv build` and publishes them to PyPI through trusted publishing, in the `release` environment.
 - Generates a PKGBUILD from `packaging/aur/PKGBUILD.template`, which downloads the PyPI sdist, and pushes it to the `pimpmyrice` AUR package.
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`), once the smoke tests below pass.
-- Builds a `.deb`, an `.rpm`, PyInstaller executables for Linux, Windows and macOS (`packaging/pyinstaller.spec`), an Inno Setup installer and a `.dmg`, and attaches them all to a GitHub release.
+- Builds a `.deb`, an `.rpm` and the PyApp executables below, and attaches them all to a GitHub release.
 
 `packaging/aur/PKGBUILD-git` is the `pimpmyrice-git` AUR package, which builds the latest commit on `main`. No workflow publishes it. A change to the dependencies or the installed files goes into both PKGBUILDs. To publish the `-git` one, copy it into that AUR repository as `PKGBUILD`, with `pimpmyrice.install` next to it, write `.SRCINFO` with `makepkg --printsrcinfo`, commit and push. Bump `pkgrel` when only the PKGBUILD changes.
 
 The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the daemon's systemd user unit, `packaging/systemd/pimpmyrice.service`, in `/usr/lib/systemd/user`, as `pimpmyrice-git` does from its git checkout. Each enables it for every user on the first install and on the upgrade from a version without it: `packaging/aur/pimpmyrice.install`, which the AUR job publishes through the action's `assets`, the spec's `%pre`, `%post` and `%preun` scriptlets, and `dh_installsystemduser`'s postinst in the `.deb`. `packaging/smoke_test.sh` checks the link in `/etc/systemd/user/graphical-session.target.wants`. `[tool.hatch.build.targets.sdist]` in `pyproject.toml` lists what the sdist holds, so a new file these packages install from the source tree goes there too.
+
+## PyApp executables
+
+`.github/workflows/pyapp.yaml` builds one [PyApp](https://ofek.dev/pyapp/) executable per target: Linux x86_64 and aarch64, Windows x86_64 and macOS arm64, each on its own runner. `release.yaml` calls it with the release's wheel. Pull requests that change the build, `pyproject.toml`, `uv.lock` or the core files the executable depends on run it with a wheel built from the checkout.
+
+- `packaging/pyapp/build_distribution.py` downloads python-build-standalone's stripped install-only archive (the baseline build on x86_64, which needs no AVX2), checks its SHA-256, installs `uv export --frozen --extra daemon` with hashes and the wheel into it, and packs it as a zstd tarball. `RELEASE`, `PYTHON` and `SHA256` pin the archives; change them together.
+- `cargo install pyapp` at `PYAPP_VERSION` embeds that archive with `PYAPP_DISTRIBUTION_PATH`, `PYAPP_SKIP_INSTALL=1`, `PYAPP_FULL_ISOLATION=1` and `PYAPP_PASS_LOCATION=1`. The last puts the executable's path in `PYAPP` instead of `1`, so pimp can name the executable rather than the unpacked Python of one version. The first run unpacks Python into PyApp's data folder, one copy per version, and installs nothing. There is no `self update`: users get the next release's executable.
+- Linux and macOS get `pimpmyrice-<version>-<os>-<arch>.tar.gz` holding `pimp`, so the executable bit survives the download. Windows gets `pimpmyrice-<version>-windows-x86_64.exe`. Each is also the `pyapp-<os>-<arch>` workflow artifact, which installer jobs can download.
+- Each job runs the executable for the first time without network (a network namespace on Linux, `sandbox-exec` on macOS, firewall rules on Windows), then `packaging/pyapp/smoke_test.sh`: a test daemon starts, runs commands and stops, and installs a module's `python_dependencies`. The job summary lists the sizes.
 
 ## Fedora and Ubuntu packages
 
@@ -35,4 +44,4 @@ Neither distribution packages cyclopts 5, rich-rst 2 or textual-image, so the pa
 
 The PyPI, AUR and COPR jobs each fail when the version is not newer than what they read from the target. The PyPI job reads every published release. The AUR job reads the one package version. The COPR job reads only `.builds.latest.source_package.version`, so it can miss a newer version elsewhere in the build history. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
 
-`github_release` waits for the `.rpm` build and both smoke tests, and the RPM and SRPM uploads fail when no package was built.
+`github_release` waits for the `.rpm` build, both smoke tests and the four PyApp jobs, and the RPM and SRPM uploads fail when no package was built.
