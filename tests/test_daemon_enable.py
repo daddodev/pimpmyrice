@@ -256,6 +256,8 @@ class FakeLaunchctl:
         self.pid = 0
         self.path = str(daemon_control.AGENT_FILE)
         self.calls: list[str] = []
+        # prints that still show a job running whose daemon released its lock
+        self.exiting = 0
 
     def run(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         assert argv[0] == "launchctl"
@@ -266,8 +268,12 @@ class FakeLaunchctl:
                 return subprocess.CompletedProcess(
                     argv, 113, stdout="", stderr="Could not find service"
                 )
-            state = "running" if self.pid else "not running"
             pid = f"\tpid = {self.pid}\n" if self.pid else ""
+            state = "running" if self.pid else "not running"
+            if self.exiting:
+                self.exiting -= 1
+                if not self.exiting:
+                    self.pid = 0
             # nested blocks repeat keys, which must not count
             stdout = (
                 f"{target} = {{\n\tactive count = 1\n\tpath = {self.path}\n"
@@ -423,6 +429,38 @@ def test_enable_loads_the_agent_and_disable_unloads_it(
     assert launchctl.calls == []
 
 
+def test_the_agent_keeps_no_pyapp_python_on_path(
+    launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PyApp unpacks Python into <project>/<distribution id>/<version>, with a
+    # new id for each build, and puts the running one first on PATH
+    project = HOME_DIR / "pyapp-data" / "pimpmyrice"
+    current = project / "222" / "0.5.1" / "python" / "bin"
+    older = project / "111" / "0.5.0" / "python" / "bin"
+    user = [str(HOME_DIR / "bin"), "/opt/homebrew/bin", str(project / "notes")]
+    monkeypatch.setenv("PYAPP", str(HOME_DIR / "pimp"))
+    monkeypatch.delenv("PYAPP_INSTALL_DIR_PIMPMYRICE", raising=False)
+    monkeypatch.setattr(sys, "executable", str(current / "python3"))
+    path = [str(current), str(older), user[0], str(older), *user[1:]]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    daemon_control.enable(DaemonConfig())
+    assert launchctl.loaded is not None
+    assert launchctl.loaded["EnvironmentVariables"]["PATH"] == os.pathsep.join(user)
+
+    # an install folder of its own: only that one goes
+    own = HOME_DIR / "py" / "python" / "bin"
+    monkeypatch.setenv("PYAPP_INSTALL_DIR_PIMPMYRICE", str(HOME_DIR / "py"))
+    monkeypatch.setattr(sys, "executable", str(own / "python3"))
+    path = [str(own), str(older), user[0]]
+    assert daemon_control._without_pyapp(os.pathsep.join(path)) == (
+        os.pathsep.join(path[1:])
+    )
+
+    # without PyApp, PATH stays as it is
+    monkeypatch.delenv("PYAPP")
+    assert daemon_control._without_pyapp(str(older)) == str(older)
+
+
 def test_enable_moves_a_daemon_started_by_hand_under_the_agent(
     launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -465,13 +503,15 @@ def test_start_and_restart_go_through_launchd_and_stop_signals(
 
     def stop_process() -> int:
         signaled.append(launchctl.pid)
-        launchctl.pid = 0
+        launchctl.exiting = 3
         return signaled[-1]
 
     monkeypatch.setattr(daemon_control, "stop_process", stop_process)
     launchctl.calls.clear()
     assert daemon_control.stop() == 200
     assert signaled == [200] and launchctl.calls == []
+    # it waited for the job to end, so the next kickstart starts a daemon
+    assert launchctl.pid == 0
     assert daemon_control.unit_state() == "enabled"
 
     assert daemon_control.start_unit().pid == 100
@@ -520,7 +560,7 @@ def test_a_new_token_restarts_the_agent(
 
     def stop_process() -> int:
         daemon.__exit__()
-        launchctl.pid = 0
+        launchctl.exiting = 3
         return 100
 
     monkeypatch.setattr(daemon_control, "stop_process", stop_process)
@@ -532,6 +572,8 @@ def test_a_new_token_restarts_the_agent(
         if is_locked(SERVER_PID_FILE)[0]:
             daemon.__exit__()
     assert restarted is not None and restarted.pid == 100
+    # the kickstart came once launchd saw the old job end
+    assert launchctl.exiting == 0
     assert launchctl.calls == [f"kickstart gui/501/{daemon_control.AGENT_LABEL}"]
 
 
@@ -606,11 +648,13 @@ def _wait_for_daemon(port: int) -> DaemonStatus:
     raise AssertionError("the daemon did not start in 30 s")
 
 
-def _query_run_value() -> str | None:
-    """The Run value as `reg query` reads it, or None when it is missing."""
-    key = f"HKCU\\{daemon_control.RUN_KEY}"
+def _reg_query(key: str) -> str | None:
+    """
+    Our value under an HKEY_CURRENT_USER key, as `reg query` prints its data,
+    or None when it is missing.
+    """
     shown = subprocess.run(
-        ["reg", "query", key, "/v", daemon_control.RUN_VALUE],
+        ["reg", "query", f"HKCU\\{key}", "/v", daemon_control.RUN_VALUE],
         capture_output=True,
         text=True,
     )
@@ -618,10 +662,26 @@ def _query_run_value() -> str | None:
         return None
     # "    PimpMyRice-testing    REG_SZ    <command line>"
     for line in shown.stdout.splitlines():
-        name, _, rest = line.strip().partition("    REG_SZ    ")
+        name, _, rest = line.strip().partition("    ")
         if name == daemon_control.RUN_VALUE:
-            return rest
+            return rest.strip().partition("    ")[2]
     raise AssertionError(shown.stdout)
+
+
+def _query_run_value() -> str | None:
+    return _reg_query(daemon_control.RUN_KEY)
+
+
+def _mark_startup(state: str) -> None:
+    """Turn the entry on or off as Task Manager's Startup tab does."""
+    # a state byte, three zero bytes and the FILETIME of the change
+    data = f"{state}000000" + "80f5e3c1a46ddb01"
+    subprocess.run(
+        ["reg", "add", f"HKCU\\{daemon_control.STARTUP_APPROVED_KEY}"]
+        + ["/v", daemon_control.RUN_VALUE, "/t", "REG_BINARY", "/d", data, "/f"],
+        check=True,
+        capture_output=True,
+    )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Run key is Windows only")
@@ -654,9 +714,22 @@ def test_the_run_value_starts_the_daemon_at_login() -> None:
         started = _wait_for_daemon(port)
         assert started.login
 
+        # the Startup settings keep the Run value and mark it off
+        _mark_startup("02")
+        assert daemon_control.status().login
+        _mark_startup("03")
+        assert _query_run_value() == command
+        assert not daemon_control.status().login
+        # enable turns it back on
+        assert daemon_control.enable(config).login
+        assert _reg_query(daemon_control.STARTUP_APPROVED_KEY) is None
+        assert daemon_control.status().login
+
+        _mark_startup("03")
         disabled = daemon_control.disable()
         assert not disabled.running and not disabled.login
         assert _query_run_value() is None
+        assert _reg_query(daemon_control.STARTUP_APPROVED_KEY) is None
     finally:
         if is_locked(SERVER_PID_FILE)[0]:
             daemon_control.stop()

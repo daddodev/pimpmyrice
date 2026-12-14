@@ -56,6 +56,12 @@ USER_UNIT_FILE = OS_CONFIG_DIR / "systemd" / "user" / UNIT
 # on Windows. Tests use another name, so they never touch the user's value.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "PimpMyRice-testing" if TESTING else "PimpMyRice"
+# Where Windows records that the user turned a Run entry off, in Task Manager's
+# Startup tab or in Settings, as a binary value of the same name. It keeps the
+# Run value itself.
+STARTUP_APPROVED_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+)
 # The LaunchAgent `pimp daemon enable` writes on macOS. Under PIMP_TESTING its
 # plist lands in the test home, which launchd never reads at login;
 # `launchctl bootstrap` loads it from any path.
@@ -238,11 +244,12 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     with restarting():
         running = is_locked(SERVER_PID_FILE)[0]
         state = unit_state() if running else None
-        if state == "active" and sys.platform != "darwin":
+        if state == "active" and sys.platform == "darwin":
+            _stop_agent_daemon()
+        elif state == "active":
             # systemctl returns once the daemon is gone
             _systemctl("stop")
         elif running:
-            # a LaunchAgent leaves the daemon down after its clean exit
             stop_process()
         try:
             # a daemon reads the token only once it holds this lock
@@ -567,19 +574,24 @@ def stop() -> int:
     """
     Stop the daemon and wait until it releases its lock. While its systemd
     unit runs, the unit stops it. A LaunchAgent's daemon gets SIGTERM like
-    any other, and its clean exit keeps the agent from restarting it. A
-    restart running meanwhile finishes first, since a reset holds the
-    daemon's lock itself for a moment.
+    any other, its clean exit keeps the agent from restarting it, and the
+    stop waits until launchd sees the job end. A restart running meanwhile
+    finishes first, since a reset holds the daemon's lock itself for a
+    moment.
 
     Returns:
         int: The PID of the stopped daemon, 0 for a unit still starting it.
 
     Raises:
         Exception: If it does not run, is still starting, or does not stop
-            within 10 seconds.
+            within 10 seconds, or, for a LaunchAgent, launchd still shows
+            its process 10 seconds later.
     """
     with restarting():
-        if sys.platform != "darwin" and unit_state() == "active":
+        state = unit_state()
+        if state == "active" and sys.platform == "darwin":
+            return _stop_agent_daemon()
+        if state == "active":
             pid = is_locked(SERVER_PID_FILE)[1]
             # systemctl returns once the daemon is gone
             _systemctl("stop")
@@ -850,14 +862,14 @@ _NO_USER_MANAGER = (
 def starts_at_login() -> bool:
     """
     Whether the daemon starts at login: its systemd unit is enabled on
-    Linux, its Run value exists on Windows, or its LaunchAgent's plist on
-    macOS.
+    Linux, its Run value exists on Windows and the user did not turn it off
+    in the Startup settings, or its LaunchAgent's plist exists on macOS.
 
     Returns:
         bool: Whether it starts at login.
     """
     if sys.platform == "win32":
-        return _run_value() is not None
+        return _approved_run_value() is not None
     if sys.platform == "darwin":
         return AGENT_FILE.exists()
     if sys.platform.startswith("linux"):
@@ -1143,7 +1155,11 @@ def _enable_run_value(config: DaemonConfig) -> DaemonStatus:
     return status()
 
 
-def _run_value() -> str | None:
+def _approved_run_value() -> str | None:
+    """
+    The Run value, or None when it is missing or the user turned it off in
+    the Startup settings, so Windows does not run it at login.
+    """
     if sys.platform != "win32":
         return None
     import winreg
@@ -1153,11 +1169,25 @@ def _run_value() -> str | None:
             value, _ = winreg.QueryValueEx(key, RUN_VALUE)
     except FileNotFoundError:
         return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY) as key:
+            approved, _ = winreg.QueryValueEx(key, RUN_VALUE)
+    except FileNotFoundError:
+        # no mark: the entry runs
+        return str(value)
+    # Task Manager writes 02 for on and 03 for off as the first byte; an odd
+    # one means off
+    if isinstance(approved, bytes) and approved and approved[0] & 1:
+        return None
     return str(value)
 
 
 def _set_run_value(command: str | None) -> None:
-    """Write the Run value, or remove it for None."""
+    """
+    Write the Run value, or remove it for None. Either way the user's
+    Startup setting for it goes, so the new value runs at login and a removed
+    one leaves nothing behind.
+    """
     if sys.platform != "win32":
         raise Exception("the Run key exists only on Windows")
     import winreg
@@ -1167,11 +1197,18 @@ def _set_run_value(command: str | None) -> None:
     ) as key:
         if command is not None:
             winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
-            return
-        try:
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
             winreg.DeleteValue(key, RUN_VALUE)
-        except FileNotFoundError:
-            pass
+    except FileNotFoundError:
+        pass
 
 
 # macOS: a LaunchAgent
@@ -1185,6 +1222,37 @@ _LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # that command in $@. Once it is gone, the job exits 0, which KeepAlive leaves
 # down, instead of failing again every 10 seconds.
 _AGENT_SCRIPT = 'test -x "$0" || exit 0; exec "$0" "$@" daemon start'
+
+
+def _without_pyapp(path: str) -> str:
+    """
+    PATH without the Python folders the PyApp executable puts first. PyApp
+    unpacks Python into `<data>/pimpmyrice/<distribution id>/<version>`, and
+    the id changes with each build, so after an upgrade the new executable
+    puts only its own `python/bin` before the saved older ones.
+    `module_utils.command_env` (PR 2) strips the current one for module
+    commands. Only these exact folders go. With
+    `PYAPP_INSTALL_DIR_PIMPMYRICE` Python is in that folder instead, which
+    goes too: the daemon launchd starts lacks the variable and unpacks into
+    the default folder.
+    """
+    if "PYAPP" not in os.environ:
+        return path
+    # <project>/<id>/<version>/python/bin/python3
+    python_bin = Path(sys.executable).parent
+    override = bool(os.environ.get("PYAPP_INSTALL_DIR_PIMPMYRICE"))
+
+    def is_bundled(entry: str) -> bool:
+        folder = Path(os.path.normpath(entry))
+        if override:
+            return folder == python_bin
+        try:
+            parts = folder.relative_to(python_bin.parents[3]).parts
+        except ValueError:
+            return False
+        return parts[2:] == python_bin.parts[-2:]
+
+    return os.pathsep.join(e for e in path.split(os.pathsep) if not is_bundled(e))
 
 
 def _agent_domain() -> str:
@@ -1270,6 +1338,34 @@ def _agent_state() -> UnitState | None:
     return "active" if info.get("state") == "running" else "enabled"
 
 
+def _stop_agent_daemon() -> int:
+    """
+    Stop the agent's daemon with SIGTERM, which leaves the agent down, and
+    wait until launchd no longer shows its PID. The daemon releases its lock before
+    its process exits, and `kickstart` does nothing for a job that still
+    runs, so a start right after the lock went would not start it.
+
+    Returns:
+        int: The PID of the stopped daemon.
+
+    Raises:
+        Exception: If it does not stop, or the job does not end, within 10
+            seconds each.
+    """
+    pid = stop_process()
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        info = _agent_info()
+        # a job that runs another daemon was started again meanwhile
+        if info is None or info.get("pid") != str(pid):
+            return pid
+        time.sleep(0.1)
+    raise Exception(
+        f"the daemon (pid {pid}) released its lock, but its process did not "
+        f"exit in {_STOP_TIMEOUT:.0f} s"
+    )
+
+
 def _launchctl(*args: str) -> None:
     argv = ["launchctl", *args]
     done = subprocess.run(argv, capture_output=True, text=True)
@@ -1350,7 +1446,7 @@ def _enable_agent() -> DaemonStatus:
         _check_own_agent(info)
         AGENT_FILE.parent.mkdir(parents=True, exist_ok=True)
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        path = os.environ.get("PATH") or _LAUNCHD_PATH
+        path = _without_pyapp(os.environ.get("PATH", "")) or _LAUNCHD_PATH
         write_atomic(AGENT_FILE, agent_plist(command, path))
         if info is not None and info.get("state") == "running":
             return status()

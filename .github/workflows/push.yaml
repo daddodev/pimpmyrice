@@ -291,6 +291,13 @@ jobs:
           mv "$pimp" "$pimp.away"
           runs=$(field runs)
           launchctl kickstart "$target"
+          # the job runs once: sh finds no pimp and exits 0
+          for _ in $(seq 300); do
+            if [ "$(field runs)" = $((runs + 1)) ]; then break; fi
+            sleep 0.1
+          done
+          test "$(field runs)" = $((runs + 1))
+          # and stays down past launchd's 10 s throttle
           sleep 12
           launchctl print "$target"
           test "$(field runs)" = $((runs + 1))
