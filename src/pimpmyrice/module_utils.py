@@ -1061,6 +1061,37 @@ def get_func_from_py_file(py_file: Path, func_name: str) -> Any:
     return func
 
 
+def command_env() -> dict[str, str] | None:
+    """
+    The environment for module commands: pimp's own, without what PyApp adds.
+
+    The PyApp executable starts Python with its folder (and on Windows its
+    `Scripts` folder) first on PATH, and sets `PYAPP` and `PYAPP_COMMAND_NAME`.
+    Left in place, `python3`, `uv` and `pimp` in a module's command would run
+    pimp's bundled copies.
+
+    Returns:
+        dict[str, str] | None: The environment, or None to inherit pimp's
+        when PyApp did not start it.
+    """
+    if "PYAPP" not in os.environ:
+        return None
+    python_dir = os.path.dirname(sys.executable)
+    own = {
+        os.path.normcase(os.path.normpath(p))
+        for p in (python_dir, os.path.join(python_dir, "Scripts"))
+    }
+    env = {
+        k: v for k, v in os.environ.items() if k not in ("PYAPP", "PYAPP_COMMAND_NAME")
+    }
+    entries = env.get("PATH", "").split(os.pathsep)
+    # a pimp started from a module command adds its entries again
+    while entries and os.path.normcase(os.path.normpath(entries[0])) in own:
+        entries.pop(0)
+    env["PATH"] = os.pathsep.join(entries)
+    return env
+
+
 def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
     """
     Start a shell command in the background without waiting for it.
@@ -1081,6 +1112,7 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.CREATE_NO_WINDOW,
             cwd=cwd,
+            env=command_env(),
         )
         return
 
@@ -1090,6 +1122,7 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
         stderr=subprocess.DEVNULL,
         preexec_fn=os.setpgrp,
         cwd=cwd,
+        env=command_env(),
     )
 
 
@@ -1146,6 +1179,7 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
+        env=command_env(),
         creationflags=creationflags,
     )
     try:
