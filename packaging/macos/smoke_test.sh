@@ -56,8 +56,11 @@ XML
 installer -pkg "$pkg" -target / -showChoicesAfterApplyingChangesXML "$work/no-login.xml"
 sudo installer -pkg "$pkg" -target / -applyChoiceChangesXML "$work/no-login.xml"
 
-pkgutil --pkgs | grep com.pimpmyrice || true
 pkgutil --pkgs | grep -qx "$id"
+# a package without files leaves no receipt
+if pkgutil --pkgs | grep -qx "$login_id"; then
+    echo "the login package left a receipt"; exit 1
+fi
 test "$(pkgutil --files "$id")" = pimp
 test -x "$bin"
 test "$(stat -f '%Su:%Sg %Lp' "$bin")" = "root:wheel 755"
@@ -89,7 +92,7 @@ printf 'daemon:\n  port: 5123\n  tray: false\n' >"$config"
 # 2. With the default choices, over the first install.
 sudo installer -pkg "$pkg" -target /
 grep 'pimpmyrice: ' /var/log/install.log
-pkgutil --pkgs | grep com.pimpmyrice || true
+grep -q "pimpmyrice: the daemon starts at login for $(id -un)" /var/log/install.log
 launchctl print "$target"
 test "$(plutil -extract ProgramArguments.3 raw "$plist")" = "$bin"
 "$bin" --json daemon status | tee "$work/status.json"
@@ -99,9 +102,7 @@ jq -e '.running and .login and .port == 5123' "$work/status.json"
 # 3. The removal steps from agents_docs/release.md.
 "$bin" daemon disable
 sudo rm "$bin"
-for receipt in $(pkgutil --pkgs | grep -x -e "$id" -e "$login_id"); do
-    sudo pkgutil --forget "$receipt"
-done
+sudo pkgutil --forget "$id"
 if pkgutil --pkgs | grep -q com.pimpmyrice; then
     echo "a receipt is still there"; exit 1
 fi
