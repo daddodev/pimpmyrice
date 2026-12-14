@@ -176,6 +176,47 @@ jobs:
           find tests/files -name daemon.log -exec cat {} + || true
           pimp daemon stop || true
 
+  # The daemon with its tray on. traykit's own CI shows the real tray on
+  # macos-latest and windows-latest the same way. On Linux the script runs in
+  # a D-Bus session without a tray host and clicks "Stop server" over D-Bus.
+  tray:
+    name: Tray (${{ matrix.os }})
+    needs: setup
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install pimp
+        run: |
+          uv tool install --python ${{ needs.setup.outputs.python-version }} ".[daemon]"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Install dbus-daemon
+        if: runner.os == 'Linux'
+        run: command -v dbus-run-session || (sudo apt-get update && sudo apt-get install -y dbus-daemon)
+
+      - name: Run a test daemon with the tray
+        working-directory: ${{ runner.temp }}
+        run: |
+          port=$(uv run --no-project python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          script="$GITHUB_WORKSPACE/.github/scripts/tray_smoke.sh"
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- bash "$script" "$port"
+          else
+            bash "$script" "$port"
+          fi
+
   # `pimp daemon enable` against a real systemd user manager. It runs without
   # PIMP_TESTING, since systemd reads units only from the real
   # ~/.config/systemd/user; the runner is thrown away afterwards.
@@ -271,7 +312,8 @@ jobs:
           # AirPlay Receiver can hold port 5000 on macOS
           config=$("$(uv tool dir)/pimpmyrice/bin/python" -c 'from pimpmyrice.config_paths import CONFIG_FILE; print(CONFIG_FILE)')
           mkdir -p "$(dirname "$config")"
-          printf 'daemon:\n  port: 5123\n  tray: false\n' > "$config"
+          # the tray stays on: launchd runs its macOS helper next to the daemon
+          printf 'daemon:\n  port: 5123\n' > "$config"
 
           pimp daemon enable
           plutil -p "$plist"
@@ -281,6 +323,7 @@ jobs:
           jq -e '.running and .login and .port == 5123' status.json
           # launchd's job is the daemon: sh and pimp exec in turn
           test "$(field pid)" = "$(jq .pid status.json)"
+          pgrep -fl traykit._macos_helper
           pimp theme list
 
           # restart and start go through launchd
@@ -334,6 +377,8 @@ jobs:
           test ! -e "$plist"
           # `! cmd` would not fail the step under bash -e
           if launchctl print "$target"; then exit 1; fi
+          # each daemon's tray helper ended with it, the killed one's too
+          if pgrep -fl traykit._macos_helper; then exit 1; fi
 
       - name: Show the agent's log
         if: always()

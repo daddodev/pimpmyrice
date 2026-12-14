@@ -20,6 +20,8 @@ on:
       - src/pimpmyrice/daemon_control.py
       - src/pimpmyrice/module_utils.py
       - src/pimpmyrice/python_packages.py
+      - src/pimpmyrice/daemon/tray.py
+      - .github/scripts/tray_smoke.sh
       - packaging/windows/**
 
 env:
@@ -232,6 +234,27 @@ jobs:
           mkdir "$RUNNER_TEMP/smoke"
           cd "$RUNNER_TEMP/smoke"
           bash "$GITHUB_WORKSPACE/packaging/pyapp/smoke_test.sh" "${{ steps.package.outputs.exe }}" 5871
+
+      - name: Install dbus-daemon and jq
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v dbus-run-session || ! command -v jq; then
+            sudo apt-get update && sudo apt-get install -y dbus-daemon jq
+          fi
+
+      # traykit and its platform's dependencies are in the executable
+      - name: Run a test daemon with the tray
+        run: |
+          mkdir "$RUNNER_TEMP/tray"
+          cd "$RUNNER_TEMP/tray"
+          bin=$(dirname "${{ steps.package.outputs.exe }}")
+          export PATH="$bin:$PATH"
+          script="$GITHUB_WORKSPACE/.github/scripts/tray_smoke.sh"
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- bash "$script" 5872
+          else
+            bash "$script" 5872
+          fi
 
       - name: Show the daemon log
         if: failure()
