@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,21 @@ from pimpmyrice.files import save_yaml
 from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
 
 EXAMPLE = Path(__file__).parent / "example.jpg"
+
+
+class PlatformSys:
+    """
+    sys with another `platform`, to patch over `daemon_control.sys`. The PID
+    lock in `utils` keeps reading the real sys, so it still works on
+    Windows.
+    """
+
+    def __init__(self, platform: str) -> None:
+        self.platform = platform
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys, name)
+
 
 APPLY_PY = """
 def ok(theme_dict):

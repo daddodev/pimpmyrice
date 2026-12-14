@@ -31,6 +31,7 @@ from pimpmyrice.files import create_config_dirs
 from pimpmyrice.progress import no_progress
 from pimpmyrice.results import DaemonStatus
 from pimpmyrice.utils import Lock, is_locked
+from tests.helpers import PlatformSys
 
 
 def test_a_daemon_without_an_address_is_not_guessed(
@@ -250,6 +251,8 @@ def test_stop_goes_through_a_running_unit(monkeypatch: pytest.MonkeyPatch) -> No
         # a reset holding the daemon's lock is never mistaken for the daemon
         calls.append(f"{action}, locked: {is_locked(DAEMON_RESTART_LOCK)[0]}")
 
+    # on macOS stop() signals the LaunchAgent's daemon itself
+    monkeypatch.setattr(daemon_control, "sys", PlatformSys("linux"))
     monkeypatch.setattr(daemon_control, "unit_state", lambda: "active")
     monkeypatch.setattr(daemon_control, "_systemctl", systemctl)
 

@@ -24,6 +24,7 @@ from pimpmyrice.daemon import tray
 from pimpmyrice.files import create_config_dirs, save_yaml
 from pimpmyrice.results import DaemonStatus
 from pimpmyrice.utils import Lock, is_locked
+from tests.helpers import PlatformSys
 
 PACKAGED_UNIT = Path("packaging/systemd/pimpmyrice.service")
 
@@ -247,16 +248,6 @@ def test_enable_needs_a_user_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not daemon_control.starts_at_login()
 
 
-class Darwin:
-    """sys as daemon_control sees it on macOS. The PID lock still follows
-    the real OS, which reads the real sys."""
-
-    platform = "darwin"
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(sys, name)
-
-
 class FakeLaunchctl:
     """A GUI domain that knows only the daemon's agent."""
 
@@ -310,7 +301,7 @@ class FakeLaunchctl:
 def launchctl(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeLaunchctl]:
     create_config_dirs()
     fake = FakeLaunchctl()
-    monkeypatch.setattr(daemon_control, "sys", Darwin())
+    monkeypatch.setattr(daemon_control, "sys", PlatformSys("darwin"))
     monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
     monkeypatch.setattr(subprocess, "run", fake.run)
     monkeypatch.setattr(daemon_control, "pimp_command", lambda: ["/usr/local/bin/pimp"])
