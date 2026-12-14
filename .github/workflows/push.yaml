@@ -146,6 +146,29 @@ jobs:
           pimp --json daemon status | tee status.json
           grep -q '"running": false' status.json
 
+      # AirPlay Receiver listens on 5000 on macOS, which is why the default
+      # is 5123. On Windows, Hyper-V and WinNAT reserve port ranges.
+      - name: Check that the default port is free
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            lsof -nP -iTCP:5000 -sTCP:LISTEN || echo "nothing listens on 5000"
+            if lsof -nP -iTCP:5123 -sTCP:LISTEN; then exit 1; fi
+          else
+            netsh int ipv4 show excludedportrange protocol=tcp | tr -d '\r' | tee ranges.txt
+            if awk '$1 ~ /^[0-9]+$/ && $1 <= 5123 && 5123 <= $2' ranges.txt | grep .; then exit 1; fi
+          fi
+
+      - name: Run a test daemon on the default port
+        working-directory: ${{ runner.temp }}
+        run: |
+          if grep -rqs --include=config.yaml '^daemon:' tests/files; then exit 1; fi
+          pimp daemon start --detach --no-tray
+          pimp --json daemon status | tee status.json
+          grep -q '"port": 5123' status.json
+          token=$(cat "$(find tests/files -name daemon_token)")
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:5123/v1/hello
+          pimp daemon stop
+
       - name: Show the daemon log
         if: always()
         working-directory: ${{ runner.temp }}
