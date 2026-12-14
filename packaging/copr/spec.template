@@ -6,8 +6,8 @@ Summary:        A brief description of the package
 License:        %{license}
 URL:            https://github.com/%{author_name}/%{name}
 Source0:        %{name}-%{version}.tar.gz
-# cyclopts, rich-rst and textual-image, which Fedora has too old or not at
-# all, from packaging/vendor.py
+# cyclopts, rich-rst, textual-image and traykit, which Fedora has too old or
+# not at all, and dbus-fast for traykit, from packaging/vendor.py
 Source1:        %{name}-%{version}-vendor.tar.gz
 
 BuildArch:      noarch
@@ -37,7 +37,6 @@ Requires: python3-pygments
 Recommends: python3-starlette
 Recommends: python3-uvicorn
 Recommends: python3-watchfiles
-Recommends: python3-pystray
 # Fedora has no segno, so `pimp daemon pair` prints the link without a QR code
 # installs the Python packages modules list in python_dependencies
 Recommends: uv

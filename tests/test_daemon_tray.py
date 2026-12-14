@@ -1,9 +1,14 @@
 from __future__ import annotations
 
-from threading import Lock
+import logging
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+import traykit
+from PIL import Image
+
+import pimpmyrice.daemon.tray as tray_module
 from pimpmyrice.changes import Applied, ConfigChanged
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.daemon.context import DaemonContext
@@ -115,34 +120,37 @@ def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
     assert tray.palettes == [PAPER, None]
 
 
-class FakeIcon:
-    def __init__(self) -> None:
-        self.visible = False
-        self._icon: object = "first image"
-        self.published: list[tuple[bool, object]] = []
+def test_set_palette_recolors_the_icon_once_per_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tray = TrayIcon()
+    tray.set_palette(DARK)
+    assert tray._tray.icon.tobytes() == render_logo(logo_colors(DARK)).tobytes()
 
-    @property
-    def icon(self) -> object:
-        return self._icon
+    renders: list[dict[str, str]] = []
 
-    @icon.setter
-    def icon(self, value: object) -> None:
-        self._icon = value
-        self.published.append((self.visible, value))
+    def counting_render(colors: dict[str, str]) -> Image.Image:
+        renders.append(colors)
+        return render_logo(colors)
+
+    monkeypatch.setattr(tray_module, "render_logo", counting_render)
+    tray.set_palette(DARK)
+    assert renders == []
+    tray.set_palette(None)
+    assert renders == [DEFAULT_COLORS]
 
 
-def test_setup_shows_an_image_set_while_the_icon_was_hidden() -> None:
-    tray = TrayIcon.__new__(TrayIcon)
-    tray._lock = Lock()
-    tray._colors = DEFAULT_COLORS
-    tray._image = render_logo(DEFAULT_COLORS)
-    icon = FakeIcon()
-    tray._icon = icon
+@pytest.mark.asyncio
+async def test_runs_without_a_tray_where_there_is_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tray = TrayIcon()
 
-    tray.set_palette(make_palette(("#e89a40", "#281a0b"), ("#fcc66f", "#3d2f1a")))
-    hidden_visible, new_image = icon.published[-1]
-    assert hidden_visible is False
+    async def unavailable() -> None:
+        raise traykit.TrayUnavailable("no session bus")
 
-    tray._setup(icon)
-    assert icon.visible is True
-    assert icon.published[-1] == (True, new_image)
+    monkeypatch.setattr(tray._tray, "start", unavailable)
+    with caplog.at_level(logging.INFO, logger="pimpmyrice.daemon.tray"):
+        async with tray:
+            tray.set_palette(DARK)
+    assert caplog.messages == ["running without a tray icon: no session bus"]

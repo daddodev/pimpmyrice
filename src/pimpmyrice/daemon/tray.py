@@ -5,10 +5,11 @@ import os
 import shutil
 import signal
 import subprocess
-from importlib.util import find_spec
 from pathlib import Path
-from threading import Lock, Thread
-from typing import TYPE_CHECKING, Any
+from types import TracebackType
+from typing import TYPE_CHECKING
+
+import traykit
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -66,45 +67,18 @@ def render_logo(colors: dict[str, str]) -> Image.Image:
     return img
 
 
-class _PystrayDockNoiseFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "Failed to dock icon" not in record.getMessage()
-
-
-class NoopTray:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, *_: Any) -> None:
-        return None
-
-
 class TrayIcon:
+    """
+    The daemon's tray icon: the logo in the current palette's colors, with
+    "Open GUI" and "Stop server".
+
+    Enter it with `async with` on the daemon's event loop. When the machine
+    has no tray at all, the daemon runs without one.
+    """
+
     def __init__(self) -> None:
-        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
-
-        try:
-            import pystray
-            from pystray import Icon, Menu, MenuItem
-        except Exception as exc:  # pragma: no cover
-            raise RuntimeError("tray dependencies not installed") from exc
-
-        logging.getLogger("pystray").addFilter(_PystrayDockNoiseFilter())
-        logging.getLogger("pystray._xorg").addFilter(_PystrayDockNoiseFilter())
-
-        if os.environ.get("XDG_SESSION_TYPE") == "wayland" and find_spec("gi") is None:
-            log.warning(
-                "Wayland tray support is limited without GI/AppIndicator; "
-                "install system tray libs for reliable tray docking."
-            )
-
-        if os.environ.get(
-            "XDG_SESSION_TYPE"
-        ) == "wayland" and pystray.Icon.__module__.endswith("._xorg"):
-            raise RuntimeError(
-                "pystray is using Xorg backend on Wayland; AppIndicator backend is required"
-            )
+        if not MASK_FILE.exists():
+            raise RuntimeError(f"tray icon missing: {MASK_FILE}")
 
         exe = shutil.which(GUI_CMD)
 
@@ -117,44 +91,37 @@ class TrayIcon:
         def stop_server() -> None:
             os.kill(os.getpid(), signal.SIGTERM)
 
-        if not MASK_FILE.exists():
-            raise RuntimeError(f"tray icon missing: {MASK_FILE}")
-
-        menu = Menu(
-            MenuItem("Open GUI", open_gui, default=True, enabled=exe is not None),
-            MenuItem("Stop server", stop_server),
-        )
-        # set_palette runs on the event loop and _setup on pystray's thread
-        self._lock = Lock()
         self._colors = DEFAULT_COLORS
-        self._image = render_logo(self._colors)
-        self._icon = Icon(
-            name="PimpMyRice daemon",
+        self._tray = traykit.Tray(
+            "pimpmyrice",
+            render_logo(self._colors),
             title="PimpMyRice daemon",
-            icon=self._image,
-            menu=menu,
+            menu=[
+                traykit.MenuItem(
+                    "Open GUI", open_gui, default=True, enabled=exe is not None
+                ),
+                traykit.MenuItem("Stop server", stop_server),
+            ],
         )
-        self._thread = Thread(target=self._icon.run, kwargs={"setup": self._setup})
-
-    def _setup(self, icon: Any) -> None:
-        with self._lock:
-            icon.visible = True
-            # pystray keeps an image set while the icon is hidden without
-            # showing it, so show the latest one now
-            icon.icon = self._image
 
     def set_palette(self, palette: Palette | None) -> None:
         """Recolor the icon from a palette, or back to the default colors for None."""
         colors = DEFAULT_COLORS if palette is None else logo_colors(palette)
-        with self._lock:
-            if colors == self._colors:
-                return
-            self._colors = colors
-            self._image = render_logo(colors)
-            self._icon.icon = self._image
+        if colors == self._colors:
+            return
+        self._colors = colors
+        self._tray.icon = render_logo(colors)
 
-    def __enter__(self) -> None:
-        self._thread.start()
+    async def __aenter__(self) -> None:
+        try:
+            await self._tray.start()
+        except traykit.TrayUnavailable as exc:
+            log.info("running without a tray icon: %s", exc)
 
-    def __exit__(self, *_: Any) -> None:
-        self._icon.stop()
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self._tray.stop()

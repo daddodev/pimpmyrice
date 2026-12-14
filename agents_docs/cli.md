@@ -59,7 +59,7 @@ In the daemon, `CommandStream` (`daemon/api.py`) is a logging handler that takes
 
 ## The daemon
 
-`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles, pystray and segno (the QR code of `pimp daemon pair`, imported only by `cli/render.py`). Nothing outside it imports the first four. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which generates its types from `schemas/api-v1.json`.
+`daemon/` installs with the `daemon` extra: starlette, uvicorn, watchfiles, traykit and segno (the QR code of `pimp daemon pair`, imported only by `cli/render.py`). Nothing outside it imports the first four. `DaemonContext` (`context.py`) keeps one `ThemeManager`, the command queue, the event log, the file watcher and the tray. The `/v1` routes, the `Command` and `Result` unions and the events are a contract with the app, which generates its types from `schemas/api-v1.json`.
 
 Routes (`api.py`), each behind the token:
 
@@ -116,7 +116,7 @@ A command that waits gets `queued` on its stream. `run_modules` still takes `cor
 
 ### Tray
 
-The tray follows `applied` changes for every module and goes back to the default colors when `config_changed` leaves no current theme. `--no-tray` and `daemon.tray: false` turn it off.
+The tray (`tray.py`) is a traykit `Tray` that `serve` enters with `async with` on the daemon's loop, so its menu actions run on that loop. traykit runs it on D-Bus on Linux, on a thread of its own on Windows and in a helper process on macOS. When traykit can't show a tray at all, such as without a session bus, the daemon logs it and runs without one. The tray follows `applied` changes for every module and goes back to the default colors when `config_changed` leaves no current theme. `--no-tray` and `daemon.tray: false` turn it off.
 
 `daemon_control.py` imports none of the daemon's dependencies. `cli/local.py` reads the `daemon:` section of config.yaml (`config_file.read_daemon_config`: host, port, tray) and lays the `--host`, `--port` and `--no-tray` flags over it for one run.
 

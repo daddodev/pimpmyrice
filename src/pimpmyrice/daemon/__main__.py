@@ -11,10 +11,14 @@ import logging
 import os
 import sys
 from contextlib import nullcontext
+from typing import TYPE_CHECKING
 
 from pimpmyrice.config_paths import PIMP_RUNTIME_DIR, SERVER_PID_FILE
 from pimpmyrice.logger import set_up_logging
 from pimpmyrice.utils import is_locked
+
+if TYPE_CHECKING:
+    from pimpmyrice.daemon.tray import TrayIcon
 
 log = logging.getLogger(__name__)
 
@@ -32,16 +36,17 @@ async def serve(host: str, port: int, tray: bool) -> None:
         None
     """
     from pimpmyrice.daemon.app import run_server
-    from pimpmyrice.daemon.tray import TrayIcon
 
     icon: TrayIcon | None = None
     if tray:
         try:
+            from pimpmyrice.daemon.tray import TrayIcon
+
             icon = TrayIcon()
         except Exception as exc:
             log.debug("tray unavailable", exc_info=exc)
 
-    with icon or nullcontext():
+    async with icon or nullcontext():
         await run_server(host=host, port=port, tray=icon)
 
 

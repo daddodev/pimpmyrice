@@ -32,7 +32,29 @@
       packages = forAllSystems (
         pkgs:
         let
-          python = pkgs.python3;
+          python = pkgs.python3.override {
+            self = python;
+            packageOverrides = pyfinal: pyprev: {
+              # not in nixpkgs; its wheel is pure Python
+              traykit = pyfinal.buildPythonPackage rec {
+                pname = "traykit";
+                version = "0.1.0";
+                format = "wheel";
+                src = pkgs.fetchPypi {
+                  inherit pname version format;
+                  dist = "py3";
+                  python = "py3";
+                  hash = "sha256-F0D5gQsjLnrjG870D83n+Q/J7aygZMcSyZg13xfZYnM=";
+                };
+                dependencies = [
+                  pyfinal.pillow
+                ]
+                ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pyfinal.dbus-fast ]
+                ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pyfinal.pyobjc-framework-Cocoa ];
+                pythonImportsCheck = [ "traykit" ];
+              };
+            };
+          };
           attrs = project.renderers.buildPythonPackage {
             inherit python;
             extras = [ "daemon" ];
@@ -40,18 +62,14 @@
           pimpmyrice = python.pkgs.buildPythonApplication (
             attrs
             // {
-              nativeBuildInputs = [
-                pkgs.installShellFiles
-                # the tray loads Gtk and AyatanaAppIndicator3 through gi
-                pkgs.wrapGAppsHook3
-                pkgs.gobject-introspection
-              ];
-              # the Python wrapper gets the GApps variables instead of a second wrapper
-              dontWrapGApps = true;
+              nativeBuildInputs = [ pkgs.installShellFiles ];
               # `pimp module install` runs git; a git the user has on PATH comes first
-              preFixup = ''
-                makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --suffix PATH : ${lib.makeBinPath [ pkgs.git ]})
-              '';
+              makeWrapperArgs = [
+                "--suffix"
+                "PATH"
+                ":"
+                (lib.makeBinPath [ pkgs.git ])
+              ];
               # cyclopts names the zsh function, and so its file, _cyclopts_pimp
               postInstall = ''
                 export PYTHONPATH="$out/${python.sitePackages}:$PYTHONPATH"
