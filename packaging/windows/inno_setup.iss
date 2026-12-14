@@ -106,7 +106,10 @@ begin
          ((Ext = '.exe') or (Ext = '.dll')) then
       begin
         try
-          Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+          { a loaded image refuses write access whatever the share mode;
+            denying no sharing keeps a virus scan's read from looking like
+            a running program }
+          Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareDenyNone);
           Stream.Free;
         except
           Log('In use: ' + Name);
@@ -169,6 +172,9 @@ begin
     Doomed := Dir + '.removing';
     if DirExists(Doomed) then
       DelTree(Doomed, True, True, True);
+    { what an earlier removal could not delete stays; take another name }
+    if DirExists(Doomed) then
+      Doomed := Dir + '.removing-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
     if not RenameFile(Dir, Doomed) then
     begin
       Log('Could not move ' + Dir + ' aside');
