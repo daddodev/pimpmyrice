@@ -1074,10 +1074,12 @@ def run_shell_command_detached(command: str, cwd: Path | None = None) -> None:
     """
     if sys.platform == "win32":
         # Windows splits the command line itself; POSIX rules would eat
-        # the backslashes in its paths.
+        # the backslashes in its paths. CREATE_NO_WINDOW as in
+        # run_shell_command.
         subprocess.Popen(
             command,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW,
             cwd=cwd,
         )
         return
@@ -1134,11 +1136,17 @@ async def run_shell_command(command: str, cwd: Path | None = None) -> ShellRespo
     Returns:
         ShellResponse: Stdout, stderr, and return code.
     """
+    creationflags = 0
+    if sys.platform == "win32":
+        # The daemon has no console on Windows, so each command would open a
+        # visible console window. GUI programs ignore the flag.
+        creationflags = subprocess.CREATE_NO_WINDOW
     proc = await asyncio.create_subprocess_shell(
         command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
+        creationflags=creationflags,
     )
     try:
         out, err = await proc.communicate()

@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -272,6 +273,58 @@ def test_detached_command_keeps_backslashes_in_paths(tmp_path: Path) -> None:
     while not out.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert out.read_text() == "ran"
+
+
+CONSOLE_PROBE = """
+import asyncio, subprocess, sys, time
+from pathlib import Path
+
+if sys.argv[2] == "without_flag":
+    subprocess.CREATE_NO_WINDOW = 0
+
+from pimpmyrice.module_utils import run_shell_command, run_shell_command_detached
+
+out = Path(sys.argv[1])
+write = (
+    "import ctypes, sys; "
+    "open(sys.argv[1], 'w').write(str(ctypes.windll.kernel32.GetConsoleWindow()))"
+)
+command = f'"{sys.executable}" -c "{write}"'
+asyncio.run(run_shell_command(f'{command} "{out / "shell"}"'))
+run_shell_command_detached(f'{command} "{out / "detached"}"')
+detached = out / "detached"
+deadline = time.monotonic() + 30
+while not (detached.exists() and detached.read_text()):
+    if time.monotonic() > deadline:
+        sys.exit("the detached command wrote nothing")
+    time.sleep(0.1)
+"""
+
+
+@pytest.mark.parametrize("flag", ["with_flag", "without_flag"])
+def test_module_commands_open_no_console_window(tmp_path: Path, flag: str) -> None:
+    if sys.platform != "win32":
+        pytest.skip("console windows exist only on Windows")
+    # The daemon runs without a console, as start_detached starts it. A
+    # command it starts gets a console of its own, and only CREATE_NO_WINDOW
+    # keeps that console's window away. "without_flag" checks that the
+    # runner can see the window at all.
+    probe = subprocess.run(
+        [sys.executable, "-c", CONSOLE_PROBE, str(tmp_path), flag],
+        creationflags=subprocess.DETACHED_PROCESS,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    windows = {
+        name: int((tmp_path / name).read_text()) for name in ("shell", "detached")
+    }
+    if flag == "with_flag":
+        assert windows == {"shell": 0, "detached": 0}
+    else:
+        assert 0 not in windows.values()
 
 
 def test_lowercase_path_variables_migrate_to_uppercase(mm: ModuleManager) -> None:
