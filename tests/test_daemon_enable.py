@@ -109,6 +109,9 @@ class FakeSystemctl:
 
 @pytest.fixture
 def systemctl(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSystemctl]:
+    if sys.platform == "win32":
+        # sys.platform patched to linux would send the PID lock to fcntl
+        pytest.skip("the systemd backend runs on Linux; ubuntu and macOS cover it")
     create_config_dirs()
     fake = FakeSystemctl()
     monkeypatch.setattr(sys, "platform", "linux")
