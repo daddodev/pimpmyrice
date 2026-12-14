@@ -179,6 +179,10 @@ jobs:
           cd "$RUNNER_TEMP/smoke"
           bash "$GITHUB_WORKSPACE/packaging/pyapp/smoke_test.sh" "${{ steps.package.outputs.exe }}" 5871
 
+      - name: Show the daemon log
+        if: failure()
+        run: find "$RUNNER_TEMP" -name daemon.log -exec cat {} + || true
+
       - name: Upload the executable
         uses: actions/upload-artifact@v4
         with:
