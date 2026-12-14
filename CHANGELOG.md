@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The daemon runs commands that change something one at a time, whoever sends them, and reads at once. A newer `theme set` or `random` replaces one that waits, and a `refresh` that arrives while an apply waits is dropped; `pimp` exits 1 for either, with the reason. `pimp` says what a command waits for
 - The daemon's file watcher also reloads global styles, palettes, palette generators and `config.yaml`. A style or palette the current theme names with `from_global` applies it again; `config.yaml` never applies anything
 - `ThemeManager`, `ModuleManager` and `ConfigFile` take a change sink and report each theme, module, style, palette and config change and each apply to it. `ThemeManager.reload_theme`, `reload_base_style`, `reload_style`, `reload_palette` and `ModuleManager.reload_module` read a file again and report only when it differs from memory
+- A Windows installer, `pimpmyrice-<version>-windows-x86_64-setup.exe`, installs `pimp.exe` for the current user in `%LOCALAPPDATA%\Programs\pimpmyrice` without admin and adds that folder to the user `Path`. A checkbox runs `pimp daemon enable`. Uninstalling it runs `pimp daemon disable`, removes the `Path` entry and deletes the Python that the executable unpacked. It is unsigned
 - The Nix flake has packages for aarch64-linux and aarch64-darwin
 
 ### Changed
@@ -99,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A module that fails or is skipped in one stage does not run its later stages
 - Event publishing moved from core to the daemon; `pimpmyrice.events` is removed
 - Development and release builds use `uv`; the release workflow takes its notes from this file
-- The release's executables are PyApp builds for Linux x86_64 and aarch64, Windows x86_64 and macOS arm64, instead of PyInstaller builds. Each holds Python 3.12, pimpmyrice with the daemon extra and the dependency versions CI tests, so the first run needs no network, and the daemon and modules' `python_dependencies` work. Linux and macOS get a `.tar.gz` with the `pimp` executable. Module commands run without the executable's Python on `PATH`. The Windows installer and the macOS `.dmg` are gone for now
+- The release's executables are PyApp builds for Linux x86_64 and aarch64, Windows x86_64 and macOS arm64, instead of PyInstaller builds. Each holds Python 3.12, pimpmyrice with the daemon extra and the dependency versions CI tests, so the first run needs no network, and the daemon and modules' `python_dependencies` work. Linux and macOS get a `.tar.gz` with the `pimp` executable. Module commands run without the executable's Python on `PATH`. The macOS `.dmg` is gone for now
 - Wallpapers in the daemon's theme JSON have no `thumb` field, so listing 1000 themes no longer writes up to 1000 thumbnails in one request. Module templates can still read `wallpaper.thumb`
 - `ThemeManager.save_base_style` applies the current theme
 - `tags add` and `tags remove` save each theme once, and leave a theme whose tags do not change as it is

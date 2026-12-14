@@ -1,24 +1,253 @@
+; The Windows installer: puts the PyApp executable in the user's
+; %LOCALAPPDATA%\Programs\pimpmyrice as pimp.exe and adds that folder to the
+; user Path. pyapp.yaml builds it with
+;   ISCC.exe /DAppVersion=<version> /DExeSource=<pyapp exe> /O<out dir> inno_setup.iss
+; agents_docs/release.md describes what install, upgrade and uninstall do.
+
+#ifndef AppVersion
+  #error Pass /DAppVersion=<version>
+#endif
+#ifndef ExeSource
+  #error Pass /DExeSource=<path to the PyApp executable>
+#endif
+
 [Setup]
-AppName={#AppName}
+; Never change AppId: an upgrade finds the installed version through it.
+AppId={{DE58BF12-FE33-4818-B966-3C80F738D829}
+AppName=pimpmyrice
 AppVersion={#AppVersion}
-DefaultDirName={pf}\{#AppName}
-DefaultGroupName={#AppName}
-OutputDir=..\..\dist
-OutputBaseFilename={#AppName}-Setup-{#AppVersion}
-Compression=lzma
+AppPublisherURL=https://github.com/daddodev/pimpmyrice
+; Per user, without admin: {autopf} is %LOCALAPPDATA%\Programs here.
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\pimpmyrice
+DisableProgramGroupPage=yes
+; Setup tells running programs that the environment changed, so new terminals
+; see the Path entry. The uninstaller does the same.
+ChangesEnvironment=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputBaseFilename=pimpmyrice-{#AppVersion}-windows-x86_64-setup
+UninstallDisplayIcon={app}\pimp.exe
+Compression=lzma2
 SolidCompression=yes
+WizardStyle=modern
+
+[Tasks]
+Name: daemon; Description: "Start the pimp daemon at login (runs pimp daemon enable)"
 
 [Files]
-Source: "..\..\dist\{#CmdName}.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeSource}"; DestDir: "{app}"; DestName: "pimp.exe"; Flags: ignoreversion
 
-[UninstallDelete]
-Type: files; Name: "{app}\{#CmdName}.exe"
+[Code]
+const
+  EnvironmentKey = 'Environment';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  // the value `pimp daemon enable` writes, outside PIMP_TESTING
+  RunValue = 'PimpMyRice';
 
-[Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#CmdName}.exe"
-Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
+var
+  WasEnabled: Boolean;
 
-[Run]
-Filename: "cmd"; \
-    Parameters: "/C setx PATH ""%PATH%;C:\PROGRA~2\{#AppName}"""; \
-    Flags: runhidden
+function RunPimp(const Exe, Params: String): Integer;
+var
+  Code: Integer;
+begin
+  if not Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log(Format('"%s" %s exited with %d', [Exe, Params, Code]));
+  Result := Code;
+end;
+
+{ PyApp unpacks Python into %LOCALAPPDATA%\pyapp\data\pimpmyrice\<distribution
+  id>\<version> on the first run, and keeps a copy of the embedded archive in
+  %LOCALAPPDATA%\pyapp\cache\distributions\<distribution id>. Only the
+  executable knows its distribution id, so its own self commands remove both.
+  The daemon must be stopped first: Windows can't delete the files of a
+  running pythonw.exe. }
+procedure RemoveUnpacked(const Exe: String);
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to 5 do
+  begin
+    if RunPimp(Exe, 'self remove') = 0 then
+      Break;
+    { a stopped process can hold its files for a moment }
+    Sleep(1000);
+  end;
+  RunPimp(Exe, 'self cache dist --remove');
+end;
+
+{ What the self commands leave: the empty folders above the version's, and
+  the lock files. RemoveDir only removes empty folders, so other versions and
+  other PyApp programs keep theirs. }
+procedure RemoveEmptyPyAppFolders;
+var
+  PyApp, Data: String;
+  FindRec: TFindRec;
+begin
+  PyApp := ExpandConstant('{localappdata}\pyapp');
+  Data := PyApp + '\data\pimpmyrice';
+  if FindFirst(Data + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
+           (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          RemoveDir(Data + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  RemoveDir(Data);
+  RemoveDir(PyApp + '\data');
+  DelTree(PyApp + '\cache\locks\installation-pimpmyrice-*', False, True, False);
+  RemoveDir(PyApp + '\cache\locks');
+  RemoveDir(PyApp + '\cache\distributions');
+  RemoveDir(PyApp + '\cache');
+  RemoveDir(PyApp);
+end;
+
+function SameDir(Entry, Dir: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(RemoveQuotes(Trim(Entry))),
+    RemoveBackslashUnlessRoot(Dir)) = 0;
+end;
+
+{ Splits Path at ';' and drops the entries that name Dir. The other entries,
+  empty ones included, keep their text and order. }
+function WithoutDir(const Path, Dir: String; var Removed: Integer): String;
+var
+  Rest, Entry: String;
+  Sep: Integer;
+  First: Boolean;
+begin
+  Result := '';
+  Removed := 0;
+  First := True;
+  Rest := Path;
+  repeat
+    Sep := Pos(';', Rest);
+    if Sep = 0 then
+      Entry := Rest
+    else
+    begin
+      Entry := Copy(Rest, 1, Sep - 1);
+      Delete(Rest, 1, Sep);
+    end;
+    if SameDir(Entry, Dir) then
+      Removed := Removed + 1
+    else
+    begin
+      if not First then
+        Result := Result + ';';
+      Result := Result + Entry;
+      First := False;
+    end;
+  until Sep = 0;
+end;
+
+{ Writes the user Path itself, never with setx: RegQueryStringValue returns
+  the raw text without expanding %VARIABLES%, and RegWriteStringValue keeps
+  an existing REG_EXPAND_SZ value REG_EXPAND_SZ. }
+procedure AddToPath;
+var
+  Path, Dir, Rest: String;
+  Removed: Integer;
+begin
+  Dir := ExpandConstant('{app}');
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
+  begin
+    Log('Creating the user Path');
+    RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Dir);
+    Exit;
+  end;
+  Rest := WithoutDir(Path, Dir, Removed);
+  if Removed > 0 then
+  begin
+    Log('The user Path already has ' + Dir);
+    Exit;
+  end;
+  { Always ';' + Dir, even after a trailing ';', so removing the entry gives
+    back the old value exactly. }
+  if Path = '' then
+    Path := Dir
+  else
+    Path := Path + ';' + Dir;
+  if not RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Path) then
+    RaiseException('Could not add ' + Dir + ' to the user Path');
+  Log('Added ' + Dir + ' to the user Path');
+end;
+
+procedure RemoveFromPath;
+var
+  Path, Dir, Rest: String;
+  Removed: Integer;
+begin
+  Dir := ExpandConstant('{app}');
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
+    Exit;
+  Rest := WithoutDir(Path, Dir, Removed);
+  if Removed = 0 then
+    Exit;
+  if Rest = '' then
+    RegDeleteValue(HKCU, EnvironmentKey, 'Path')
+  else
+    RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Rest);
+  Log('Removed ' + Dir + ' from the user Path');
+end;
+
+{ An upgrade: the previous pimp.exe stops the daemon, which runs from its
+  unpacked Python, and removes that Python. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  OldExe: String;
+begin
+  Result := '';
+  WasEnabled := RegValueExists(HKCU, RunKey, RunValue);
+  OldExe := ExpandConstant('{app}\pimp.exe');
+  if FileExists(OldExe) then
+  begin
+    RunPimp(OldExe, 'daemon stop');
+    RemoveUnpacked(OldExe);
+    RemoveEmptyPyAppFolders;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  AddToPath;
+  { The Run value names the unpacked pythonw.exe of one version, so an
+    upgrade enables the daemon again when it was enabled. }
+  if WizardIsTaskSelected('daemon') or WasEnabled then
+  begin
+    Code := RunPimp(ExpandConstant('{app}\pimp.exe'), 'daemon enable');
+    if Code <> 0 then
+      SuppressibleMsgBox(Format('pimp daemon enable failed with exit code %d. ' +
+        'Run it in a terminal to see why.', [Code]), mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Exe: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Exe := ExpandConstant('{app}\pimp.exe');
+    if FileExists(Exe) then
+    begin
+      { removes the Run value and stops the daemon }
+      RunPimp(Exe, 'daemon disable');
+      RemoveUnpacked(Exe);
+    end;
+    RemoveFromPath;
+  end
+  else if CurUninstallStep = usPostUninstall then
+    RemoveEmptyPyAppFolders;
+end;

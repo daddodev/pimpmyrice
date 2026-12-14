@@ -13,7 +13,7 @@ Tag only when the user asks. A tag publishes to PyPI, the AUR, a Launchpad PPA a
 - Builds the sdist and wheel with `uv build` and publishes them to PyPI through trusted publishing, in the `release` environment.
 - Generates a PKGBUILD from `packaging/aur/PKGBUILD.template`, which downloads the PyPI sdist, and pushes it to the `pimpmyrice` AUR package.
 - Uploads a source package to the PPA (`packaging/ppa/`) and an SRPM to COPR (`packaging/copr/`), once the smoke tests below pass.
-- Builds a `.deb`, an `.rpm` and the PyApp executables below, and attaches them all to a GitHub release.
+- Builds a `.deb`, an `.rpm`, the PyApp executables and the Windows installer below, and attaches them all to a GitHub release.
 
 `packaging/aur/PKGBUILD-git` is the `pimpmyrice-git` AUR package, which builds the latest commit on `main`. No workflow publishes it. A change to the dependencies or the installed files goes into both PKGBUILDs. To publish the `-git` one, copy it into that AUR repository as `PKGBUILD`, with `pimpmyrice.install` next to it, write `.SRCINFO` with `makepkg --printsrcinfo`, commit and push. Bump `pkgrel` when only the PKGBUILD changes.
 
@@ -27,6 +27,20 @@ The `pimpmyrice` AUR, COPR and PPA packages build from the sdist and install the
 - `cargo install pyapp` at `PYAPP_VERSION` embeds that archive with `PYAPP_DISTRIBUTION_PATH`, `PYAPP_SKIP_INSTALL=1`, `PYAPP_FULL_ISOLATION=1` and `PYAPP_PASS_LOCATION=1`. The last puts the executable's path in `PYAPP` instead of `1`, so pimp can name the executable rather than the unpacked Python of one version. The first run unpacks Python into PyApp's data folder, one copy per version, and installs nothing. There is no `self update`: users get the next release's executable.
 - Linux and macOS get `pimpmyrice-<version>-<os>-<arch>.tar.gz` holding `pimp`, so the executable bit survives the download. Windows gets `pimpmyrice-<version>-windows-x86_64.exe`. Each is also the `pyapp-<os>-<arch>` workflow artifact, which installer jobs can download.
 - Each job runs the executable for the first time without network (a network namespace on Linux, `sandbox-exec` on macOS, firewall rules on Windows), then `packaging/pyapp/smoke_test.sh`: a test daemon starts, runs commands and stops, and installs a module's `python_dependencies`. The job summary lists the sizes.
+
+## Windows installer
+
+The `windows_installer` job in `pyapp.yaml` puts the `pyapp-windows-x86_64` executable into `pimpmyrice-<version>-windows-x86_64-setup.exe` with the Inno Setup 6 that the `windows-latest` image carries, and uploads it, unsigned, as the `setup-windows-x86_64` artifact. `packaging/windows/inno_setup.iss` takes the version and the executable as `/DAppVersion` and `/DExeSource`.
+
+- It installs for the current user without admin (`PrivilegesRequired=lowest`), as `%LOCALAPPDATA%\Programs\pimpmyrice\pimp.exe`. `AppId` finds a previous install for an upgrade; never change it.
+- It appends that folder to the `Path` value in `HKCU\Environment` from its `[Code]` section, never with `setx`. It reads the raw value, skips the step when the folder is already there, and writes it back with its type kept, `REG_EXPAND_SZ` by default. Uninstall removes the entries that name the folder and leaves the rest as they were. `ChangesEnvironment=yes` tells running programs, so new terminals see the change.
+- The task "Start the pimp daemon at login" runs `pimp daemon enable`, which writes the `PimpMyRice` Run value.
+- PyApp unpacks Python on the first run into `%LOCALAPPDATA%\pyapp\data\pimpmyrice\<distribution id>\<version>` and copies the embedded archive to `%LOCALAPPDATA%\pyapp\cache\distributions\<distribution id>`. Only the executable knows its distribution id, so the installer runs its `self remove` and `self cache dist --remove`, then deletes the folders they leave empty and the `installation-pimpmyrice-*` lock files.
+- An upgrade runs the previous `pimp.exe` with `daemon stop` and those two commands before it copies the new one, since Windows can't delete a running `pythonw.exe`. The Run value names that version's `pythonw.exe`, so when it existed, the upgrade runs `pimp daemon enable` again, which unpacks the new version and starts the daemon.
+- Uninstall runs `pimp daemon disable`, which removes the Run value and stops the daemon, then the two self commands, and removes the `Path` entry. The config in `%USERPROFILE%\pimpmyrice` and the cache and logs stay.
+- `packaging/windows/smoke_test.ps1` installs silently with and without the task, runs `pimp info` under `PIMP_TESTING` from a new shell that builds `PATH` from the registry, upgrades three times and uninstalls. It checks that the `Path` value keeps its type and an unexpanded `%USERPROFILE%` entry, holds the folder once and returns to its old text, that the Run value names an existing `pythonw.exe` and the daemon runs, and that no PyApp folder stays. The installer's task enables a real daemon, so run the script only on a CI runner.
+
+To install without prompts: `pimpmyrice-<version>-windows-x86_64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=daemon`, or `/MERGETASKS=!daemon` to leave the daemon off. SmartScreen warns about the unsigned file until the user clicks "More info" and "Run anyway".
 
 ## Fedora and Ubuntu packages
 
@@ -44,4 +58,4 @@ Neither distribution packages cyclopts 5, rich-rst 2 or textual-image, so the pa
 
 The PyPI, AUR and COPR jobs each fail when the version is not newer than what they read from the target. The PyPI job reads every published release. The AUR job reads the one package version. The COPR job reads only `.builds.latest.source_package.version`, so it can miss a newer version elsewhere in the build history. `packaging/version_is_newer.py` compares them, ranking `aN` < `bN` < `rcN` < the final release and ignoring distro suffixes such as `-1`. A PyPI or AUR lookup that errors or returns malformed data fails the job too; a PyPI 404 or an empty AUR result counts as a first release. After a partial failure, a rerun fails those jobs again for every target that already took the version.
 
-`github_release` waits for the `.rpm` build, both smoke tests and the four PyApp jobs, and the RPM and SRPM uploads fail when no package was built.
+`github_release` waits for the `.rpm` build, both smoke tests and the jobs in `pyapp.yaml`, the four executables and the Windows installer, and the RPM and SRPM uploads fail when no package was built.

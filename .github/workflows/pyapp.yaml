@@ -18,11 +18,60 @@ on:
       - src/pimpmyrice/daemon_control.py
       - src/pimpmyrice/module_utils.py
       - src/pimpmyrice/python_packages.py
+      - packaging/windows/**
 
 env:
   PYAPP_VERSION: "0.31.0"
 
 jobs:
+  # The Windows executable goes into an Inno Setup installer here, so pull
+  # requests test the installer too. Listed first, though it runs after build.
+  windows_installer:
+    name: Windows installer
+    needs: [build]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pyapp-windows-x86_64
+          path: pyapp/
+
+      - name: Build the installer
+        id: setup
+        run: |
+          $exe = Get-Item pyapp\pimpmyrice-*-windows-x86_64.exe
+          $version = $exe.Name.Split('-')[1]
+          $file = "pimpmyrice-$version-windows-x86_64-setup.exe"
+          # Inno Setup 6 comes with the windows-latest image
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" "/DExeSource=$($exe.FullName)" "/O$PWD\out" packaging\windows\inno_setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "out\$file")) { throw "ISCC did not write out\$file" }
+          "file=$file" >> $env:GITHUB_OUTPUT
+          $mib = [math]::Round((Get-Item "out\$file").Length / 1MB)
+          "- ${file}: $mib MiB" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - name: Smoke test
+        run: packaging\windows\smoke_test.ps1 "out\${{ steps.setup.outputs.file }}"
+
+      - name: Show the installer logs
+        if: failure()
+        run: |
+          Get-ChildItem "$env:RUNNER_TEMP\installer-logs" -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName }
+          Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter daemon.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName }
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-windows-x86_64
+          path: out/${{ steps.setup.outputs.file }}
+          if-no-files-found: error
+
   build:
     name: PyApp (${{ matrix.name }})
     strategy:
