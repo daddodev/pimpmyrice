@@ -28,7 +28,7 @@ class Edit:
 
 @dataclass(frozen=True)
 class Daemon:
-    action: Literal["start", "stop", "restart", "status"]
+    action: Literal["start", "stop", "restart", "status", "enable", "disable"]
     # flags that override the `daemon:` section of config.yaml for one run
     host: str | None = None
     port: int | None = None
@@ -110,6 +110,16 @@ def _daemon(action: Daemon, verbose: bool) -> DaemonStatus | None:
             pid = daemon_control.stop()
             log.info(f"daemon stopped (pid {pid})" if pid else "daemon stopped")
             return None
+        case "enable":
+            from pimpmyrice.config_file import read_daemon_config
+
+            status = daemon_control.enable(read_daemon_config())
+            log.info(f"{daemon_control.login_entry()} starts the daemon at login")
+            return status
+        case "disable":
+            status = daemon_control.disable()
+            log.info("the daemon no longer starts at login")
+            return status
 
     unit = daemon_control.unit_state()
     if unit is not None:

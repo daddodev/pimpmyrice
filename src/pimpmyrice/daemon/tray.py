@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import TYPE_CHECKING, Any, Callable
 
+from pimpmyrice.config_paths import PIMP_CACHE_DIR
+
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -18,12 +20,32 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 GUI_CMD = "pimp-tauri"
+# A contract with the app: on every start it writes the absolute path of its
+# executable here, so "Open GUI" finds an app that is not on PATH.
+GUI_PATH_FILE = PIMP_CACHE_DIR / "gui_path"
 
 MASK_FILE = Path(__file__).parent / "assets" / "tray-mask.png"
 
 # Rice, ink and blush of the logo where no theme applies. The tray uses them
 # until it gets a palette.
 DEFAULT_COLORS = {"rice": "#f3e9d2", "ink": "#1b1f23", "blush": "#ff6f7d"}
+
+
+def find_gui() -> str | None:
+    """
+    The app's executable: the path the app wrote to `GUI_PATH_FILE`, when
+    that file exists, or else `pimp-tauri` on PATH.
+
+    Returns:
+        str | None: Its path, or None when neither names one.
+    """
+    try:
+        written = GUI_PATH_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        written = ""
+    if written and Path(written).is_absolute() and Path(written).is_file():
+        return written
+    return shutil.which(GUI_CMD)
 
 
 def _luminance(color: Color) -> float:
@@ -109,11 +131,16 @@ class TrayIcon:
                 "pystray is using Xorg backend on Wayland; AppIndicator backend is required"
             )
 
-        exe = shutil.which(GUI_CMD)
-
         def open_gui() -> None:
+            # looked up on each click: the app writes its path when it starts,
+            # which can be after the daemon
+            exe = find_gui()
             if exe is None:
-                log.error('"%s" not found in PATH', GUI_CMD)
+                log.error(
+                    'found no app: "%s" names none, and "%s" is not on PATH',
+                    GUI_PATH_FILE,
+                    GUI_CMD,
+                )
                 return
             subprocess.Popen([exe])
 
@@ -128,7 +155,7 @@ class TrayIcon:
             raise RuntimeError(f"tray icon missing: {MASK_FILE}")
 
         menu = Menu(
-            MenuItem("Open GUI", open_gui, default=True, enabled=exe is not None),
+            MenuItem("Open GUI", open_gui, default=True),
             MenuItem("Stop server", stop_server),
         )
         # set_palette runs on the event loop and _setup on pystray's thread
