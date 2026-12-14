@@ -1220,6 +1220,37 @@ _LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 _AGENT_SCRIPT = 'test -x "$0" || exit 0; exec "$0" "$@" daemon start'
 
 
+def _without_pyapp(path: str) -> str:
+    """
+    PATH without the Python folders the PyApp executable puts first, of
+    this version or another. PyApp unpacks Python into one folder per
+    version under the same root, and the next version's executable puts
+    only its own first, so a saved older one would still come before the
+    user's entries. `module_utils.command_env` (PR 2) strips the current
+    version's folders for module commands. Only these exact folders go,
+    since `PYAPP_INSTALL_DIR_PIMPMYRICE` can put that root anywhere.
+    """
+    if "PYAPP" not in os.environ:
+        return path
+    # python/bin/python3, or python\python.exe on Windows
+    home = Path(sys.executable).parent
+    bundled = [(home.name,), (home.name, "Scripts")]
+    if sys.platform != "win32":
+        home = home.parent
+        bundled = [(home.name, "bin")]
+    root = Path(os.path.normcase(home.parent.parent))
+
+    def is_bundled(entry: str) -> bool:
+        try:
+            parts = Path(os.path.normcase(os.path.normpath(entry))).relative_to(root)
+        except ValueError:
+            return False
+        # <version>/python/bin
+        return parts.parts[1:] in bundled
+
+    return os.pathsep.join(e for e in path.split(os.pathsep) if not is_bundled(e))
+
+
 def _agent_domain() -> str:
     # the user's GUI session, where launchd loads ~/Library/LaunchAgents
     return f"gui/{os.getuid()}"
@@ -1411,7 +1442,7 @@ def _enable_agent() -> DaemonStatus:
         _check_own_agent(info)
         AGENT_FILE.parent.mkdir(parents=True, exist_ok=True)
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        path = os.environ.get("PATH") or _LAUNCHD_PATH
+        path = _without_pyapp(os.environ.get("PATH", "")) or _LAUNCHD_PATH
         write_atomic(AGENT_FILE, agent_plist(command, path))
         if info is not None and info.get("state") == "running":
             return status()

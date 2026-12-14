@@ -429,6 +429,39 @@ def test_enable_loads_the_agent_and_disable_unloads_it(
     assert launchctl.calls == []
 
 
+def test_the_agent_keeps_no_pyapp_python_on_path(
+    launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PyApp unpacks Python into a folder per version under one root, and
+    # puts the running version's first on PATH
+    root = HOME_DIR / "pyapp" / "pimpmyrice" / "abc"
+    current = root / "0.5.1" / "python" / "bin"
+    older = root / "0.5.0" / "python" / "bin"
+    user = [str(HOME_DIR / "bin"), "/opt/homebrew/bin", str(root / "notes"), "/bin"]
+    monkeypatch.setenv("PYAPP", str(HOME_DIR / "pimp"))
+    monkeypatch.setattr(sys, "executable", str(current / "python3"))
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(current), str(older), user[0]] + user[1:])
+    )
+    daemon_control.enable(DaemonConfig())
+    assert launchctl.loaded is not None
+    path = launchctl.loaded["EnvironmentVariables"]["PATH"]
+    assert path == os.pathsep.join(user)
+
+    # on Windows python.exe is in python, with Scripts next to it
+    monkeypatch.setattr(daemon_control, "sys", PlatformSys("win32"))
+    monkeypatch.setattr(
+        sys, "executable", str(root / "0.5.1" / "python" / "python.exe")
+    )
+    old = root / "0.5.0" / "python"
+    entries = [str(old), str(old / "Scripts"), user[0]]
+    assert daemon_control._without_pyapp(os.pathsep.join(entries)) == user[0]
+
+    # without PyApp, PATH is kept as it is
+    monkeypatch.delenv("PYAPP")
+    assert daemon_control._without_pyapp(str(older)) == str(older)
+
+
 def test_enable_moves_a_daemon_started_by_hand_under_the_agent(
     launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
 ) -> None:
