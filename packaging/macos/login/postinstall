@@ -26,9 +26,11 @@ pimp() { launchctl asuser "$uid" sudo -u "$user" -i /usr/local/bin/pimp "$@"; }
 # until it restarts.
 # --detach: should launchctl not answer, restart starts the daemon in the
 # background instead of in the foreground, where Installer would wait on it.
-if pimp daemon enable && pimp daemon restart --detach; then
-    log "the daemon starts at login for $user"
-else
+if ! pimp daemon enable; then
     log "pimp daemon enable failed for $user: run it in Terminal"
+elif ! pimp daemon restart --detach; then
+    log "the daemon starts at login for $user, but restarting it failed: run pimp daemon restart"
+else
+    log "the daemon starts at login for $user"
 fi
 exit 0
