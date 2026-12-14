@@ -234,10 +234,11 @@ def reset_token(config: DaemonConfig) -> DaemonStatus | None:
     with restarting():
         running = is_locked(SERVER_PID_FILE)[0]
         state = unit_state() if running else None
-        if state == "active":
+        if state == "active" and sys.platform != "darwin":
             # systemctl returns once the daemon is gone
             _systemctl("stop")
         elif running:
+            # a LaunchAgent leaves the daemon down after its clean exit
             stop_process()
         try:
             # a daemon reads the token only once it holds this lock

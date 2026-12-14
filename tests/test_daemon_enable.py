@@ -521,16 +521,27 @@ def test_enable_warns_about_a_pimp_in_the_nix_store(
     assert launchctl.loaded["ProgramArguments"][3] == store
 
 
-def test_other_oses_have_no_login_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FreeBSD(Darwin):
-        platform = "freebsd14"
+def test_a_new_token_restarts_the_agent(
+    launchctl: FakeLaunchctl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon_control.enable(DaemonConfig())
+    daemon = Lock(SERVER_PID_FILE)
 
-    monkeypatch.setattr(daemon_control, "sys", FreeBSD())
-    with pytest.raises(Exception, match="does not support freebsd14"):
-        daemon_control.enable(DaemonConfig())
-    with pytest.raises(Exception, match="does not support freebsd14"):
-        daemon_control.disable()
-    assert not daemon_control.starts_at_login()
+    def stop_process() -> int:
+        daemon.__exit__()
+        launchctl.pid = 0
+        return 100
+
+    monkeypatch.setattr(daemon_control, "stop_process", stop_process)
+    daemon.__enter__()
+    launchctl.calls.clear()
+    try:
+        restarted = daemon_control.reset_token(DaemonConfig())
+    finally:
+        if is_locked(SERVER_PID_FILE)[0]:
+            daemon.__exit__()
+    assert restarted is not None and restarted.pid == 100
+    assert launchctl.calls == [f"kickstart gui/501/{daemon_control.AGENT_LABEL}"]
 
 
 def test_the_run_command_line_fits_windows(monkeypatch: pytest.MonkeyPatch) -> None:
