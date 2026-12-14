@@ -40,6 +40,17 @@ def main(tm, script_args):
     Path(__file__).with_name("check.toml").write_text(toml.dumps({"ok": True}))
 EOF
 
+# A failed step leaves the test daemon running; stop it and keep the status.
+# On success the last line has stopped it already.
+teardown() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        "$pimp" daemon stop || true
+    fi
+    exit "$status"
+}
+trap teardown EXIT
+
 "$pimp" daemon start --detach --port "$port" --no-tray
 "$pimp" daemon status
 # these run in the daemon
