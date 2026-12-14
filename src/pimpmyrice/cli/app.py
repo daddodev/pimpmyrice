@@ -1095,7 +1095,10 @@ def daemon_enable() -> object:
     ~/.config/systemd/user, enables it and starts it. A package's unit is
     left to systemctl. On Windows it adds the PimpMyRice value to the Run
     key of the current user, which starts the daemon without a console
-    window. The daemon takes its settings from config.yaml.
+    window. On macOS it writes the LaunchAgent
+    ~/Library/LaunchAgents/com.pimpmyrice.daemon.plist with this pimp and
+    your PATH, and loads it. launchd restarts the daemon if it crashes. The
+    daemon takes its settings from config.yaml.
 
     For example:
 
@@ -1109,6 +1112,9 @@ def daemon_enable() -> object:
 @daemon_app.command(name="disable")
 def daemon_disable() -> object:
     """Stop starting the daemon at login, and stop it if it runs.
+
+    It removes the systemd unit, the Run value or the LaunchAgent that
+    `pimp daemon enable` wrote.
 
     For example:
 

@@ -17,6 +17,7 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.results import DaemonStatus
 from pimpmyrice.utils import Lock, is_locked
+from tests.helpers import PlatformSys
 
 
 def test_the_link_holds_the_url_and_the_token() -> None:
@@ -115,6 +116,8 @@ def test_a_reset_replaces_the_token_once_the_daemon_stopped(
         return DaemonStatus(running=True, pid=9)
 
     monkeypatch.setattr(daemon_control, "stop_process", stuck)
+    # on macOS a reset signals the LaunchAgent's daemon itself
+    monkeypatch.setattr(daemon_control, "sys", PlatformSys("linux"))
     monkeypatch.setattr(daemon_control, "_systemctl", systemctl)
     monkeypatch.setattr(daemon_control, "start_unit", start_unit)
     daemon_control.load_token()
