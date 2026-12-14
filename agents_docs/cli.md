@@ -167,8 +167,9 @@ On Linux `enable` is for pip, uv and executable installs, which ship no unit. It
 On Windows `enable` writes the value `PimpMyRice` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`: `"<dir of sys.executable>\pythonw.exe" -P -m pimpmyrice daemon start --detach`. A uv or pip install has `pythonw.exe` next to `python.exe`, and so has the python-build-standalone inside the PyApp executable. `pythonw.exe` opens no console window. Windows skips a Run command line over 260 characters, so `enable` refuses one. The PyApp executable unpacks into a folder per version, so after replacing it by hand, run `enable` again.
 
 - The value starts the daemon once and supervises nothing, so `unit_state` stays None and start, stop and restart work by PID.
+- Turning the entry off in Task Manager's Startup tab or in Settings > Apps > Startup keeps the Run value. Windows records the choice as a binary value of the same name under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`, whose first byte is 02 for on and 03 for off. `login` is false when that byte is odd, and a missing value counts as on. `enable` and `disable` both delete it, so `enable` turns the entry back on and `disable` leaves nothing behind.
 - Under `pythonw` the streams are None. `__main__.main` points `sys.stdout` and `sys.stderr` at `os.devnull`, and `run_foreground` sends the daemon's output to `daemon.log` when `sys.__stderr__` is None. `--detach` writes `daemon.log` anyway.
-- Under `PIMP_TESTING` the value is `PimpMyRice-testing` and the unit `pimpmyrice-testing.service` in the test home, which systemd never reads.
+- Under `PIMP_TESTING` the value is `PimpMyRice-testing`, in both keys, and the unit `pimpmyrice-testing.service` in the test home, which systemd never reads.
 
 ### Pairing
 
