@@ -91,7 +91,7 @@ The token is 32 random bytes in `<cache>/pimpmyrice/daemon_token`, mode 0600, ma
 
 - `full_apply` (`theme set` and `random` for every module) replaces a waiting `full_apply` or `refresh`, which ends with "replaced by a newer apply". `pimp` exits 1 for it.
 - `refresh` (a bare `refresh`, also what the watcher sends) is dropped when a `full_apply` or `refresh` already waits, with "replaced by an apply that was already waiting", since that apply reads the current files anyway.
-- `preview` (`theme preview`) replaces a waiting `preview`. A `full_apply` or `refresh` replaces a waiting `preview` too, since it would run after it and cover the whole desktop. A preview never replaces an apply.
+- `preview` (`theme preview`) replaces a waiting `preview`. A `full_apply` or `refresh` replaces a waiting `preview` too, since it would run after it and cover the whole desktop. The previews go before a `refresh` checks whether an apply covers it, so the apply that does runs after every preview. A preview never replaces an apply.
 - `write` waits its turn and is never replaced: `mode set`, `mode toggle`, a refresh with options, applies limited to some modules, and every other change.
 
 A command that waits gets `queued` on its stream. `run_modules` still takes `core.pid`; inside the daemon the queue means it never contends, so the lock only stops a `pimp` that runs without the daemon. Stopping the daemon cancels the running command, which kills its module commands, and ends the waiting ones with an error.

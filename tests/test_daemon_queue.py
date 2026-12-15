@@ -185,7 +185,26 @@ async def test_previews_replace_waiting_previews_and_applies_replace_them() -> N
         for e in published
         if isinstance(e, CommandFinished) and e.status == "replaced"
     ]
-    assert replaced == [2, 3, 4, 6]
+    assert replaced == [2, 3, 6, 4]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_after_a_preview_runs_after_it() -> None:
+    runner = Runner()
+    queue, _ = queue_with(runner)
+    preview = Stream()
+
+    queue.submit(Job(1, c.TagsAdd(themes=["t"], tags=["x"]), "cli"))
+    await settle()
+    queue.submit(Job(2, c.Refresh(), "watcher"))
+    queue.submit(Job(3, c.ThemePreview(theme="t", file={}), "app", preview))
+    # the editor's discard: the watcher's refresh covers it, once the
+    # preview is gone, since it now runs last
+    queue.submit(Job(4, c.Refresh(), "app"))
+    assert preview.ended and preview.error == REPLACED
+
+    await drain(queue, runner)
+    assert runner.ran == [1, 2]
 
 
 @pytest.mark.asyncio

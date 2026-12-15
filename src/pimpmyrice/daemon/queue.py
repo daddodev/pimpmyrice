@@ -114,6 +114,11 @@ class CommandQueue:
 
         self._publish(CommandQueued(**job.describe()))
         kind = job.command.kind
+        if kind in ("full_apply", "refresh", "preview"):
+            # A preview shows until the next apply covers the desktop. They
+            # go before a refresh counts as covered, so that the apply that
+            # covers it runs after every preview.
+            self._replace([j for j in self._waiting if j.command.kind == "preview"])
         waiting_applies = [
             j for j in self._waiting if j.command.kind in ("full_apply", "refresh")
         ]
@@ -121,16 +126,8 @@ class CommandQueue:
             self._finish(job, "replaced")
             job.end(COVERED)
             return
-        replaced: list[Job] = []
         if kind == "full_apply":
-            replaced += waiting_applies
-        if kind in ("full_apply", "refresh", "preview"):
-            # a preview shows until the next apply covers the desktop
-            replaced += [j for j in self._waiting if j.command.kind == "preview"]
-        for old in replaced:
-            self._waiting.remove(old)
-            self._finish(old, "replaced")
-            old.end(REPLACED)
+            self._replace(waiting_applies)
 
         ahead = [j for j in (self._running, *self._waiting) if j is not None]
         if ahead:
@@ -166,6 +163,13 @@ class CommandQueue:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+
+    def _replace(self, jobs: list[Job]) -> None:
+        """End waiting jobs that a newer one replaces."""
+        for job in jobs:
+            self._waiting.remove(job)
+            self._finish(job, "replaced")
+            job.end(REPLACED)
 
     def _finish(self, job: Job, status: Status) -> None:
         self._publish(CommandFinished(**job.describe(), status=status))
