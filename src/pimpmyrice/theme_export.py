@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any, BinaryIO, Mapping
 
 from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR
 from pimpmyrice.edit_args import child_path
 from pimpmyrice.files import dump_yaml
 from pimpmyrice.theme_store import dump_theme, path_in_dir
 from pimpmyrice.theme_utils import Style, Theme
-from pimpmyrice.utils import AttrDict
 
 log = logging.getLogger(__name__)
 
@@ -114,54 +114,6 @@ def zip_folder(folder: Path, dest: Path) -> None:
                 archive.write(path, path.relative_to(folder.parent).as_posix())
 
 
-def _resolved_style(style: Style, styles: Mapping[str, Style]) -> Style:
-    """A theme or mode style with its `from_global` style merged under it."""
-    name = style.get("from_global")
-    if not isinstance(name, str):
-        return style
-    if name not in styles:
-        log.warning(f'style "{name}" not found, the share file links it')
-        return style
-    own = {k: v for k, v in style.items() if k != "from_global"}
-    # the order gen_theme_dict merges them in
-    return dict(AttrDict(styles[name]) + AttrDict(own))
-
-
-def self_contained(
-    theme: Theme, styles: Mapping[str, Style], palettes: Mapping[str, Palette]
-) -> Theme:
-    """
-    A copy of a theme with the global styles and palettes it links merged
-    in, for someone who lacks them. A link to a missing global stays, with
-    a warning.
-
-    Args:
-        theme (Theme): A loaded theme.
-        styles (Mapping[str, Style]): Global styles, by name.
-        palettes (Mapping[str, Palette]): Global palettes, by name.
-
-    Returns:
-        Theme: The copy.
-    """
-    theme = theme.model_copy(deep=True)
-    theme.style = _resolved_style(theme.style, styles)
-    for mode in theme.modes.values():
-        mode.style = _resolved_style(mode.style, styles)
-        link = mode.palette
-        if not isinstance(link, LinkPalette):
-            continue
-        if link.from_global not in palettes:
-            log.warning(
-                f'palette "{link.from_global}" not found, the share file links it'
-            )
-            continue
-        # a GlobalPalette carries its name, which a mode palette has not
-        mode.palette = Palette.model_validate(
-            palettes[link.from_global].model_dump(exclude={"name"})
-        )
-    return theme
-
-
 def share_zip(
     theme: Theme,
     dest: Path,
@@ -169,11 +121,14 @@ def share_zip(
     palettes: Mapping[str, Palette],
 ) -> None:
     """
-    Write a theme's share file: a .zip with a folder named after the theme
-    that holds its theme.yaml and wallpapers, as in the themes folder. The
-    global styles and palettes it links are merged into theme.yaml. An
-    image from outside the theme's folder goes in by its file name, and
-    theme.yaml names it so.
+    Write a theme's share file, a .zip laid out as the config folder:
+    `themes/<theme>/` holds its theme.yaml and wallpapers, and `styles/`
+    and `palettes/` the global styles and palettes it links, whose files
+    go in as they are. Merging them into theme.yaml would not be exact: a
+    later style layer can reset a dict to null, which one layer cannot
+    express. An image from outside the theme's folder goes in by its file
+    name, and theme.yaml names it so. A link to a missing global stays,
+    with a warning.
 
     Args:
         theme (Theme): A loaded theme.
@@ -184,7 +139,8 @@ def share_zip(
     Returns:
         None
     """
-    file = dump_theme(self_contained(theme, styles, palettes))
+    folder = f"themes/{theme.name}"
+    file = dump_theme(theme)
     entries: dict[str, Path] = {}
     wallpapers: list[dict[str, Any]] = [
         file["wallpaper"],
@@ -196,14 +152,37 @@ def share_zip(
         relative = path_in_dir(source, theme.path)
         name = relative.as_posix() if relative is not None else source.name
         n = 1
-        while entries.get(name, source) != source:
+        while entries.get(f"{folder}/{name}", source) != source:
             n += 1
             name = f"{source.stem}_{n}{source.suffix}"
-        entries[name] = source
+        entries[f"{folder}/{name}"] = source
         wallpaper["path"] = name
+
+    linked_styles = {
+        name
+        for style in (theme.style, *(m.style for m in theme.modes.values()))
+        if isinstance(name := style.get("from_global"), str)
+    }
+    linked_palettes = {
+        m.palette.from_global
+        for m in theme.modes.values()
+        if isinstance(m.palette, LinkPalette)
+    }
+    for kind, names, known, directory in (
+        ("style", linked_styles, styles, STYLES_DIR),
+        ("palette", linked_palettes, palettes, PALETTES_DIR),
+    ):
+        for name in sorted(names):
+            # the loaded names are file stems, so a name from theme.yaml
+            # cannot point outside the folder
+            source = directory / f"{name}.yaml"
+            if name not in known or not source.is_file():
+                log.warning(f'{kind} "{name}" not found, the share file links it')
+                continue
+            entries[f"{directory.name}/{name}.yaml"] = source
 
     text = dump_yaml(theme.path / "theme.yaml", file)
     with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(f"{theme.name}/theme.yaml", text)
+        archive.writestr(f"{folder}/theme.yaml", text)
         for name, source in entries.items():
-            archive.write(source, f"{theme.name}/{name}")
+            archive.write(source, name)

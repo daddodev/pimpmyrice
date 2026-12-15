@@ -11,11 +11,13 @@ import yaml
 
 from pimpmyrice import commands as c
 from pimpmyrice.archives import archive_file, remove_old_archives
-from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette
+from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
     ARCHIVES_DIR,
     GUI_CONFIG_FILE,
     MODULES_DIR,
+    PALETTES_DIR,
+    STYLES_DIR,
     THEME_FILTERS_FILE,
     THEMES_DIR,
 )
@@ -490,38 +492,52 @@ async def test_share_and_export_zip_build_archives(tm: ThemeManager) -> None:
     assert path is not None and path.name == shared.filename
     with zipfile.ZipFile(path) as archive:
         assert sorted(archive.namelist()) == [
-            "exec_share/example.jpg",
-            "exec_share/theme.yaml",
+            "themes/exec_share/example.jpg",
+            "themes/exec_share/theme.yaml",
         ]
-        text = archive.read("exec_share/theme.yaml").decode()
+        text = archive.read("themes/exec_share/theme.yaml").decode()
     assert "path: example.jpg" in text
 
-    # the globals a theme links go into its share file
-    tm.styles["exec_style"] = {"gaps": {"inner": 3, "outer": 2}}
-    tm.palettes["exec_palette"] = GlobalPalette(
-        name="exec_palette", **dict(palette("#123456"))
-    )
-    tm.store.save(
-        example_theme(
-            "exec_linked",
-            mode_palette=LinkPalette(from_global="exec_palette"),
-            style={"from_global": "exec_style", "gaps": {"outer": 1}},
-            mode_style={"from_global": "exec_gone"},
+    # the global files a theme links go in as they are, next to the theme
+    style_file = STYLES_DIR / "exec_style.yaml"
+    palette_file = PALETTES_DIR / "exec_palette.yaml"
+    style_file.write_text("# kept\ngaps: {inner: 3}\n")
+    save_yaml(palette_file, palette("#123456").model_dump(mode="json"))
+    try:
+        tm.reload_style("exec_style")
+        tm.reload_palette("exec_palette")
+        tm.store.save(
+            example_theme(
+                "exec_linked",
+                mode_palette=LinkPalette(from_global="exec_palette"),
+                style={"from_global": "exec_style", "gaps": {"outer": 1}},
+                mode_style={"from_global": "exec_gone"},
+            )
         )
-    )
-    linked = await execute(tm, c.ThemeShare(theme="exec_linked"))
-    assert isinstance(linked, ArchiveResult)
-    path = archive_file(linked.id)
-    assert path is not None
-    with zipfile.ZipFile(path) as archive:
-        shared_file = yaml.safe_load(archive.read("exec_linked/theme.yaml"))
-    assert shared_file["style"] == {"gaps": {"inner": 3, "outer": 1}}
-    dark = shared_file["modes"]["dark"]
-    assert dark["palette"]["normal"]["bg"] == "#123456"
-    # a global that is gone stays linked
-    assert dark["style"] == {"from_global": "exec_gone"}
-    # the loaded theme keeps its links
-    assert tm.themes["exec_linked"].style["from_global"] == "exec_style"
+        linked = await execute(tm, c.ThemeShare(theme="exec_linked"))
+        assert isinstance(linked, ArchiveResult)
+        path = archive_file(linked.id)
+        assert path is not None
+        with zipfile.ZipFile(path) as archive:
+            assert sorted(archive.namelist()) == [
+                "palettes/exec_palette.yaml",
+                "styles/exec_style.yaml",
+                "themes/exec_linked/example.jpg",
+                "themes/exec_linked/theme.yaml",
+            ]
+            assert archive.read("styles/exec_style.yaml") == style_file.read_bytes()
+            shared_file = yaml.safe_load(archive.read("themes/exec_linked/theme.yaml"))
+        # theme.yaml keeps its links, the missing global's too
+        assert shared_file["style"] == {
+            "from_global": "exec_style",
+            "gaps": {"outer": 1},
+        }
+        dark = shared_file["modes"]["dark"]
+        assert dark["palette"] == {"from_global": "exec_palette"}
+        assert dark["style"] == {"from_global": "exec_gone"}
+    finally:
+        style_file.unlink()
+        palette_file.unlink()
 
     exported = await execute(tm, c.ThemeExportZip(theme="exec_share"))
     assert isinstance(exported, ArchiveResult)
