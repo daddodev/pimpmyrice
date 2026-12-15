@@ -465,6 +465,17 @@ async def test_update_saves_theme_file_content(
     with pytest.raises(Exception, match="changed since it was read"):
         await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
     assert load_yaml(theme_yaml)["tags"] == ["outside"]
+    # reading again gets that save, and its mtime
+    read = await tm.get_theme_file("chg_edit")
+    assert read.file["tags"] == ["outside"]
+    assert changes.take() == [ThemeSaved(name="chg_edit")]
+    # a touch changes only the mtime, which the next read returns
+    os.utime(theme_yaml, (later + 5, later + 5))
+    read = await tm.get_theme_file("chg_edit")
+    assert read.last_modified == (later + 5) * 1000
+    await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+    assert load_yaml(theme_yaml)["tags"] == ["b"]
+    changes.take()
     with pytest.raises(Exception, match='^a theme named "chg_taken" already exists'):
         await tm.update_theme("chg_edit", file, new_name="CHG_taken")
     with pytest.raises(Exception, match="^a theme needs at least one mode"):

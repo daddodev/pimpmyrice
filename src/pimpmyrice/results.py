@@ -250,7 +250,8 @@ class ThemeFileResult(BaseModel):
     kind: Literal["theme_file"] = "theme_file"
     name: str
     file: ThemeFileJson
-    # the file's mtime in milliseconds, which `theme update` can check
+    # theme.yaml's mtime on disk in milliseconds, read before the content,
+    # which `theme update` can check
     last_modified: float
 
 

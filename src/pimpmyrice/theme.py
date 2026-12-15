@@ -1134,9 +1134,18 @@ class ThemeManager:
         Returns:
             ThemeFileResult: The content and the file's mtime.
         """
+        path = self._loaded(theme_name).path
+        # The mtime goes first: a save after it makes the token stale and
+        # the update fail, never the other way round. Memory keeps an old
+        # mtime when only the mtime changed, as after a touch.
+        mtime = _mtime(path)
+        # a save from another program that the watcher has not seen yet
+        self.reload_theme(theme_name)
         theme = self._loaded(theme_name)
         return ThemeFileResult(
-            name=theme_name, file=dump_theme(theme), last_modified=theme.last_modified
+            name=theme_name,
+            file=dump_theme(theme),
+            last_modified=theme.last_modified if mtime is None else mtime,
         )
 
     async def update_theme(
