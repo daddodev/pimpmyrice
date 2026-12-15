@@ -1,3 +1,4 @@
+import os
 import shutil
 import stat
 from typing import Iterator
@@ -455,6 +456,15 @@ async def test_update_saves_theme_file_content(
     # an edit that started before the last save
     with pytest.raises(Exception, match='^theme "chg_edit" changed since it was read'):
         await tm.update_theme("chg_edit", file, last_modified=read.last_modified - 1)
+    # or before a save by another program, which the watcher has not seen
+    read = await tm.get_theme_file("chg_edit")
+    theme_yaml = THEMES_DIR / "chg_edit" / "theme.yaml"
+    save_yaml(theme_yaml, {**read.file, "tags": ["outside"]})
+    later = read.last_modified / 1000 + 5
+    os.utime(theme_yaml, (later, later))
+    with pytest.raises(Exception, match="changed since it was read"):
+        await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+    assert load_yaml(theme_yaml)["tags"] == ["outside"]
     with pytest.raises(Exception, match='^a theme named "chg_taken" already exists'):
         await tm.update_theme("chg_edit", file, new_name="CHG_taken")
     with pytest.raises(Exception, match="^a theme needs at least one mode"):

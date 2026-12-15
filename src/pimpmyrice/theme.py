@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import random
 import shutil
 from pathlib import Path
@@ -1172,7 +1173,9 @@ class ThemeManager:
                 result.
         """
         current = self._loaded(theme_name)
-        if last_modified is not None and last_modified != current.last_modified:
+        # the file's own mtime, as `read_theme` takes it: the watcher may
+        # not have reloaded a save from another program yet
+        if last_modified is not None and last_modified != _mtime(current.path):
             raise Exception(f'theme "{theme_name}" changed since it was read')
 
         name = theme_name
@@ -1475,6 +1478,14 @@ class ThemeManager:
             )
 
             log.info(f'theme "{theme_name}" applied to "{module_name}"')
+
+
+def _mtime(theme_dir: Path) -> float | None:
+    """A theme file's mtime in milliseconds, as `read_theme` takes it."""
+    try:
+        return os.path.getmtime(theme_dir / "theme.yaml") * 1000
+    except OSError:
+        return None
 
 
 def _read_theme_filters() -> ThemeFilters | None:
