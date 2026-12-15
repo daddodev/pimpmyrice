@@ -9,6 +9,7 @@ from pimpmyrice.changes import (
     PalettesChanged,
     StylesChanged,
     ThemeDeleted,
+    ThemeFiltersChanged,
     ThemeSaved,
 )
 from pimpmyrice.colors import LinkPalette
@@ -19,6 +20,7 @@ from pimpmyrice.config_paths import (
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
+    THEME_FILTERS_FILE,
     THEMES_DIR,
 )
 from pimpmyrice.daemon.context import DaemonContext
@@ -210,6 +212,27 @@ def test_config_never_applies_and_gui_config_is_announced(
         GUI_CONFIG_FILE.unlink()
     assert recorder.submitted == []
     assert recorder.events == [GuiConfigChanged()]
+
+
+def test_edited_theme_filters_reload_and_never_apply(
+    ctx: DaemonContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = Recorder(ctx, monkeypatch)
+    set_current(ctx, "watch_current")
+    recorder.clear()
+
+    save_yaml(THEME_FILTERS_FILE, {"filters": [{"name": "w", "expression": "warm"}]})
+    try:
+        reload_paths(ctx, {THEME_FILTERS_FILE})
+        assert [f.name for f in ctx.tm.theme_filters.filters] == ["w"]
+        assert recorder.events == [ThemeFiltersChanged()]
+        assert recorder.submitted == []
+
+        recorder.clear()
+        reload_paths(ctx, {THEME_FILTERS_FILE})
+        assert recorder.events == []
+    finally:
+        THEME_FILTERS_FILE.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio

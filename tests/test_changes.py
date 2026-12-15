@@ -14,6 +14,7 @@ from pimpmyrice.changes import (
     PalettesChanged,
     StylesChanged,
     ThemeDeleted,
+    ThemeFiltersChanged,
     ThemeSaved,
 )
 from pimpmyrice.colors import Color
@@ -22,12 +23,14 @@ from pimpmyrice.config_paths import (
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
+    THEME_FILTERS_FILE,
     THEMES_DIR,
     THUMBNAILS_DIR,
 )
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_filters import ThemeFilter
 from tests.helpers import example_theme, palette, write_module
 
 
@@ -301,6 +304,36 @@ def test_reload_base_style_reports_only_a_difference(
     BASE_STYLE_FILE.unlink()
     assert tm.reload_base_style() is False
     assert "chg_key" in tm.base_style
+
+
+def test_theme_filters_report_a_save_once(
+    tm: ThemeManager, changes: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    THEME_FILTERS_FILE.unlink(missing_ok=True)
+    try:
+        tm.save_theme_filters([ThemeFilter(name="warm", expression="warm")], "warm")
+        assert changes.take() == [ThemeFiltersChanged()]
+        # the watcher sees the daemon's own write
+        assert tm.reload_theme_filters() is False
+        assert changes.take() == []
+
+        save_yaml(THEME_FILTERS_FILE, {"filters": [{"name": "a", "expression": "a"}]})
+        assert tm.reload_theme_filters() is True
+        assert [f.name for f in tm.theme_filters.filters] == ["a"]
+        assert changes.take() == [ThemeFiltersChanged()]
+
+        # an invalid file keeps the filters in memory
+        save_yaml(THEME_FILTERS_FILE, {"filters": [], "default": "a"})
+        assert tm.reload_theme_filters() is False
+        assert "theme_filters.yaml" in caplog.text
+        assert [f.name for f in tm.theme_filters.filters] == ["a"]
+
+        THEME_FILTERS_FILE.unlink()
+        assert tm.reload_theme_filters() is True
+        assert tm.theme_filters.filters == []
+        assert changes.take() == [ThemeFiltersChanged()]
+    finally:
+        THEME_FILTERS_FILE.unlink(missing_ok=True)
 
 
 def test_reload_global_styles_and_palettes(tm: ThemeManager, changes: Recorder) -> None:

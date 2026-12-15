@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 import rich.pretty
+from pydantic import ValidationError
 
 from pimpmyrice import schemas, style_files, theme_export
 from pimpmyrice import theme_utils as tutils
@@ -15,13 +16,15 @@ from pimpmyrice.changes import (
     PalettesChanged,
     StylesChanged,
     ThemeDeleted,
+    ThemeFiltersChanged,
     ThemeSaved,
     no_changes,
 )
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_file import ConfigFile
+from pimpmyrice.config_paths import THEME_FILTERS_FILE
 from pimpmyrice.exceptions import CommandFailed
-from pimpmyrice.files import create_config_dirs, download_file
+from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
@@ -30,19 +33,23 @@ from pimpmyrice.results import (
     ExportResult,
     ModuleRun,
     NameListResult,
+    ThemeDictResult,
+    ThemeFiltersResult,
     ThemeListResult,
     ThemeShowResult,
     ThemesResult,
     ThemeSummary,
 )
+from pimpmyrice.theme_filters import ThemeFilter, ThemeFilters, validation_message
 from pimpmyrice.theme_store import ThemeStore, read_theme
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
     Theme,
+    dump_style,
     get_palette_generators,
 )
-from pimpmyrice.utils import Timer, not_found
+from pimpmyrice.utils import AttrDict, Timer, not_found
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +88,7 @@ class ThemeManager:
         if self.config.theme not in self.themes:
             self.config.theme = None
         self.mm = ModuleManager(self.config_file, changes)
+        self.theme_filters = _read_theme_filters() or ThemeFilters()
 
         generators: list[tuple[str, Callable[[], None]]] = [
             ("theme schema", lambda: schemas.generate_theme_json_schema(self)),
@@ -189,6 +197,53 @@ class ThemeManager:
                 return False
             self.palettes[name] = palette
         self._report(PalettesChanged())
+        return True
+
+    def get_theme_filters(self) -> ThemeFiltersResult:
+        """
+        The saved theme filters.
+
+        Returns:
+            ThemeFiltersResult: The filters and the default one.
+        """
+        return ThemeFiltersResult(
+            filters=self.theme_filters.filters, default=self.theme_filters.default
+        )
+
+    def save_theme_filters(
+        self, filters: list[ThemeFilter], default: str | None
+    ) -> None:
+        """
+        Replace every saved theme filter and write `theme_filters.yaml`.
+
+        Args:
+            filters (list[ThemeFilter]): The filters, with unique names.
+            default (str | None): One of their names, or None.
+
+        Returns:
+            None
+        """
+        try:
+            theme_filters = ThemeFilters(filters=filters, default=default)
+        except ValidationError as e:
+            raise Exception(validation_message(e)) from e
+        save_yaml(THEME_FILTERS_FILE, theme_filters.model_dump(mode="json"))
+        self.theme_filters = theme_filters
+        self._report(ThemeFiltersChanged())
+
+    def reload_theme_filters(self) -> bool:
+        """
+        Read `theme_filters.yaml` again. A missing file means no filters, and
+        an invalid one logs an error and changes nothing.
+
+        Returns:
+            bool: Whether the filters changed.
+        """
+        theme_filters = _read_theme_filters()
+        if theme_filters is None or theme_filters == self.theme_filters:
+            return False
+        self.theme_filters = theme_filters
+        self._report(ThemeFiltersChanged())
         return True
 
     def reload_palette_generators(self) -> None:
@@ -579,20 +634,9 @@ class ThemeManager:
                 module, and the palette colors in the theme_dict, which
                 styles can override, or None when a style made them invalid.
         """
-        try:
-            theme_dict = tutils.gen_theme_dict(
-                self.themes[theme_name],
-                mode_name,
-                self.base_style,
-                self.styles,
-                self.palettes,
-                palette_name=palette_name,
-                styles_names=styles_names,
-            )
-        except Exception as e:
-            raise Exception(
-                f'error generating the theme_dict for theme "{theme_name}": {e}'
-            ) from e
+        theme_dict = self._gen_theme_dict(
+            theme_name, mode_name, palette_name, styles_names
+        )
 
         if print_theme_dict:
             pretty = rich.pretty.pretty_repr(theme_dict)
@@ -615,6 +659,29 @@ class ThemeManager:
             progress=progress,
         )
         return states, palette
+
+    def _gen_theme_dict(
+        self,
+        theme_name: str,
+        mode_name: str,
+        palette_name: str | None = None,
+        styles_names: list[str] | None = None,
+    ) -> AttrDict:
+        """`gen_theme_dict` for a loaded theme, naming the theme on failure."""
+        try:
+            return tutils.gen_theme_dict(
+                self.themes[theme_name],
+                mode_name,
+                self.base_style,
+                self.styles,
+                self.palettes,
+                palette_name=palette_name,
+                styles_names=styles_names,
+            )
+        except Exception as e:
+            raise Exception(
+                f'error generating the theme_dict for theme "{theme_name}": {e}'
+            ) from e
 
     async def set_random_theme(
         self,
@@ -932,17 +999,8 @@ class ThemeManager:
         Returns:
             ThemeShowResult: The theme as it looks in that mode.
         """
-        if not theme_name:
-            if not self.config.theme:
-                raise Exception("no theme set")
-            theme_name = self.config.theme
-        if theme_name not in self.themes:
-            raise not_found("theme", theme_name, self.themes)
-
+        theme_name, mode_name = self._theme_and_mode(theme_name, mode_name)
         theme = self.themes[theme_name]
-        if mode_name and mode_name not in theme.modes:
-            raise not_found("mode", mode_name, theme.modes, f'theme "{theme_name}"')
-        mode_name = tutils.resolve_mode_name(theme, mode_name or self.config.mode)
         mode = theme.modes[mode_name]
 
         styles = [
@@ -962,6 +1020,47 @@ class ThemeManager:
             styles=styles,
             current=theme_name == self.config.theme,
         )
+
+    async def get_theme_dict(
+        self, theme_name: str | None = None, mode_name: str | None = None
+    ) -> ThemeDictResult:
+        """
+        The theme_dict an apply of a theme in a mode hands to the modules,
+        in JSON form.
+
+        Args:
+            theme_name (str | None): Theme name. Defaults to the current one.
+            mode_name (str | None): Mode name. Defaults to the config's mode.
+
+        Returns:
+            ThemeDictResult: The theme_dict, with the theme and mode it is for.
+        """
+        theme_name, mode_name = self._theme_and_mode(theme_name, mode_name)
+        theme_dict = self._gen_theme_dict(theme_name, mode_name)
+        return ThemeDictResult(
+            theme=theme_name, mode=mode_name, theme_dict=dump_style(theme_dict)
+        )
+
+    def _theme_and_mode(
+        self, theme_name: str | None, mode_name: str | None
+    ) -> tuple[str, str]:
+        """
+        The theme and mode names a read means: the current theme when none
+        is given, and the config's mode, or the theme's first, when no mode
+        is. A mode given by name must exist.
+        """
+        if not theme_name:
+            if not self.config.theme:
+                raise Exception("no theme set")
+            theme_name = self.config.theme
+        if theme_name not in self.themes:
+            raise not_found("theme", theme_name, self.themes)
+
+        theme = self.themes[theme_name]
+        if mode_name and mode_name not in theme.modes:
+            raise not_found("mode", mode_name, theme.modes, f'theme "{theme_name}"')
+        mode_name = tutils.resolve_mode_name(theme, mode_name or self.config.mode)
+        return theme_name, mode_name
 
     async def export_theme(
         self,
@@ -1048,3 +1147,23 @@ class ThemeManager:
             await self._run_theme(theme_name, mode_name, include_modules=[module_name])
 
             log.info(f'theme "{theme_name}" applied to "{module_name}"')
+
+
+def _read_theme_filters() -> ThemeFilters | None:
+    """
+    Read `theme_filters.yaml`.
+
+    Returns:
+        ThemeFilters | None: The filters, none when the file is missing, or
+            None when it is invalid, which logs an error.
+    """
+    if not THEME_FILTERS_FILE.is_file():
+        return ThemeFilters()
+    try:
+        return ThemeFilters.model_validate(load_yaml(THEME_FILTERS_FILE))
+    except ValidationError as e:
+        log.error(f'invalid "{THEME_FILTERS_FILE}": {validation_message(e)}')
+    except Exception as e:
+        log.debug("exception:", exc_info=e)
+        log.error(f'error reading "{THEME_FILTERS_FILE}": {e}')
+    return None

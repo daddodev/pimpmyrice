@@ -24,6 +24,7 @@ from pimpmyrice.config_paths import (
     PALETTES_DIR,
     PIMP_CONFIG_DIR,
     STYLES_DIR,
+    THEME_FILTERS_FILE,
     THEMES_DIR,
 )
 from pimpmyrice.daemon.event_log import GuiConfigChanged
@@ -111,6 +112,9 @@ def _reload(ctx: DaemonContext, path: Path, modules: set[str]) -> str | None:
     if path == CONFIG_FILE:
         # never applies: a dotfiles rebuild must not change the desktop
         tm.config_file.reload()
+        return None
+    if path == THEME_FILTERS_FILE:
+        tm.reload_theme_filters()
         return None
     if path == GUI_CONFIG_FILE:
         ctx.events.publish(GuiConfigChanged())

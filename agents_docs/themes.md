@@ -95,6 +95,8 @@ Then `resolve_refs` evaluates the expressions, and each top-level key named `wal
 
 `apply_theme`, `export_theme` and `install_module` each resolve the mode once, then call `ThemeManager._run_theme`. It builds the theme_dict, logs it with `--print-theme-dict` and runs the modules. A build error is logged and raised as "error generating the theme_dict for theme ...".
 
+The app's `theme dict` command builds the same theme_dict without running modules (`get_theme_dict`). It resolves the theme and mode as `theme show` does and returns the dict through `dump_style`, so colors are hex or hexa strings, paths are strings and models such as `Wallpaper` are their JSON form.
+
 - `apply_theme` defaults to `config.theme` and `config.mode`, builds the theme_dict and runs the modules. When a module failed and none completed, it raises and leaves `config.yaml` unchanged. Otherwise it saves the theme and the requested mode, so a theme without that mode does not change `config.mode` for the next one.
 - `set_random_theme` filters by name substring and tags, leaves out the current theme and applies a random match.
 - `toggle_mode` switches between `dark` and `light`. `set_mode` applies any mode name.

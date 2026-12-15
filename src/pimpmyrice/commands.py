@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pimpmyrice.theme_filters import ThemeFilter
+
 # How the daemon queues a command:
 # - "read" changes nothing and skips the queue.
 # - "write" waits for the commands before it.
@@ -123,6 +125,14 @@ class ThemeRewrite(_Command):
 
 class ThemeShow(_Read):
     command: Literal["theme show"] = "theme show"
+    theme: str | None = None
+    mode: str | None = None
+
+
+class ThemeDict(_Read):
+    """The theme_dict an apply of a theme in a mode hands to the modules."""
+
+    command: Literal["theme dict"] = "theme dict"
     theme: str | None = None
     mode: str | None = None
 
@@ -261,6 +271,18 @@ class GuiConfigGet(_Read):
     command: Literal["gui config get"] = "gui config get"
 
 
+class FiltersGet(_Read):
+    command: Literal["filters get"] = "filters get"
+
+
+class FiltersSet(_Command):
+    """Replace every saved theme filter."""
+
+    command: Literal["filters set"] = "filters set"
+    filters: list[ThemeFilter] = []
+    default: str | None = None
+
+
 # a type statement, so schemas/api-v1.json names the union
 type Command = Annotated[
     ThemeSet
@@ -274,6 +296,7 @@ type Command = Annotated[
     | ThemeRegen
     | ThemeRewrite
     | ThemeShow
+    | ThemeDict
     | ModeSet
     | ModeToggle
     | ModeList
@@ -299,7 +322,9 @@ type Command = Annotated[
     | BaseStyleGet
     | BaseStyleSet
     | ModuleGet
-    | GuiConfigGet,
+    | GuiConfigGet
+    | FiltersGet
+    | FiltersSet,
     Field(discriminator="command"),
 ]
 

@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from pimpmyrice.theme_filters import ThemeFilter
+
 if TYPE_CHECKING:
     from pydantic import GetJsonSchemaHandler
     from pydantic.json_schema import JsonSchemaValue
@@ -215,6 +217,26 @@ class GuiConfigResult(BaseModel):
     config: dict[str, Any]
 
 
+class ThemeDictResult(BaseModel):
+    """
+    The theme_dict of a theme in one mode, in JSON form: colors as hex, or
+    hexa when translucent, paths as strings.
+    """
+
+    kind: Literal["theme_dict"] = "theme_dict"
+    theme: str
+    mode: str
+    theme_dict: dict[str, Any]
+
+
+class ThemeFiltersResult(BaseModel):
+    """The saved theme filters, and the one the app selects first."""
+
+    kind: Literal["theme_filters"] = "theme_filters"
+    filters: list[ThemeFilter]
+    default: str | None
+
+
 # a type statement, so schemas/api-v1.json names the union
 type Result = Annotated[
     ApplyResult
@@ -230,6 +252,8 @@ type Result = Annotated[
     | ConfigResult
     | BaseStyleResult
     | ModulesResult
-    | GuiConfigResult,
+    | GuiConfigResult
+    | ThemeDictResult
+    | ThemeFiltersResult,
     Field(discriminator="kind"),
 ]
