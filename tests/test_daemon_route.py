@@ -199,7 +199,7 @@ def test_archives_download_as_attachments(
     disposition = response.headers["content-disposition"]
     assert disposition == 'attachment; filename="route_share.zip"'
     with zipfile.ZipFile(BytesIO(response.content)) as archive:
-        assert "route_share/theme.yaml" in archive.namelist()
+        assert "themes/route_share/theme.yaml" in archive.namelist()
 
     assert client.get(url).status_code == 401
     assert client.get(f"{url}?token={TOKEN}").status_code == 401
