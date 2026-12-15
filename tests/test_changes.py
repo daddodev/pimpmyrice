@@ -465,9 +465,13 @@ async def test_update_saves_theme_file_content(
     with pytest.raises(Exception, match="changed since it was read"):
         await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
     assert load_yaml(theme_yaml)["tags"] == ["outside"]
-    # reading again gets that save, and its mtime
+    # reading again gets that save, and its mtime, and leaves the reload
+    # and its report to the watcher
     read = await tm.get_theme_file("chg_edit")
     assert read.file["tags"] == ["outside"]
+    assert tm.themes["chg_edit"].tags == {"b"}
+    assert changes.take() == []
+    assert tm.reload_theme("chg_edit")
     assert changes.take() == [ThemeSaved(name="chg_edit")]
     # a touch changes only the mtime, which the next read returns
     os.utime(theme_yaml, (later + 5, later + 5))
