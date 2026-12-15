@@ -87,6 +87,8 @@ CONFIG_FILE = PIMP_CONFIG_DIR / "config.yaml"
 BASE_STYLE_FILE = PIMP_CONFIG_DIR / "base_style.yaml"
 # the app's settings and colors, which the pimp-gui module writes on apply
 GUI_CONFIG_FILE = PIMP_CONFIG_DIR / "gui_config.json"
+# the theme filters every client of the daemon shares
+THEME_FILTERS_FILE = PIMP_CONFIG_DIR / "theme_filters.yaml"
 
 THEMES_DIR = PIMP_CONFIG_DIR / "themes"
 STYLES_DIR = PIMP_CONFIG_DIR / "styles"

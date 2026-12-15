@@ -261,6 +261,7 @@
           "palettes_changed": "#/$defs/PalettesChanged",
           "styles_changed": "#/$defs/StylesChanged",
           "theme_deleted": "#/$defs/ThemeDeleted",
+          "theme_filters_changed": "#/$defs/ThemeFiltersChanged",
           "theme_saved": "#/$defs/ThemeSaved"
         },
         "propertyName": "type"
@@ -292,6 +293,9 @@
         },
         {
           "$ref": "#/$defs/PalettesChanged"
+        },
+        {
+          "$ref": "#/$defs/ThemeFiltersChanged"
         }
       ]
     },
@@ -301,6 +305,8 @@
           "base style get": "#/$defs/BaseStyleGet",
           "base style set": "#/$defs/BaseStyleSet",
           "config get": "#/$defs/ConfigGet",
+          "filters get": "#/$defs/FiltersGet",
+          "filters set": "#/$defs/FiltersSet",
           "gen": "#/$defs/Gen",
           "gui config get": "#/$defs/GuiConfigGet",
           "info": "#/$defs/Info",
@@ -326,6 +332,7 @@
           "tags list": "#/$defs/TagsList",
           "tags remove": "#/$defs/TagsRemove",
           "theme delete": "#/$defs/ThemeDelete",
+          "theme dict": "#/$defs/ThemeDict",
           "theme export": "#/$defs/ThemeExport",
           "theme get": "#/$defs/ThemeGet",
           "theme list": "#/$defs/ThemeList",
@@ -371,6 +378,9 @@
         },
         {
           "$ref": "#/$defs/ThemeShow"
+        },
+        {
+          "$ref": "#/$defs/ThemeDict"
         },
         {
           "$ref": "#/$defs/ModeSet"
@@ -449,6 +459,12 @@
         },
         {
           "$ref": "#/$defs/GuiConfigGet"
+        },
+        {
+          "$ref": "#/$defs/FiltersGet"
+        },
+        {
+          "$ref": "#/$defs/FiltersSet"
         }
       ]
     },
@@ -789,6 +805,7 @@
           "resync": "#/$defs/Resync",
           "styles_changed": "#/$defs/Change",
           "theme_deleted": "#/$defs/Change",
+          "theme_filters_changed": "#/$defs/Change",
           "theme_saved": "#/$defs/Change"
         },
         "propertyName": "type"
@@ -1007,6 +1024,55 @@
       ],
       "title": "FileAction",
       "type": "object"
+    },
+    "FiltersGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "filters get",
+          "default": "filters get",
+          "type": "string"
+        }
+      },
+      "title": "FiltersGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "FiltersSet": {
+      "additionalProperties": false,
+      "description": "Replace every saved theme filter.",
+      "properties": {
+        "command": {
+          "const": "filters set",
+          "default": "filters set",
+          "type": "string"
+        },
+        "filters": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ThemeFilter"
+          },
+          "type": "array"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "FiltersSet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
     },
     "Gen": {
       "additionalProperties": false,
@@ -2451,6 +2517,8 @@
           "module_list": "#/$defs/ModuleListResult",
           "modules": "#/$defs/ModulesResult",
           "names": "#/$defs/NameListResult",
+          "theme_dict": "#/$defs/ThemeDictResult",
+          "theme_filters": "#/$defs/ThemeFiltersResult",
           "theme_list": "#/$defs/ThemeListResult",
           "theme_show": "#/$defs/ThemeShowResult",
           "themes": "#/$defs/ThemesResult"
@@ -2499,6 +2567,12 @@
         },
         {
           "$ref": "#/$defs/GuiConfigResult"
+        },
+        {
+          "$ref": "#/$defs/ThemeDictResult"
+        },
+        {
+          "$ref": "#/$defs/ThemeFiltersResult"
         }
       ]
     },
@@ -2846,6 +2920,72 @@
       "title": "ThemeDeleted",
       "type": "object"
     },
+    "ThemeDict": {
+      "additionalProperties": false,
+      "description": "The theme_dict an apply of a theme in a mode hands to the modules.",
+      "properties": {
+        "command": {
+          "const": "theme dict",
+          "default": "theme dict",
+          "type": "string"
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ThemeDict",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "ThemeDictResult": {
+      "description": "The theme_dict of a theme in one mode, in JSON form: colors as hex, or\nhexa when translucent, paths as strings.",
+      "properties": {
+        "kind": {
+          "const": "theme_dict",
+          "default": "theme_dict",
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "theme_dict": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "theme",
+        "mode",
+        "theme_dict"
+      ],
+      "title": "ThemeDictResult",
+      "type": "object"
+    },
     "ThemeExport": {
       "additionalProperties": false,
       "properties": {
@@ -2914,6 +3054,71 @@
         "out_dir"
       ],
       "title": "ThemeExport",
+      "type": "object"
+    },
+    "ThemeFilter": {
+      "description": "A named theme filter. The expression is the app's tag expression, which\ncore stores without reading it.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "expression"
+      ],
+      "title": "ThemeFilter",
+      "type": "object"
+    },
+    "ThemeFiltersChanged": {
+      "description": "The saved theme filters changed.",
+      "properties": {
+        "type": {
+          "const": "theme_filters_changed",
+          "default": "theme_filters_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ThemeFiltersChanged",
+      "type": "object"
+    },
+    "ThemeFiltersResult": {
+      "description": "The saved theme filters, and the one the app selects first.",
+      "properties": {
+        "kind": {
+          "const": "theme_filters",
+          "default": "theme_filters",
+          "type": "string"
+        },
+        "filters": {
+          "items": {
+            "$ref": "#/$defs/ThemeFilter"
+          },
+          "type": "array"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "filters",
+        "default"
+      ],
+      "title": "ThemeFiltersResult",
       "type": "object"
     },
     "ThemeGet": {

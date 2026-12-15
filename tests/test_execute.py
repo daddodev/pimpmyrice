@@ -6,10 +6,10 @@ from typing import Iterator
 import pytest
 
 from pimpmyrice import commands as c
-from pimpmyrice.config_paths import GUI_CONFIG_FILE, MODULES_DIR
+from pimpmyrice.config_paths import GUI_CONFIG_FILE, MODULES_DIR, THEME_FILTERS_FILE
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
-from pimpmyrice.files import create_config_dirs
+from pimpmyrice.files import create_config_dirs, load_yaml
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
@@ -21,11 +21,14 @@ from pimpmyrice.results import (
     ModuleListResult,
     ModulesResult,
     NameListResult,
+    ThemeDictResult,
+    ThemeFiltersResult,
     ThemeListResult,
     ThemeShowResult,
     ThemesResult,
 )
 from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_filters import ThemeFilter
 from tests.helpers import EXAMPLE, example_theme, palette, write_module
 
 
@@ -242,6 +245,93 @@ async def test_style_set_commands_save_the_style(tm: ThemeManager) -> None:
     assert str(tm.themes["exec_style"].style["accent"]) == "#ff0000"
 
 
+@pytest.mark.asyncio
+async def test_theme_dict_is_json_for_the_theme_and_mode_a_read_names(
+    tm: ThemeManager,
+) -> None:
+    tm.store.save(example_theme("exec_dict", mode_palette=palette("#123456")))
+    tm.config_file.save_theme_and_mode(None, "dark")
+    with pytest.raises(Exception, match="no theme set"):
+        await execute(tm, c.ThemeDict())
+
+    # the config's mode is missing from the theme, which falls back to its first
+    tm.config_file.save_theme_and_mode("exec_dict", "light")
+    result = await execute(tm, c.ThemeDict())
+
+    assert isinstance(result, ThemeDictResult)
+    assert (result.theme, result.mode) == ("exec_dict", "dark")
+    theme_dict = result.theme_dict
+    assert json.loads(json.dumps(theme_dict)) == theme_dict
+    assert theme_dict["normal"]["bg"] == "#123456"
+    assert theme_dict["panel"]["bg"] == "#123456"
+    assert theme_dict["border"]["radius"] == 15
+    assert theme_dict["font"]["normal"]["family"] == "DejaVu Sans"
+    assert Path(theme_dict["wallpaper"]["path"]).is_file()
+    assert theme_dict["wallpaper"]["mode"] == "fill"
+
+    with pytest.raises(Exception, match='did you mean "exec_dict"'):
+        await execute(tm, c.ThemeDict(theme="exec_dic"))
+    with pytest.raises(Exception, match='mode "light" not found'):
+        await execute(tm, c.ThemeDict(theme="exec_dict", mode="light"))
+
+
+@pytest.mark.asyncio
+async def test_theme_dict_names_the_theme_it_failed_for(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_dict_bad", style={"from_global": "missing"}))
+
+    with pytest.raises(
+        Exception, match='theme_dict for theme "exec_dict_bad": style "missing"'
+    ):
+        await execute(tm, c.ThemeDict(theme="exec_dict_bad"))
+
+
+@pytest.mark.asyncio
+async def test_filters_set_replaces_the_saved_filters(tm: ThemeManager) -> None:
+    THEME_FILTERS_FILE.unlink(missing_ok=True)
+    try:
+        empty = await execute(tm, c.FiltersGet())
+        assert empty == ThemeFiltersResult(filters=[], default=None)
+
+        warm = ThemeFilter(name=" warm ", expression="warm and not light")
+        dark = ThemeFilter(name="dark", expression="dark")
+        saved = await execute(tm, c.FiltersSet(filters=[warm, dark], default="warm"))
+        assert saved is None
+
+        result = await execute(tm, c.FiltersGet())
+        assert isinstance(result, ThemeFiltersResult)
+        assert [f.name for f in result.filters] == ["warm", "dark"]
+        assert result.default == "warm"
+        assert load_yaml(THEME_FILTERS_FILE) == {
+            "filters": [
+                {"name": "warm", "expression": "warm and not light"},
+                {"name": "dark", "expression": "dark"},
+            ],
+            "default": "warm",
+        }
+
+        with pytest.raises(Exception, match='^filter "dark" is defined twice$'):
+            await execute(tm, c.FiltersSet(filters=[dark, dark]))
+        with pytest.raises(
+            Exception, match='^default filter "drak" not found, did you mean "dark"'
+        ):
+            await execute(tm, c.FiltersSet(filters=[dark], default="drak"))
+        # a failed set keeps the saved filters
+        assert tm.get_theme_filters() == result
+
+        with pytest.raises(ValueError, match="filter name is empty"):
+            c.command_adapter.validate_python(
+                {
+                    "command": "filters set",
+                    "filters": [{"name": "  ", "expression": "x"}],
+                }
+            )
+
+        assert await execute(tm, c.FiltersSet()) is None
+        assert await execute(tm, c.FiltersGet()) == empty
+    finally:
+        THEME_FILTERS_FILE.unlink(missing_ok=True)
+
+
 def test_commands_declare_how_the_daemon_queues_them() -> None:
     reads = [
         c.ThemeList(),
@@ -252,6 +342,8 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.ConfigGet(),
         c.ModuleGet(),
         c.GuiConfigGet(),
+        c.ThemeDict(),
+        c.FiltersGet(),
     ]
     assert {command.kind for command in reads} == {"read"}
 
@@ -272,6 +364,7 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.TagsAdd(themes=["t"], tags=["x"]),
         c.BaseStyleSet(style={}),
         c.ThemeStyleSet(theme="t", style={}),
+        c.FiltersSet(),
     ]
     assert {command.kind for command in writes} == {"write"}
 

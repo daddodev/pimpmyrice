@@ -17,6 +17,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
 <config folder>/
     config.yaml              current theme and mode, disabled_modules, daemon settings
     base_style.yaml          a default for every style keyword
+    theme_filters.yaml       the app's saved theme filters, shared by its clients
     themes/<name>/           theme.yaml and wallpapers
     styles/<name>.yaml       global styles
     palettes/<name>.yaml     global palettes
@@ -69,6 +70,10 @@ Read and write config files with `files.py`.
 - `reload` saves nothing. `load_module` calls it, so a daemon that loads a new module sees the current list.
 
 After each read or save, the copy takes the file's `disabled_modules` and tells its listeners. `ModuleManager` listens and sets each module's `enabled`. A failed read or save changes nothing in memory, so the daemon never reports a theme the file does not hold. `ThemeManager` clears `config.theme` in memory when that theme is not loaded. `tests/test_config_file.py` uses two `ConfigFile`s to check these rules the way two processes would meet them.
+
+## theme_filters.yaml
+
+`ThemeFilters` (`theme_filters.py`) holds `filters`, a list of `{name, expression}`, and `default`, None or one of their names. Names are stripped, non-empty and unique. The expression is the app's tag expression language, which core stores without reading. A missing file means no filters. `ThemeManager` reads the file at start and keeps it in `theme_filters`. `save_theme_filters`, which `filters set` calls, validates and saves the whole set. `reload_theme_filters` logs an error for an invalid file and keeps memory.
 
 ## JSON schemas
 

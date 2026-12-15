@@ -102,7 +102,8 @@ def dump_style(style: Style) -> dict[str, Any]:
     Return a JSON-safe copy of a style.
 
     Colors become the strings the pydantic serializer writes: hexa when the
-    alpha is below 1, else hex. Paths become strings.
+    alpha is below 1, else hex. Paths become strings, and models such as
+    `Wallpaper` their JSON form.
 
     Args:
         style (Style): Style with Color objects.
@@ -123,6 +124,8 @@ def _json_safe(value: Any) -> Any:
         return Color._serialize(value)
     if isinstance(value, PurePath):
         return str(value)
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
     return value
 
 

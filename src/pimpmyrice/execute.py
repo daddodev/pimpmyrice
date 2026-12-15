@@ -126,6 +126,8 @@ async def execute(
             await tm.rewrite_themes(name_includes=command.name, names=command.themes)
         case c.ThemeShow():
             return await tm.show_theme(command.theme, command.mode)
+        case c.ThemeDict():
+            return await tm.get_theme_dict(command.theme, command.mode)
         case c.ModeSet():
             return await tm.set_mode(command.mode, progress=progress)
         case c.ModeToggle():
@@ -187,6 +189,10 @@ async def execute(
             return await tm.mm.get_modules(command.names)
         case c.GuiConfigGet():
             return GuiConfigResult(config=read_gui_config())
+        case c.FiltersGet():
+            return tm.get_theme_filters()
+        case c.FiltersSet():
+            tm.save_theme_filters(command.filters, command.default)
         case _:
             assert_never(command)
     return None
