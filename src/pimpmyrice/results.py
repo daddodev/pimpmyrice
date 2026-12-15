@@ -45,6 +45,10 @@ class _JsonOf:
 ThemeJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.theme_utils", "Theme")]
 ModuleJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.module_utils", "Module")]
 ConfigJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.config_file", "ThemeConfig")]
+ThemeFileJson = Annotated[
+    dict[str, Any], _JsonOf("pimpmyrice.theme_utils", "ThemeFile")
+]
+PaletteJson = Annotated[dict[str, Any], _JsonOf("pimpmyrice.colors", "Palette")]
 
 
 class ModuleRun(BaseModel):
@@ -237,6 +241,59 @@ class ThemeFiltersResult(BaseModel):
     default: str | None
 
 
+class ThemeFileResult(BaseModel):
+    """
+    A theme's theme.yaml content, as `theme update` and `theme preview` take
+    it. A wallpaper outside the theme's folder has an absolute path.
+    """
+
+    kind: Literal["theme_file"] = "theme_file"
+    name: str
+    file: ThemeFileJson
+    # the file's mtime in milliseconds, which `theme update` can check
+    last_modified: float
+
+
+class ThemeUpdateResult(BaseModel):
+    """A theme saved from theme.yaml content, and its apply when asked."""
+
+    kind: Literal["theme_update"] = "theme_update"
+    # the name it was saved under
+    name: str
+    applied: ApplyResult | None = None
+
+
+class PalettesResult(BaseModel):
+    """A palette from each palette generator that succeeded, by its name."""
+
+    kind: Literal["palettes"] = "palettes"
+    palettes: dict[str, PaletteJson]
+
+
+class PaletteResult(BaseModel):
+    """A palette."""
+
+    kind: Literal["palette"] = "palette"
+    palette: PaletteJson
+
+
+class SchemaResult(BaseModel):
+    """The JSON Schema editors validate a file with."""
+
+    kind: Literal["schema"] = "schema"
+    name: str
+    json_schema: dict[str, Any]
+
+
+class ArchiveResult(BaseModel):
+    """A .zip to download from `GET /v1/archives/{id}`, for an hour."""
+
+    kind: Literal["archive"] = "archive"
+    id: str
+    # the name to save it under
+    filename: str
+
+
 # a type statement, so schemas/api-v1.json names the union
 type Result = Annotated[
     ApplyResult
@@ -254,6 +311,12 @@ type Result = Annotated[
     | ModulesResult
     | GuiConfigResult
     | ThemeDictResult
-    | ThemeFiltersResult,
+    | ThemeFiltersResult
+    | ThemeFileResult
+    | ThemeUpdateResult
+    | PalettesResult
+    | PaletteResult
+    | SchemaResult
+    | ArchiveResult,
     Field(discriminator="kind"),
 ]

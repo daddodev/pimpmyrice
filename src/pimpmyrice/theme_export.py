@@ -1,14 +1,20 @@
 """
 The folder `pimp theme export` writes, `<out_dir>/<theme>_<mode>/`: the
 files the modules' `file` actions render there, then the wallpaper and a
-README.
+README. Also the .zip files the app downloads: such a folder packed, and a
+theme's share file.
 """
 
+import os
 import shutil
+import zipfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from pimpmyrice.edit_args import child_path
+from pimpmyrice.files import dump_yaml
+from pimpmyrice.theme_store import dump_theme, path_in_dir
+from pimpmyrice.theme_utils import Theme
 
 
 def new_export_dir(out_dir: Path, theme_name: str, mode_name: str) -> Path:
@@ -83,3 +89,60 @@ Dump generated with [pimp](https://github.com/daddodev/pimpmyrice) `theme export
 
     with _new_export_file(dump_dir / "README.md") as f:
         f.write(readme.encode())
+
+
+def zip_folder(folder: Path, dest: Path) -> None:
+    """
+    Pack a folder into a .zip that holds it under its own name.
+
+    Args:
+        folder (Path): The folder.
+        dest (Path): The .zip to write.
+
+    Returns:
+        None
+    """
+    with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as archive:
+        for root, _, files in os.walk(folder):
+            for name in sorted(files):
+                path = Path(root, name)
+                archive.write(path, path.relative_to(folder.parent).as_posix())
+
+
+def share_zip(theme: Theme, dest: Path) -> None:
+    """
+    Write a theme's share file: a .zip with a folder named after the theme
+    that holds its theme.yaml and wallpapers, as in the themes folder. An
+    image from outside the theme's folder goes in by its file name, and
+    theme.yaml names it so.
+
+    Args:
+        theme (Theme): A loaded theme.
+        dest (Path): The .zip to write.
+
+    Returns:
+        None
+    """
+    file = dump_theme(theme)
+    entries: dict[str, Path] = {}
+    wallpapers: list[dict[str, Any]] = [
+        file["wallpaper"],
+        *(m["wallpaper"] for m in file["modes"].values() if "wallpaper" in m),
+    ]
+    for wallpaper in wallpapers:
+        # an absolute path, outside the folder, replaces the folder
+        source = theme.path / wallpaper["path"]
+        relative = path_in_dir(source, theme.path)
+        name = relative.as_posix() if relative is not None else source.name
+        n = 1
+        while entries.get(name, source) != source:
+            n += 1
+            name = f"{source.stem}_{n}{source.suffix}"
+        entries[name] = source
+        wallpaper["path"] = name
+
+    text = dump_yaml(theme.path / "theme.yaml", file)
+    with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"{theme.name}/theme.yaml", text)
+        for name, source in entries.items():
+            archive.write(source, f"{theme.name}/{name}")

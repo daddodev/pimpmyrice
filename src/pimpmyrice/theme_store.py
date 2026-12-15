@@ -14,9 +14,13 @@ import filecmp
 import logging
 import os
 import shutil
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Union
 
+from pydantic import ValidationError
+
+from pimpmyrice.colors import Palette
 from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
 from pimpmyrice.edit_args import child_path
 from pimpmyrice.files import load_yaml, save_yaml
@@ -27,7 +31,7 @@ from pimpmyrice.theme_utils import (
     parse_colors_in_style,
     valid_theme_name,
 )
-from pimpmyrice.utils import Timer, not_found
+from pimpmyrice.utils import Timer, not_found, validation_message
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +43,10 @@ def _parse_wallpaper(
     match wallpaper:
         case str(wallpaper):
             return Wallpaper(path=theme_path / wallpaper)
-        case dict(wallpaper):
-            return Wallpaper(**{**wallpaper, "path": theme_path / wallpaper["path"]})
+        case {"path": str(file), **fields}:
+            return Wallpaper.model_validate({**fields, "path": theme_path / file})
         case _:
-            raise Exception("wallpaper must be a string or a dict")
+            raise Exception("wallpaper must be a file name or a dict with a path")
 
 
 def _parse_style(style: dict[str, Any]) -> dict[str, Any]:
@@ -84,8 +88,49 @@ def read_theme(path: Path) -> Theme:
         save_yaml(theme_file, migrated)
         data = migrated
 
-    data["last_modified"] = os.path.getmtime(theme_file) * 1000
+    return theme_from_file(
+        data, path, name, last_modified=os.path.getmtime(theme_file) * 1000
+    )
 
+
+def theme_from_file(
+    file: dict[str, Any], path: Path, name: str, last_modified: float = 0
+) -> Theme:
+    """
+    Build a theme from the content of a theme.yaml.
+
+    Wallpaper paths resolve against `path`, and colors in the theme and mode
+    styles become `Color`s. A mode without a wallpaper shares the theme's
+    `Wallpaper` object. `name`, `path` and `last_modified` in the content are
+    ignored: they come from the folder.
+
+    Args:
+        file (dict[str, Any]): The content, as `dump_theme` writes it. It is
+            not changed.
+        path (Path): The theme's folder.
+        name (str): The theme's name.
+        last_modified (float): The file's mtime in milliseconds.
+
+    Returns:
+        Theme: The theme.
+
+    Raises:
+        Exception: If the content is not a valid theme.
+    """
+    data = deepcopy(file)
+    for key in ("name", "path", "last_modified"):
+        data.pop(key, None)
+    if "wallpaper" not in data:
+        raise Exception("wallpaper: field required")
+    data["last_modified"] = last_modified
+    try:
+        return _theme_from_data(data, path, name)
+    except ValidationError as e:
+        raise Exception(validation_message(e)) from e
+
+
+def _theme_from_data(data: dict[str, Any], path: Path, name: str) -> Theme:
+    """`theme_from_file` on a copy it may change."""
     data["wallpaper"] = _parse_wallpaper(data["wallpaper"], path)
 
     if isinstance(data.get("style"), dict):
@@ -94,11 +139,21 @@ def read_theme(path: Path) -> Theme:
     modes = data.get("modes")
     if isinstance(modes, dict):
         for mode_name, mode in modes.items():
-            mode["name"] = mode_name
             if isinstance(mode, dict):
+                mode["name"] = mode_name
+                palette = mode.get("palette")
+                # a palette without `from_global` is a full one: validated
+                # alone, its error names its own missing color, not the key
+                # of a link
+                if isinstance(palette, dict) and "from_global" not in palette:
+                    try:
+                        mode["palette"] = Palette.model_validate(palette)
+                    except ValidationError as e:
+                        where = f"modes.{mode_name}.palette"
+                        raise Exception(f"{where}.{validation_message(e)}") from e
                 if isinstance(mode.get("style"), dict):
                     mode["style"] = _parse_style(mode["style"])
-                if "wallpaper" not in mode:
+                if mode.get("wallpaper") is None:
                     mode["wallpaper"] = data.get("wallpaper")
                 else:
                     mode["wallpaper"] = _parse_wallpaper(mode["wallpaper"], path)
@@ -121,9 +176,12 @@ def dump_theme(theme: Theme) -> dict[str, Any]:
     """
     dump = theme.model_dump(mode="json", exclude={"name", "path"})
 
+    # `ThemeStore.save` copies outside images in first, so only a theme read
+    # for the app (`theme file`) keeps an absolute path, which a save of that
+    # content copies in
     def file_path(path: str) -> str:
         relative = path_in_dir(Path(path), theme.path)
-        return relative.as_posix() if relative is not None else Path(path).name
+        return relative.as_posix() if relative is not None else path
 
     for mode in dump["modes"].values():
         if not mode["style"]:

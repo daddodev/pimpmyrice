@@ -155,6 +155,40 @@ async def test_a_refresh_is_dropped_while_an_apply_waits() -> None:
 
 
 @pytest.mark.asyncio
+async def test_previews_replace_waiting_previews_and_applies_replace_them() -> None:
+    runner = Runner()
+    queue, published = queue_with(runner)
+    first, second, third = Stream(), Stream(), Stream()
+
+    def preview() -> c.ThemePreview:
+        return c.ThemePreview(theme="t", file={})
+
+    queue.submit(Job(1, c.ThemeSet(theme="a"), "cli"))
+    await settle()
+    queue.submit(Job(2, preview(), "app", first))
+    queue.submit(Job(3, preview(), "app", second))
+    assert first.ended and first.error == REPLACED
+    # an apply that would run after it covers the desktop anyway
+    queue.submit(Job(4, c.Refresh(), "app"))
+    assert second.ended and second.error == REPLACED
+    # a preview waits behind an apply and leaves edits alone
+    queue.submit(Job(5, c.TagsAdd(themes=["t"], tags=["x"]), "cli"))
+    queue.submit(Job(6, preview(), "app", third))
+    queue.submit(Job(7, c.ThemeSet(theme="b"), "cli"))
+    assert third.ended and third.error == REPLACED
+
+    await drain(queue, runner)
+    # the newer theme set also replaced the waiting refresh
+    assert runner.ran == [1, 5, 7]
+    replaced = [
+        e.id
+        for e in published
+        if isinstance(e, CommandFinished) and e.status == "replaced"
+    ]
+    assert replaced == [2, 3, 4, 6]
+
+
+@pytest.mark.asyncio
 async def test_mode_set_and_partial_applies_wait_their_turn() -> None:
     runner = Runner()
     queue, _ = queue_with(runner)

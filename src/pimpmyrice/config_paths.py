@@ -113,6 +113,8 @@ LOGS_DIR = PIMP_CACHE_DIR / "logs"
 PYTHON_PACKAGES_DIR = PIMP_CACHE_DIR / "python"
 # images the app sends for `gen`, kept for an hour
 UPLOADS_DIR = PIMP_CACHE_DIR / "uploads"
+# .zip files the app downloads from the daemon, kept for an hour
+ARCHIVES_DIR = PIMP_CACHE_DIR / "archives"
 # the token every daemon request carries. Not in the config directory, which
 # is often a public dotfiles repository.
 DAEMON_TOKEN_FILE = PIMP_CACHE_DIR / "daemon_token"

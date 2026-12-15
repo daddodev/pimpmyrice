@@ -1,5 +1,6 @@
 import logging
 import shutil
+import zipfile
 from importlib.metadata import version
 from io import BytesIO
 from typing import Any, AsyncIterator, Iterator
@@ -19,7 +20,7 @@ from pimpmyrice.files import create_config_dirs
 from pimpmyrice.logger import request_id
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import Hello, encode
-from pimpmyrice.results import ApplyResult, GenResult
+from pimpmyrice.results import ApplyResult, ArchiveResult, GenResult
 from tests.helpers import EXAMPLE, example_theme, write_module
 
 TOKEN = "route-test-token"
@@ -182,6 +183,30 @@ def test_every_route_checks_the_token(
 
     # only the last request stopped the daemon
     assert stops == [None]
+
+
+def test_archives_download_as_attachments(
+    ctx: DaemonContext, client: TestClient
+) -> None:
+    ctx.tm.store.save(example_theme("route_share"))
+    result = read_events(post(client, c.ThemeShare(theme="route_share")), print)
+    assert isinstance(result, ArchiveResult)
+
+    url = f"/v1/archives/{result.id}"
+    response = client.get(url, headers=AUTH)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    disposition = response.headers["content-disposition"]
+    assert disposition == 'attachment; filename="route_share.zip"'
+    with zipfile.ZipFile(BytesIO(response.content)) as archive:
+        assert "route_share/theme.yaml" in archive.namelist()
+
+    assert client.get(url).status_code == 401
+    assert client.get(f"{url}?token={TOKEN}").status_code == 401
+    for missing in ("0" * 32, "g" * 32, "not-an-id"):
+        response = client.get(f"/v1/archives/{missing}", headers=AUTH)
+        assert response.status_code == 404, missing
+        assert response.json()["error"] == "archive not found"
 
 
 def test_hello_and_unknown_prefixes(client: TestClient) -> None:

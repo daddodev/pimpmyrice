@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Self
 
-from pydantic import BaseModel, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from pimpmyrice.utils import not_found
 
@@ -49,21 +49,3 @@ class ThemeFilters(BaseModel):
         if self.default is not None and self.default not in names:
             raise ValueError(str(not_found("default filter", self.default, names)))
         return self
-
-
-def validation_message(error: ValidationError) -> str:
-    """
-    The first error of a `ThemeFilters` validation, without pydantic's
-    framing, for a short error line.
-
-    Args:
-        error (ValidationError): The error.
-
-    Returns:
-        str: Its first message.
-    """
-    first = error.errors()[0]
-    if cause := first.get("ctx", {}).get("error"):
-        return str(cause)
-    location = ".".join(str(part) for part in first["loc"])
-    return f"{location}: {first['msg']}" if location else first["msg"]

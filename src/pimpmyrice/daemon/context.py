@@ -6,7 +6,8 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from pimpmyrice.changes import Applied, Change, ConfigChanged
+from pimpmyrice.archives import remove_old_archives
+from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
 from pimpmyrice.daemon.event_log import CommandProgress, EventLog, Source
@@ -79,6 +80,7 @@ class DaemonContext:
         self.events.start()
         logging.getLogger().addHandler(self._errors)
         await asyncio.to_thread(remove_old_uploads)
+        await asyncio.to_thread(remove_old_archives)
         if watch:
             self._track(watch_config(self))
 
@@ -161,6 +163,9 @@ class DaemonContext:
         # an apply limited to some modules, like the watcher's module
         # reloads, leaves the rest of the desktop as it was
         if isinstance(change, Applied) and not change.modules:
+            self._recolor_tray(change.palette)
+        elif isinstance(change, Previewed):
+            # the desktop shows the preview until the next apply
             self._recolor_tray(change.palette)
         elif isinstance(change, ConfigChanged) and not self.tm.config.theme:
             # the current theme was deleted

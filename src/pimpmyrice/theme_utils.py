@@ -14,6 +14,7 @@ from jinja2 import nodes as jinja_nodes
 from jinja2.exceptions import SecurityError
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     field_serializer,
     field_validator,
@@ -246,6 +247,26 @@ class Theme(BaseModel):
         if isinstance(value, list):
             return set(value)
         return value
+
+
+class ThemeFile(BaseModel):
+    """
+    The content of a theme.yaml, as `dump_theme` writes it: a `Theme`
+    without its name, folder and mtime, with paths relative to the folder.
+
+    Only the JSON Schema uses it, to describe the dicts the app reads with
+    `theme file` and sends with `theme update` and `theme preview`.
+    `theme_store.theme_from_file` reads such a dict.
+    """
+
+    # theme.yaml leaves defaults out, so readers get the schema of what a
+    # file may hold, not of what pydantic would dump
+    model_config = ConfigDict(json_schema_mode_override="validation")
+
+    wallpaper: Wallpaper
+    modes: dict[str, Mode] = {}
+    style: Style = {}
+    tags: list[str] = []
 
 
 async def gen_from_img(

@@ -11,7 +11,7 @@ import traykit
 from PIL import Image
 
 import pimpmyrice.daemon.tray as tray_module
-from pimpmyrice.changes import Applied, ConfigChanged
+from pimpmyrice.changes import Applied, ConfigChanged, Previewed
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.daemon.tray import DEFAULT_COLORS, TrayIcon, logo_colors, render_logo
@@ -112,6 +112,11 @@ def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
 
     ctx._on_change(Applied(theme="t", mode="dark", palette=PAPER))
     assert tray.palettes == [PAPER]
+    # the desktop shows a preview until the next apply
+    ctx._on_change(Previewed(theme="t", mode="dark", palette=DARK))
+    ctx._on_change(Applied(theme="t", mode="dark", palette=PAPER))
+    assert tray.palettes == [PAPER, DARK, PAPER]
+    del tray.palettes[1:]
     # an apply limited to some modules leaves the rest of the desktop alone
     ctx._on_change(Applied(theme="t", mode="dark", palette=DARK, modules=["kitty"]))
     ctx._on_change(ConfigChanged())

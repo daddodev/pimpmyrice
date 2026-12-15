@@ -1,7 +1,8 @@
 """
 The `/v1` routes. Each checks the token. `pimp` and the app send commands
 to `/v1/command`; the other routes serve what a command cannot: the event
-stream, wallpapers for `<img src>`, image uploads, and the shutdown that
+stream, wallpapers for `<img src>`, image uploads, the .zip files that
+`theme share` and `theme export zip` build, and the shutdown that
 `pimp daemon stop` sends on Windows.
 """
 
@@ -25,6 +26,7 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from pimpmyrice.archives import archive_file
 from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
 from pimpmyrice.daemon.uploads import MAX_UPLOAD_BYTES, save_upload, with_upload_files
@@ -243,6 +245,12 @@ def build_routes(
             raise HTTPException(400, str(exc)) from exc
         return JSONResponse(Upload(id=upload_id).model_dump(), status_code=201)
 
+    async def archive(request: Request) -> Response:
+        path = await asyncio.to_thread(archive_file, request.path_params["id"])
+        if path is None:
+            raise HTTPException(404, "archive not found")
+        return FileResponse(path, media_type="application/zip", filename=path.name)
+
     async def stop(_: Request) -> Response:
         # Windows has no SIGTERM to send: os.kill there is TerminateProcess,
         # which leaves the module commands of a running apply behind
@@ -259,6 +267,7 @@ def build_routes(
             _guarded(wallpaper, token, allow_query=True),
         ),
         Route("/uploads", _guarded(upload, token), methods=["POST"]),
+        Route("/archives/{id}", _guarded(archive, token)),
         Route("/shutdown", _guarded(stop, token), methods=["POST"]),
     ]
 

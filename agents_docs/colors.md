@@ -25,4 +25,10 @@ A palette generator is `async def gen_palette(image_path: Path) -> Palette`. `ge
 
 `pimp gen` runs every generator on the image and makes one mode per generator that succeeds, and fails when none does. A new generator adds a mode to every theme generated after it.
 
+`palette generate` (`ThemeManager.generate_palettes`) runs every generator on a theme's wallpaper for the app's editor and saves nothing. It runs `extract_colors` in a thread first, so the built-ins find the colors cached and the event loop stays free. A generator that fails logs a warning; none succeeding raises.
+
 Both built-ins start from `extract_colors(image_path)`. It scales the image to 300 px on its longest side, runs k-means and returns six colors with their pixel counts. `functools.cache` memoizes it by path, so in the long-running daemon an image edited in place keeps its first colors until the daemon restarts.
+
+## Adjusting a palette
+
+`adjust_palette` (`palette adjust`, for the app's sliders) shifts every color of a palette in HSL: the hue turns by degrees, the saturation scales by a percent, so a grey stays grey, the lightness moves by points, and the contrast scales the lightness's distance from 50 by a percent. Alpha stays. The app sends the palette from before the sliders moved each time, so 8-bit rounding does not add up.

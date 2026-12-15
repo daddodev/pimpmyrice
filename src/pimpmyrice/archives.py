@@ -1,0 +1,80 @@
+"""
+.zip files the app downloads from the daemon: a theme to share, or a
+theme's module export. Each lives alone in `ARCHIVES_DIR/<id>/`, under the
+name to save it as, until it is an hour old. `GET /v1/archives/{id}` serves
+it.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import shutil
+import time
+from pathlib import Path
+
+from pimpmyrice.config_paths import ARCHIVES_DIR
+
+log = logging.getLogger(__name__)
+
+_MAX_AGE = 3600
+_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def new_archive_dir() -> tuple[str, Path]:
+    """
+    Make the folder for a new archive, after removing the old ones.
+
+    Returns:
+        tuple[str, Path]: The archive's id and its empty folder.
+    """
+    remove_old_archives()
+    archive_id = secrets.token_hex(16)
+    folder = ARCHIVES_DIR / archive_id
+    folder.mkdir(parents=True)
+    return archive_id, folder
+
+
+def archive_file(archive_id: str) -> Path | None:
+    """
+    The .zip of an archive.
+
+    Args:
+        archive_id (str): The id `new_archive_dir` returned.
+
+    Returns:
+        Path | None: The file, or None when the id is malformed or the
+            archive is gone or unfinished.
+    """
+    if not _ID.fullmatch(archive_id):
+        return None
+    folder = ARCHIVES_DIR / archive_id
+    if not folder.is_dir():
+        return None
+    entries = list(folder.iterdir())
+    if len(entries) != 1 or entries[0].suffix != ".zip" or not entries[0].is_file():
+        return None
+    return entries[0]
+
+
+def remove_old_archives() -> None:
+    """
+    Delete the archives older than an hour.
+
+    Returns:
+        None
+    """
+    if not ARCHIVES_DIR.is_dir():
+        return
+    now = time.time()
+    for folder in ARCHIVES_DIR.iterdir():
+        try:
+            if now - folder.lstat().st_mtime <= _MAX_AGE:
+                continue
+            if folder.is_dir() and not folder.is_symlink():
+                shutil.rmtree(folder)
+            else:
+                folder.unlink()
+        except OSError as e:
+            log.debug(f'failed to delete the old archive "{folder}": {e!r}')

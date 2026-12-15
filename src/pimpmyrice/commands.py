@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pimpmyrice.results import PaletteJson, ThemeFileJson
 from pimpmyrice.theme_filters import ThemeFilter
 
 # How the daemon queues a command:
@@ -25,10 +26,13 @@ from pimpmyrice.theme_filters import ThemeFilter
 #   the user asked last.
 # - "refresh", a bare `refresh`, waits too, and is dropped while a full apply
 #   or refresh waits, which applies the current files anyway.
+# - "preview", `theme preview`, waits too, and replaces a preview that
+#   waits. A full apply or refresh replaces a waiting preview: it would run
+#   after it and cover the whole desktop.
 # `mode set`, `mode toggle`, a refresh with options and applies limited to
 # some modules are writes: a newer apply does not do what they would have
 # done.
-CommandKind = Literal["read", "write", "full_apply", "refresh"]
+CommandKind = Literal["read", "write", "full_apply", "refresh", "preview"]
 
 
 class _Command(BaseModel):
@@ -283,6 +287,95 @@ class FiltersSet(_Command):
     default: str | None = None
 
 
+class ThemeFileGet(_Read):
+    """A theme's theme.yaml content, which the app's editor starts from."""
+
+    command: Literal["theme file"] = "theme file"
+    theme: str
+
+
+class ThemeUpdate(_Command):
+    """
+    Replace a theme with theme.yaml content, and rename and apply it when
+    asked. Relative wallpaper paths name files in the theme's folder, and
+    an image elsewhere is copied in.
+    """
+
+    command: Literal["theme update"] = "theme update"
+    theme: str
+    file: ThemeFileJson
+    new_name: str | None = None
+    # the `last_modified` of `theme file` the edit started from: the update
+    # fails when the theme changed since
+    last_modified: float | None = None
+    apply: bool = False
+    # the mode to apply, the config's by default
+    mode: str | None = None
+
+
+class ThemePreview(_Command):
+    """
+    Apply unsaved theme.yaml content of a theme to the modules, without
+    saving it or changing the current theme in the config. Applying the
+    current theme again, as `refresh` does, ends the preview.
+    """
+
+    command: Literal["theme preview"] = "theme preview"
+    theme: str
+    file: ThemeFileJson
+    mode: str | None = None
+
+    @property
+    def kind(self) -> CommandKind:
+        return "preview"
+
+
+class PaletteGenerate(_Read):
+    """
+    Run every palette generator on a theme's wallpaper, the mode's own when
+    it has one, without saving anything.
+    """
+
+    command: Literal["palette generate"] = "palette generate"
+    theme: str
+    mode: str | None = None
+
+
+class PaletteAdjust(_Read):
+    """Shift every color of a palette (`colors.adjust_palette`)."""
+
+    command: Literal["palette adjust"] = "palette adjust"
+    palette: PaletteJson
+    hue: float = Field(default=0, ge=-180, le=180)
+    saturation: float = Field(default=0, ge=-100, le=100)
+    lightness: float = Field(default=0, ge=-100, le=100)
+    contrast: float = Field(default=0, ge=-100, le=100)
+
+
+class SchemaGet(_Read):
+    """
+    The JSON Schema of theme.yaml, or of a style, with the base style's
+    keys, the installed modules and the known tags and fonts.
+    """
+
+    command: Literal["schema get"] = "schema get"
+    name: Literal["theme", "style"]
+
+
+class ThemeShare(_Read):
+    """Pack a theme's theme.yaml and wallpapers into a .zip to share."""
+
+    command: Literal["theme share"] = "theme share"
+    theme: str
+
+
+class ThemeExportZip(ApplyOptions):
+    """Export a theme as `theme export` does, packed into a .zip."""
+
+    command: Literal["theme export zip"] = "theme export zip"
+    theme: str
+
+
 # a type statement, so schemas/api-v1.json names the union
 type Command = Annotated[
     ThemeSet
@@ -324,7 +417,15 @@ type Command = Annotated[
     | ModuleGet
     | GuiConfigGet
     | FiltersGet
-    | FiltersSet,
+    | FiltersSet
+    | ThemeFileGet
+    | ThemeUpdate
+    | ThemePreview
+    | PaletteGenerate
+    | PaletteAdjust
+    | SchemaGet
+    | ThemeShare
+    | ThemeExportZip,
     Field(discriminator="command"),
 ]
 

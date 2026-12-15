@@ -121,11 +121,16 @@ class CommandQueue:
             self._finish(job, "replaced")
             job.end(COVERED)
             return
+        replaced: list[Job] = []
         if kind == "full_apply":
-            for old in waiting_applies:
-                self._waiting.remove(old)
-                self._finish(old, "replaced")
-                old.end(REPLACED)
+            replaced += waiting_applies
+        if kind in ("full_apply", "refresh", "preview"):
+            # a preview shows until the next apply covers the desktop
+            replaced += [j for j in self._waiting if j.command.kind == "preview"]
+        for old in replaced:
+            self._waiting.remove(old)
+            self._finish(old, "replaced")
+            old.end(REPLACED)
 
         ahead = [j for j in (self._running, *self._waiting) if j is not None]
         if ahead:
