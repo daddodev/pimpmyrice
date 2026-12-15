@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
+import yaml
 
 from pimpmyrice import commands as c
 from pimpmyrice.archives import archive_file, remove_old_archives
-from pimpmyrice.colors import Palette
+from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette
 from pimpmyrice.config_paths import (
     ARCHIVES_DIR,
     GUI_CONFIG_FILE,
@@ -494,6 +495,33 @@ async def test_share_and_export_zip_build_archives(tm: ThemeManager) -> None:
         ]
         text = archive.read("exec_share/theme.yaml").decode()
     assert "path: example.jpg" in text
+
+    # the globals a theme links go into its share file
+    tm.styles["exec_style"] = {"gaps": {"inner": 3, "outer": 2}}
+    tm.palettes["exec_palette"] = GlobalPalette(
+        name="exec_palette", **dict(palette("#123456"))
+    )
+    tm.store.save(
+        example_theme(
+            "exec_linked",
+            mode_palette=LinkPalette(from_global="exec_palette"),
+            style={"from_global": "exec_style", "gaps": {"outer": 1}},
+            mode_style={"from_global": "exec_gone"},
+        )
+    )
+    linked = await execute(tm, c.ThemeShare(theme="exec_linked"))
+    assert isinstance(linked, ArchiveResult)
+    path = archive_file(linked.id)
+    assert path is not None
+    with zipfile.ZipFile(path) as archive:
+        shared_file = yaml.safe_load(archive.read("exec_linked/theme.yaml"))
+    assert shared_file["style"] == {"gaps": {"inner": 3, "outer": 1}}
+    dark = shared_file["modes"]["dark"]
+    assert dark["palette"]["normal"]["bg"] == "#123456"
+    # a global that is gone stays linked
+    assert dark["style"] == {"from_global": "exec_gone"}
+    # the loaded theme keeps its links
+    assert tm.themes["exec_linked"].style["from_global"] == "exec_style"
 
     exported = await execute(tm, c.ThemeExportZip(theme="exec_share"))
     assert isinstance(exported, ArchiveResult)

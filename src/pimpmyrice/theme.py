@@ -1314,7 +1314,13 @@ class ThemeManager:
         archive_id, folder = new_archive_dir()
         filename = f"{theme_name}.zip"
         try:
-            await asyncio.to_thread(theme_export.share_zip, theme, folder / filename)
+            await asyncio.to_thread(
+                theme_export.share_zip,
+                theme,
+                folder / filename,
+                self.styles,
+                self.palettes,
+            )
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
