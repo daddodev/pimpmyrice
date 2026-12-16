@@ -520,7 +520,7 @@ def test_share_zip_renames_wallpapers_that_cannot_sit_together(
     outside = tmp_path / "outside"
     outside.mkdir()
     # images from outside the folder go in by their file name
-    named_like_the_manifest = outside / "theme.yaml"
+    named_like_the_manifest = outside / "Theme.yaml"
     named_like_a_folder = outside / "sub"
     for image in (inside, named_like_the_manifest, named_like_a_folder):
         shutil.copy(EXAMPLE, image)
@@ -542,14 +542,14 @@ def test_share_zip_renames_wallpapers_that_cannot_sit_together(
     share_zip(theme, dest, {}, {})
     with zipfile.ZipFile(dest) as archive:
         assert sorted(archive.namelist()) == [
+            "themes/t/Theme_2.yaml",
             "themes/t/sub/image.jpg",
             "themes/t/sub_2",
             "themes/t/theme.yaml",
-            "themes/t/theme_2.yaml",
         ]
         archive.extractall(tmp_path / "out")
     file = load_yaml(tmp_path / "out" / "themes" / "t" / "theme.yaml")
-    assert file["wallpaper"]["path"] == "theme_2.yaml"
+    assert file["wallpaper"]["path"] == "Theme_2.yaml"
     assert file["modes"]["a"]["wallpaper"]["path"] == "sub/image.jpg"
     assert file["modes"]["b"]["wallpaper"]["path"] == "sub_2"
 

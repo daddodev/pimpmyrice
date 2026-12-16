@@ -118,11 +118,13 @@ def _clashes(name: str, taken: Iterable[str]) -> bool:
     """
     Whether a .zip member named `name` cannot sit next to the `taken` ones:
     it has the name of one, or one is a file where it needs a folder, or the
-    other way round.
+    other way round. Case does not count, as when unzipping on macOS or
+    Windows.
     """
+    name = name.casefold()
     return any(
         name == other or other.startswith(f"{name}/") or name.startswith(f"{other}/")
-        for other in taken
+        for other in (t.casefold() for t in taken)
     )
 
 
