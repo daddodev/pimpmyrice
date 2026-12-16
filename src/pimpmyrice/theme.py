@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from pimpmyrice import schemas, style_files, theme_export
 from pimpmyrice import theme_utils as tutils
-from pimpmyrice.archives import new_archive_dir
+from pimpmyrice.archives import new_archive
 from pimpmyrice.changes import (
     Applied,
     BaseStyleChanged,
@@ -1220,11 +1220,10 @@ class ThemeManager:
             result.applied = await self.apply_theme(
                 saved, mode_name=mode_name, progress=progress
             )
-        except CommandFailed as e:
-            result.applied = e.result if isinstance(e.result, ApplyResult) else None
-            raise CommandFailed(str(e), result) from e
         except Exception as e:
             # the save happened, and the app has to know
+            if isinstance(e, CommandFailed) and isinstance(e.result, ApplyResult):
+                result.applied = e.result
             raise CommandFailed(str(e), result) from e
         return result
 
@@ -1337,9 +1336,8 @@ class ThemeManager:
             ArchiveResult: The archive, `<theme>.zip`.
         """
         theme = self._loaded(theme_name)
-        archive_id, folder = new_archive_dir()
         filename = f"{theme_name}.zip"
-        try:
+        with new_archive() as (archive_id, folder):
             await asyncio.to_thread(
                 theme_export.share_zip,
                 theme,
@@ -1347,20 +1345,10 @@ class ThemeManager:
                 self.styles,
                 self.palettes,
             )
-        except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
         return ArchiveResult(id=archive_id, filename=filename)
 
     async def export_theme_zip(
-        self,
-        theme_name: str,
-        mode_name: str | None = None,
-        palette_name: str | None = None,
-        styles_names: list[str] | None = None,
-        include_modules: list[str] | None = None,
-        exclude_modules: list[str] | None = None,
-        print_theme_dict: bool = False,
+        self, theme_name: str, mode_name: str | None = None, **options: Any
     ) -> ArchiveResult:
         """
         Export a theme as `export_theme` does, into a .zip to download.
@@ -1368,36 +1356,21 @@ class ThemeManager:
         Args:
             theme_name (str): Theme name.
             mode_name (str | None): Mode name. Defaults to config.
-            palette_name (str | None): Palette name. Defaults to None.
-            styles_names (list[str] | None): Styles to include.
-            include_modules (list[str] | None): Modules allowlist.
-            exclude_modules (list[str] | None): Modules denylist.
-            print_theme_dict (bool): Log generated dict. Defaults to False.
+            **options (Any): The rest of `export_theme`'s options.
 
         Returns:
             ArchiveResult: The archive, `<theme>_<mode>.zip`.
         """
-        archive_id, folder = new_archive_dir()
-        try:
-            dump_dir = await self._export(
-                theme_name,
-                folder,
-                mode_name=mode_name,
-                palette_name=palette_name,
-                styles_names=styles_names,
-                include_modules=include_modules,
-                exclude_modules=exclude_modules,
-                print_theme_dict=print_theme_dict,
+        with new_archive() as (archive_id, folder):
+            exported = await self.export_theme(
+                theme_name, folder, mode_name=mode_name, **options
             )
+            dump_dir = Path(exported.path)
             filename = f"{dump_dir.name}.zip"
             await asyncio.to_thread(
                 theme_export.zip_folder, dump_dir, folder / filename
             )
             await asyncio.to_thread(shutil.rmtree, dump_dir)
-        except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
-        log.info(f'theme "{theme_name}" exported')
         return ArchiveResult(id=archive_id, filename=filename)
 
     async def export_theme(
@@ -1427,43 +1400,14 @@ class ThemeManager:
         Returns:
             ExportResult: The directory the export wrote.
         """
-        dump_dir = await self._export(
-            theme_name,
-            out_dir,
-            mode_name=mode_name,
-            palette_name=palette_name,
-            styles_names=styles_names,
-            include_modules=include_modules,
-            exclude_modules=exclude_modules,
-            print_theme_dict=print_theme_dict,
-        )
-        log.info(f'theme "{theme_name}" exported to {dump_dir}')
-        return ExportResult(path=str(dump_dir))
-
-    async def _export(
-        self,
-        theme_name: str,
-        out_dir: Path,
-        mode_name: str | None = None,
-        palette_name: str | None = None,
-        styles_names: list[str] | None = None,
-        include_modules: list[str] | None = None,
-        exclude_modules: list[str] | None = None,
-        print_theme_dict: bool = False,
-    ) -> Path:
-        """`export_theme` without its log line: returns the folder it wrote."""
-        if theme_name not in self.themes:
-            raise not_found("theme", theme_name, self.themes)
-
-        mode_name = tutils.resolve_mode_name(
-            self.themes[theme_name], mode_name or self.config.mode
-        )
+        theme = self._loaded(theme_name)
+        mode_name = tutils.resolve_mode_name(theme, mode_name or self.config.mode)
 
         dump_dir = theme_export.new_export_dir(out_dir, theme_name, mode_name)
 
         # TODO check success
         await self._run_theme(
-            self.themes[theme_name],
+            theme,
             mode_name,
             palette_name=palette_name,
             styles_names=styles_names,
@@ -1473,15 +1417,15 @@ class ThemeManager:
             print_theme_dict=print_theme_dict,
         )
 
-        theme = self.themes[theme_name]
-
         wp = theme.modes[mode_name].wallpaper
         if not wp:
             # should not happen
             raise Exception("wallpaper not found")
 
         theme_export.finish_export(dump_dir, theme_name, mode_name, wp.path)
-        return dump_dir
+
+        log.info(f'theme "{theme_name}" exported to {dump_dir}')
+        return ExportResult(path=str(dump_dir))
 
     async def install_module(self, source: str) -> None:
         """

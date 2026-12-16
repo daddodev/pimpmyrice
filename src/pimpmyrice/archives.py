@@ -12,6 +12,8 @@ import re
 import secrets
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from pimpmyrice.config_paths import ARCHIVES_DIR
@@ -22,18 +24,24 @@ _MAX_AGE = 3600
 _ID = re.compile(r"[0-9a-f]{32}")
 
 
-def new_archive_dir() -> tuple[str, Path]:
+@contextmanager
+def new_archive() -> Iterator[tuple[str, Path]]:
     """
-    Make the folder for a new archive, after removing the old ones.
+    Make the folder for a new archive, after removing the old ones. The
+    folder goes again when the block fails.
 
-    Returns:
+    Yields:
         tuple[str, Path]: The archive's id and its empty folder.
     """
     remove_old_archives()
     archive_id = secrets.token_hex(16)
     folder = ARCHIVES_DIR / archive_id
     folder.mkdir(parents=True)
-    return archive_id, folder
+    try:
+        yield archive_id, folder
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
 
 
 def archive_file(archive_id: str) -> Path | None:
@@ -41,7 +49,7 @@ def archive_file(archive_id: str) -> Path | None:
     The .zip of an archive.
 
     Args:
-        archive_id (str): The id `new_archive_dir` returned.
+        archive_id (str): The id `new_archive` gave.
 
     Returns:
         Path | None: The file, or None when the id is malformed or the
