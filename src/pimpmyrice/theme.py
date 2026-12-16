@@ -50,6 +50,7 @@ from pimpmyrice.results import (
     NameListResult,
     PalettesResult,
     SchemaResult,
+    StylesResult,
     ThemeDictResult,
     ThemeFileResult,
     ThemeFiltersResult,
@@ -1000,6 +1001,110 @@ class ThemeManager:
             NameListResult: The styles, sorted.
         """
         return NameListResult(of="style", names=sorted(self.styles))
+
+    async def get_styles(self, names: list[str]) -> StylesResult:
+        """
+        Return global styles, colors as hex.
+
+        Args:
+            names (list[str]): Style names, or empty for every style.
+
+        Returns:
+            StylesResult: The styles, sorted by name.
+        """
+        for name in names:
+            if name not in self.styles:
+                raise not_found("style", name, self.styles)
+        return StylesResult(
+            styles={
+                name: dump_style(style)
+                for name, style in sorted(self.styles.items())
+                if not names or name in names
+            }
+        )
+
+    async def get_palettes(self, names: list[str]) -> PalettesResult:
+        """
+        Return global palettes in their JSON form.
+
+        Args:
+            names (list[str]): Palette names, or empty for every palette.
+
+        Returns:
+            PalettesResult: The palettes, sorted by name.
+        """
+        for name in names:
+            if name not in self.palettes:
+                raise not_found("palette", name, self.palettes)
+        return PalettesResult(
+            palettes={
+                name: palette.model_dump(mode="json", exclude={"name"})
+                for name, palette in sorted(self.palettes.items())
+                if not names or name in names
+            }
+        )
+
+    async def save_global(
+        self,
+        kind: Literal["style", "palette"],
+        name: str,
+        content: dict[str, Any],
+        progress: ProgressSink = no_progress,
+    ) -> None:
+        """
+        Write `styles/<name>.yaml` or `palettes/<name>.yaml`, new or over the
+        old one, and apply the current theme when it links the global.
+
+        Args:
+            kind (Literal["style", "palette"]): Which kind of global.
+            name (str): Its name, the file's stem.
+            content (dict[str, Any]): The style, or a full palette.
+            progress (ProgressSink): Gets each module's progress.
+
+        Returns:
+            None
+        """
+        if kind == "palette":
+            try:
+                content = Palette.model_validate(content).model_dump(mode="json")
+            except ValidationError as e:
+                raise Exception(f"invalid palette: {validation_message(e)}") from e
+        directory = STYLES_DIR if kind == "style" else PALETTES_DIR
+        save_yaml(child_path(directory, name, ".yaml"), content)
+        # reading the file back makes memory match the disk, so the
+        # watcher finds nothing to reload
+        reload = self.reload_style if kind == "style" else self.reload_palette
+        changed = reload(name)
+        log.info(f'{kind} "{name}" saved')
+        if changed and self.uses_global(kind, name):
+            await self.apply_theme(progress=progress)
+
+    async def delete_global(self, kind: Literal["style", "palette"], name: str) -> None:
+        """
+        Delete a global style or palette that no theme links.
+
+        Args:
+            kind (Literal["style", "palette"]): Which kind of global.
+            name (str): Its name.
+
+        Returns:
+            None
+        """
+        loaded = self.styles if kind == "style" else self.palettes
+        if name not in loaded:
+            raise not_found(kind, name, loaded)
+        users = sorted(
+            theme.name
+            for theme in self.themes.values()
+            if any(self.uses_global(kind, name, theme.name, m) for m in theme.modes)
+        )
+        if users:
+            raise Exception(f'{kind} "{name}" is used by {", ".join(users)}')
+        directory = STYLES_DIR if kind == "style" else PALETTES_DIR
+        child_path(directory, name, ".yaml").unlink(missing_ok=True)
+        reload = self.reload_style if kind == "style" else self.reload_palette
+        reload(name)
+        log.info(f'{kind} "{name}" deleted')
 
     def palette_for(
         self,

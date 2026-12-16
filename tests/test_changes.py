@@ -19,7 +19,7 @@ from pimpmyrice.changes import (
     ThemeFiltersChanged,
     ThemeSaved,
 )
-from pimpmyrice.colors import Color
+from pimpmyrice.colors import Color, LinkPalette
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     MODULES_DIR,
@@ -214,6 +214,44 @@ async def test_style_changes_apply_the_current_theme(
     await tm.save_base_style({**load_yaml(BASE_STYLE_FILE), "chg_key": 1})
     assert changes.take() == [BaseStyleChanged(), applied("chg_style", [])]
     assert tm.base_style["chg_key"] == 1
+
+
+@pytest.mark.asyncio
+async def test_global_saves_apply_the_current_theme_that_links_them(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(
+        example_theme(
+            "chg_glob",
+            mode_palette=LinkPalette(from_global="chg_glob"),
+            style={"from_global": "chg_glob"},
+        )
+    )
+    await only_module(tm, "chg_glob_mod")
+    try:
+        await tm.save_global("palette", "chg_glob", palette().model_dump(mode="json"))
+        tm.config_file.save_theme_and_mode("chg_glob", "dark")
+        changes.take()
+
+        await tm.save_global("style", "chg_glob", {"accent": "#ff0000"})
+        assert changes.take() == [StylesChanged(), applied("chg_glob", [])]
+        # the same content changes nothing, and applies nothing
+        await tm.save_global("style", "chg_glob", {"accent": "#ff0000"})
+        assert changes.take() == []
+
+        await tm.save_global("palette", "chg_glob", palette().model_dump(mode="json"))
+        assert changes.take() == []
+        await tm.save_global("style", "chg_unused", {})
+        assert changes.take() == [StylesChanged()]
+        await tm.delete_global("style", "chg_unused")
+        assert changes.take() == [StylesChanged()]
+    finally:
+        for file in (
+            STYLES_DIR / "chg_glob.yaml",
+            STYLES_DIR / "chg_unused.yaml",
+            PALETTES_DIR / "chg_glob.yaml",
+        ):
+            file.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio

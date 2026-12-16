@@ -162,6 +162,54 @@ class PaletteList(_Read):
     command: Literal["palette list"] = "palette list"
 
 
+class StyleGet(_Read):
+    command: Literal["style get"] = "style get"
+    # every global style when empty
+    names: list[str] = []
+
+
+class StyleSet(_Command):
+    """
+    Write a global style, new or over the old one, and apply the current
+    theme when it links the style.
+    """
+
+    command: Literal["style set"] = "style set"
+    name: str
+    style: dict[str, Any]
+
+
+class StyleDelete(_Command):
+    """Delete a global style that no theme links."""
+
+    command: Literal["style delete"] = "style delete"
+    name: str
+
+
+class PaletteGet(_Read):
+    command: Literal["palette get"] = "palette get"
+    # every global palette when empty
+    names: list[str] = []
+
+
+class PaletteSet(_Command):
+    """
+    Write a global palette, new or over the old one, and apply the current
+    theme when it links the palette.
+    """
+
+    command: Literal["palette set"] = "palette set"
+    name: str
+    palette: PaletteJson
+
+
+class PaletteDelete(_Command):
+    """Delete a global palette that no theme links."""
+
+    command: Literal["palette delete"] = "palette delete"
+    name: str
+
+
 class TagsAdd(_Command):
     command: Literal["tags add"] = "tags add"
     themes: list[str]
@@ -409,6 +457,12 @@ type Command = Annotated[
     | ModeList
     | StyleList
     | PaletteList
+    | StyleGet
+    | StyleSet
+    | StyleDelete
+    | PaletteGet
+    | PaletteSet
+    | PaletteDelete
     | TagsAdd
     | TagsRemove
     | TagsList
