@@ -209,15 +209,17 @@ def list_fonts() -> tuple[list[str], list[str]]:
     return list(all_families), list(mono_families)
 
 
-def generate_theme_json_schema(tm: ThemeManager) -> None:
+def style_json_schema(tm: ThemeManager) -> dict[str, Any]:
     """
-    Generate and save the JSON Schema for Theme files.
+    The JSON Schema of a style: the base style's keys, each optional, plus
+    an entry per installed module under `modules_styles` when the base style
+    has that dict.
 
     Args:
-        tm (ThemeManager): Theme manager to gather tags and module styles.
+        tm (ThemeManager): Theme manager with the base style and modules.
 
     Returns:
-        None
+        dict[str, Any]: The schema.
     """
     base_style = deepcopy(tm.base_style)
 
@@ -228,7 +230,23 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
 
     style_model = create_dynamic_model("Style", base_style)
     style_schema = style_model.model_json_schema()
+    style_schema["required"] = []
+    return style_schema
 
+
+def theme_json_schema(tm: ThemeManager) -> dict[str, Any]:
+    """
+    The JSON Schema of theme.yaml: the `Theme` model with the style schema,
+    the known tags and, when the base style has `font.normal` or
+    `font.mono`, the installed font families.
+
+    Args:
+        tm (ThemeManager): Theme manager to gather tags and module styles.
+
+    Returns:
+        dict[str, Any]: The schema.
+    """
+    style_schema = style_json_schema(tm)
     theme_schema = Theme.model_json_schema()
 
     tags_schema = {
@@ -251,8 +269,6 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
     theme_schema["properties"]["tags"] = tags_schema
 
     theme_schema["$defs"] = {**theme_schema["$defs"], **style_schema.pop("$defs", {})}
-    style_schema["required"] = []
-
     theme_schema["$defs"]["Style"] = style_schema
 
     theme_schema["$defs"]["Mode"]["properties"]["style"] = {"$ref": "#/$defs/Style"}
@@ -280,11 +296,25 @@ def generate_theme_json_schema(tm: ThemeManager) -> None:
                 "default": "",
             }
 
-    theme_schema["properties"].pop("name")
-    theme_schema["properties"].pop("path")
+    # the folder gives these, and theme.yaml never holds them
+    for key in ("name", "path", "last_modified"):
+        theme_schema["properties"].pop(key)
     theme_schema["required"].remove("name")
     theme_schema["required"].remove("path")
+    return theme_schema
 
+
+def generate_theme_json_schema(tm: ThemeManager) -> None:
+    """
+    Generate and save the JSON Schema for Theme files.
+
+    Args:
+        tm (ThemeManager): Theme manager to gather tags and module styles.
+
+    Returns:
+        None
+    """
+    theme_schema = theme_json_schema(tm)
     schema_path = JSON_SCHEMA_DIR / "theme.json"
     save_json(schema_path, theme_schema)
 

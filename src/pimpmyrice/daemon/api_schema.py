@@ -43,6 +43,8 @@ with the image, its `ETag` and `Last-Modified`, or with 304 and no body when \
 `If-None-Match` names its `ETag`.
 - `POST /v1/uploads` takes a raw `image/*` body up to 50 MB and answers 201 \
 with an `upload`.
+- `GET /v1/archives/{id}` answers with the .zip of an `archive` result, as \
+an attachment named after its `filename`, for an hour after the command.
 - `POST /v1/shutdown` takes no body and answers 202 with none. The daemon \
 then exits as it does on SIGTERM: it ends the waiting commands and the \
 running one, with its module commands. `pimp daemon stop` sends it on \

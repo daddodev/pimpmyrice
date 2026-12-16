@@ -1,3 +1,4 @@
+import os
 import shutil
 import stat
 from typing import Iterator
@@ -12,6 +13,7 @@ from pimpmyrice.changes import (
     ModuleDeleted,
     ModuleSaved,
     PalettesChanged,
+    Previewed,
     StylesChanged,
     ThemeDeleted,
     ThemeFiltersChanged,
@@ -29,6 +31,7 @@ from pimpmyrice.config_paths import (
 )
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.results import ThemeUpdateResult
 from pimpmyrice.theme import ThemeManager
 from pimpmyrice.theme_filters import ThemeFilter
 from tests.helpers import example_theme, palette, write_module
@@ -423,3 +426,144 @@ def test_dumping_a_theme_writes_no_thumbnail(tm: ThemeManager) -> None:
     assert not (THUMBNAILS_DIR / "chg_thumb").exists()
     # templates can still ask for one
     assert theme.wallpaper.thumb.is_file()
+
+
+@pytest.mark.asyncio
+async def test_update_saves_theme_file_content(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_edit", tags={"a"}))
+    await tm.save_theme(example_theme("chg_taken"))
+    read = await tm.get_theme_file("chg_edit")
+    file = read.file
+    file["tags"] = ["b"]
+    file["modes"]["dark"]["palette"]["normal"]["bg"] = "#123456"
+    file["wallpaper"]["focus"] = {"x": "30%", "y": "60%"}
+    changes.take()
+
+    result = await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+
+    assert result == ThemeUpdateResult(name="chg_edit")
+    assert changes.take() == [ThemeSaved(name="chg_edit")]
+    saved = load_yaml(THEMES_DIR / "chg_edit" / "theme.yaml")
+    assert saved["tags"] == ["b"]
+    assert saved["wallpaper"] == {
+        "path": "example.jpg",
+        "focus": {"x": "30%", "y": "60%"},
+    }
+    assert saved["modes"]["dark"]["palette"]["normal"]["bg"] == "#123456"
+
+    # an edit that started before the last save
+    with pytest.raises(Exception, match='^theme "chg_edit" changed since it was read'):
+        await tm.update_theme("chg_edit", file, last_modified=read.last_modified - 1)
+    # or before a save by another program, which the watcher has not seen
+    read = await tm.get_theme_file("chg_edit")
+    theme_yaml = THEMES_DIR / "chg_edit" / "theme.yaml"
+    save_yaml(theme_yaml, {**read.file, "tags": ["outside"]})
+    later = read.last_modified / 1000 + 5
+    os.utime(theme_yaml, (later, later))
+    with pytest.raises(Exception, match="changed since it was read"):
+        await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+    assert load_yaml(theme_yaml)["tags"] == ["outside"]
+    # reading again gets that save, and its mtime, and leaves the reload
+    # and its report to the watcher
+    read = await tm.get_theme_file("chg_edit")
+    assert read.file["tags"] == ["outside"]
+    assert tm.themes["chg_edit"].tags == {"b"}
+    assert changes.take() == []
+    assert tm.reload_theme("chg_edit")
+    assert changes.take() == [ThemeSaved(name="chg_edit")]
+    # a touch changes only the mtime, which the next read returns
+    os.utime(theme_yaml, (later + 5, later + 5))
+    read = await tm.get_theme_file("chg_edit")
+    assert read.last_modified == (later + 5) * 1000
+    await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+    assert load_yaml(theme_yaml)["tags"] == ["b"]
+    # reading a file in pre-0.5.0 syntax rewrites it, and returns the
+    # rewritten file's mtime
+    save_yaml(theme_yaml, {**file, "style": {"bar": {"bg": "$primary.bg"}}})
+    os.utime(theme_yaml, (later - 1000, later - 1000))
+    read = await tm.get_theme_file("chg_edit")
+    assert read.file["style"] == {"bar": {"bg": "{{primary.bg}}"}}
+    assert read.last_modified == os.path.getmtime(theme_yaml) * 1000
+    await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
+    changes.take()
+    with pytest.raises(Exception, match='^a theme named "chg_taken" already exists'):
+        await tm.update_theme("chg_edit", file, new_name="CHG_taken")
+    with pytest.raises(Exception, match="^a theme needs at least one mode"):
+        await tm.update_theme("chg_edit", {**file, "modes": {}})
+    with pytest.raises(Exception, match=r"^modes\.dark\.palette\.term: "):
+        bad = load_yaml(THEMES_DIR / "chg_edit" / "theme.yaml")
+        del bad["modes"]["dark"]["palette"]["term"]
+        await tm.update_theme("chg_edit", bad)
+    assert changes.take() == []
+
+    renamed = await tm.update_theme("chg_edit", file, new_name="Chg Renamed")
+    assert renamed.name == "chg_renamed"
+    assert changes.take() == [
+        ThemeDeleted(name="chg_edit"),
+        ThemeSaved(name="chg_renamed"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_update_applies_when_asked_and_reports_the_save_on_failure(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_save_apply"))
+    await only_module(tm, "chg_save_apply_mod")
+    file = (await tm.get_theme_file("chg_save_apply")).file
+    changes.take()
+
+    result = await tm.update_theme("chg_save_apply", file, apply=True)
+
+    assert result.applied is not None and result.applied.theme == "chg_save_apply"
+    assert tm.config.theme == "chg_save_apply"
+    assert [type(c) for c in changes.take()] == [ThemeSaved, ConfigChanged, Applied]
+
+    tm.mm.load_module(write_module("chg_save_apply_boom", "boom"))
+    await tm.mm.set_enabled("chg_save_apply_mod", False)
+    with pytest.raises(CommandFailed) as raised:
+        await tm.update_theme("chg_save_apply", file, new_name="chg_saved", apply=True)
+    failed = raised.value.result
+    assert isinstance(failed, ThemeUpdateResult) and failed.name == "chg_saved"
+    assert failed.applied is not None and failed.applied.failed
+    assert "chg_saved" in tm.themes
+
+
+@pytest.mark.asyncio
+async def test_preview_applies_unsaved_content_without_saving(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_preview"))
+    await tm.save_theme(example_theme("chg_current"))
+    await only_module(tm, "chg_preview_mod")
+    await tm.apply_theme("chg_current")
+    theme_file = THEMES_DIR / "chg_preview" / "theme.yaml"
+    before = theme_file.read_bytes()
+    file = (await tm.get_theme_file("chg_preview")).file
+    file["modes"]["dark"]["palette"]["normal"]["bg"] = "#123456"
+    changes.take()
+
+    result = await tm.preview_theme("chg_preview", file)
+
+    assert (result.theme, result.mode) == ("chg_preview", "dark")
+    assert [(m.name, m.status) for m in result.modules] == [
+        ("chg_preview_mod", "finished")
+    ]
+    expected = palette()
+    expected.normal.bg = Color("#123456")
+    # no `applied` and no `config_changed`: the current theme stays
+    assert changes.take() == [
+        Previewed(theme="chg_preview", mode="dark", palette=expected)
+    ]
+    assert tm.config.theme == "chg_current"
+    assert theme_file.read_bytes() == before
+    assert tm.themes["chg_preview"].modes["dark"].palette == palette()
+
+    with pytest.raises(Exception, match='^mode "light" not found'):
+        await tm.preview_theme("chg_preview", file, "light")
+    file["wallpaper"]["path"] = "gone.png"
+    with pytest.raises(FileNotFoundError, match="gone.png"):
+        await tm.preview_theme("chg_preview", file)
+    assert changes.take() == []

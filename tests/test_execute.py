@@ -1,18 +1,35 @@
 import json
+import os
 import shutil
+import time
+import zipfile
 from pathlib import Path
 from typing import Iterator
 
 import pytest
+import yaml
+from PIL import Image
 
 from pimpmyrice import commands as c
-from pimpmyrice.config_paths import GUI_CONFIG_FILE, MODULES_DIR, THEME_FILTERS_FILE
+from pimpmyrice.archives import archive_file, remove_old_archives
+from pimpmyrice.color_extract import extract_colors
+from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.config_paths import (
+    ARCHIVES_DIR,
+    GUI_CONFIG_FILE,
+    MODULES_DIR,
+    PALETTES_DIR,
+    STYLES_DIR,
+    THEME_FILTERS_FILE,
+    THEMES_DIR,
+)
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
-from pimpmyrice.files import create_config_dirs, load_yaml
+from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
+    ArchiveResult,
     BaseStyleResult,
     ConfigResult,
     GenResult,
@@ -21,14 +38,20 @@ from pimpmyrice.results import (
     ModuleListResult,
     ModulesResult,
     NameListResult,
+    PaletteResult,
+    PalettesResult,
+    SchemaResult,
     ThemeDictResult,
+    ThemeFileResult,
     ThemeFiltersResult,
     ThemeListResult,
     ThemeShowResult,
     ThemesResult,
 )
 from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_export import share_zip
 from pimpmyrice.theme_filters import ThemeFilter
+from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
 from tests.helpers import EXAMPLE, example_theme, palette, write_module
 
 
@@ -344,8 +367,14 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.GuiConfigGet(),
         c.ThemeDict(),
         c.FiltersGet(),
+        c.ThemeFileGet(theme="t"),
+        c.PaletteGenerate(theme="t"),
+        c.PaletteAdjust(palette={}),
+        c.SchemaGet(name="theme"),
+        c.ThemeShare(theme="t"),
     ]
     assert {command.kind for command in reads} == {"read"}
+    assert c.ThemePreview(theme="t", file={}).kind == "preview"
 
     full_applies = [c.ThemeSet(theme="t", palette="p"), c.Random()]
     assert {command.kind for command in full_applies} == {"full_apply"}
@@ -365,8 +394,248 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.BaseStyleSet(style={}),
         c.ThemeStyleSet(theme="t", style={}),
         c.FiltersSet(),
+        c.ThemeUpdate(theme="t", file={}, apply=True),
+        c.ThemeExportZip(theme="t"),
     ]
     assert {command.kind for command in writes} == {"write"}
 
     # kind is not a field, so it stays out of the JSON a client sends
     assert "kind" not in c.ThemeSet(theme="t").model_dump()
+
+
+@pytest.mark.asyncio
+async def test_theme_file_keeps_an_outside_wallpaper_absolute(
+    tm: ThemeManager,
+) -> None:
+    tm.store.save(example_theme("exec_file"))
+    theme_file = THEMES_DIR / "exec_file" / "theme.yaml"
+
+    read = await execute(tm, c.ThemeFileGet(theme="exec_file"))
+    assert isinstance(read, ThemeFileResult)
+    assert read.file == load_yaml(theme_file)
+    assert read.last_modified == tm.themes["exec_file"].last_modified
+
+    # a hand-written theme.yaml can name an image anywhere
+    save_yaml(theme_file, {**read.file, "wallpaper": {"path": str(EXAMPLE)}})
+    tm.store.reload("exec_file")
+    read = await execute(tm, c.ThemeFileGet(theme="exec_file"))
+    assert isinstance(read, ThemeFileResult)
+    assert read.file["wallpaper"] == {"path": str(EXAMPLE)}
+
+    # saving that content copies the image in
+    await execute(tm, c.ThemeUpdate(theme="exec_file", file=read.file))
+    assert load_yaml(theme_file)["wallpaper"] == {"path": "example.jpg"}
+
+
+@pytest.mark.asyncio
+async def test_palette_reads_generate_and_adjust(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_palettes"))
+
+    generated = await execute(tm, c.PaletteGenerate(theme="exec_palettes"))
+    assert isinstance(generated, PalettesResult)
+    assert {"dark", "light"} <= set(generated.palettes)
+    Palette.model_validate(generated.palettes["dark"])
+    with pytest.raises(Exception, match='^mode "lihgt" not found'):
+        await execute(tm, c.PaletteGenerate(theme="exec_palettes", mode="lihgt"))
+
+    async def adjusted(color: str, **shift: float) -> str:
+        red = palette(color).model_dump(mode="json")
+        command = c.PaletteAdjust.model_validate({"palette": red, **shift})
+        result = await execute(tm, command)
+        assert isinstance(result, PaletteResult)
+        bg: str = result.palette["normal"]["bg"]
+        return bg
+
+    assert await adjusted("#ff0000") == "#ff0000"
+    assert await adjusted("#ff0000", hue=120) == "#00ff00"
+    assert await adjusted("#ff0000", hue=-120) == "#0000ff"
+    # grey stays grey, whatever the hue and saturation
+    assert await adjusted("#808080", hue=90, saturation=100) == "#808080"
+    assert await adjusted("#ff0000", saturation=-100) == "#808080"
+    assert await adjusted("#000000", lightness=100) == "#ffffff"
+    assert await adjusted("#000000", contrast=-100) == "#808080"
+    assert await adjusted("#404040", contrast=100) == "#000000"
+    # translucent colors keep their alpha
+    assert await adjusted("#ff000080", hue=120) == "#00ff0080"
+
+    with pytest.raises(
+        Exception, match=r"^invalid palette: term\.color0: Field required"
+    ):
+        await execute(tm, c.PaletteAdjust(palette={"term": {}}, hue=10))
+
+
+@pytest.mark.asyncio
+async def test_palette_generate_runs_every_generator_when_extraction_fails(
+    tm: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tm.store.save(example_theme("exec_extract"))
+
+    def broken(_: Path) -> None:
+        raise ValueError("cannot read the image")
+
+    async def fixed(_: Path) -> Palette:
+        return palette("#123456")
+
+    async def failing(_: Path) -> Palette:
+        raise ValueError("no colors")
+
+    monkeypatch.setattr("pimpmyrice.theme.extract_colors", broken)
+    monkeypatch.setattr(tm, "palette_generators", {"f": fixed, "x": failing})
+    generated = await execute(tm, c.PaletteGenerate(theme="exec_extract"))
+    assert isinstance(generated, PalettesResult)
+    assert set(generated.palettes) == {"f"}
+
+
+def test_extract_colors_reads_an_image_one_pixel_high(tmp_path: Path) -> None:
+    thin = tmp_path / "thin.png"
+    Image.new("RGB", (1000, 1), "#ff0000").save(thin)
+    assert {str(color) for color, _ in extract_colors(thin)} == {"#ff0000"}
+
+
+@pytest.mark.asyncio
+async def test_schema_get_describes_theme_yaml_and_styles(tm: ThemeManager) -> None:
+    theme = await execute(tm, c.SchemaGet(name="theme"))
+    assert isinstance(theme, SchemaResult)
+    assert set(theme.json_schema["properties"]) == {
+        "wallpaper",
+        "modes",
+        "style",
+        "tags",
+    }
+    assert theme.json_schema["required"] == ["wallpaper"]
+    assert "Style" in theme.json_schema["$defs"]
+
+    style = await execute(tm, c.SchemaGet(name="style"))
+    assert isinstance(style, SchemaResult)
+    assert set(style.json_schema["properties"]) == set(tm.base_style)
+    assert style.json_schema["required"] == []
+
+
+def test_share_zip_renames_wallpapers_that_cannot_sit_together(
+    tmp_path: Path,
+) -> None:
+    theme_dir = tmp_path / "t"
+    (theme_dir / "sub").mkdir(parents=True)
+    inside = theme_dir / "sub" / "image.jpg"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # images from outside the folder go in by their file name
+    named_like_the_manifest = outside / "Theme.yaml"
+    named_like_a_folder = outside / "sub"
+    for image in (inside, named_like_the_manifest, named_like_a_folder):
+        shutil.copy(EXAMPLE, image)
+    theme = Theme(
+        path=theme_dir,
+        name="t",
+        wallpaper=Wallpaper(path=named_like_the_manifest),
+        modes={
+            "a": Mode(name="a", palette=palette(), wallpaper=Wallpaper(path=inside)),
+            "b": Mode(
+                name="b",
+                palette=palette(),
+                wallpaper=Wallpaper(path=named_like_a_folder),
+            ),
+        },
+    )
+
+    dest = tmp_path / "t.zip"
+    share_zip(theme, dest, {}, {})
+    with zipfile.ZipFile(dest) as archive:
+        assert sorted(archive.namelist()) == [
+            "themes/t/Theme_2.yaml",
+            "themes/t/sub/image.jpg",
+            "themes/t/sub_2",
+            "themes/t/theme.yaml",
+        ]
+        archive.extractall(tmp_path / "out")
+    file = load_yaml(tmp_path / "out" / "themes" / "t" / "theme.yaml")
+    assert file["wallpaper"]["path"] == "Theme_2.yaml"
+    assert file["modes"]["a"]["wallpaper"]["path"] == "sub/image.jpg"
+    assert file["modes"]["b"]["wallpaper"]["path"] == "sub_2"
+
+
+@pytest.mark.asyncio
+async def test_share_and_export_zip_build_archives(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_share"))
+    # an export needs a module; its python action does not run on export
+    add_module(tm, "exec_share_mod", "ok")
+
+    shared = await execute(tm, c.ThemeShare(theme="exec_share"))
+    assert isinstance(shared, ArchiveResult)
+    assert shared.filename == "exec_share.zip"
+    path = archive_file(shared.id)
+    assert path is not None and path.name == shared.filename
+    with zipfile.ZipFile(path) as archive:
+        assert sorted(archive.namelist()) == [
+            "themes/exec_share/example.jpg",
+            "themes/exec_share/theme.yaml",
+        ]
+        text = archive.read("themes/exec_share/theme.yaml").decode()
+    assert "path: example.jpg" in text
+
+    # the global files a theme links go in as they are, next to the theme
+    style_file = STYLES_DIR / "exec_style.yaml"
+    palette_file = PALETTES_DIR / "exec_palette.yaml"
+    style_file.write_text("# kept\ngaps: {inner: 3}\n")
+    save_yaml(palette_file, palette("#123456").model_dump(mode="json"))
+    try:
+        tm.reload_style("exec_style")
+        tm.reload_palette("exec_palette")
+        tm.store.save(
+            example_theme(
+                "exec_linked",
+                mode_palette=LinkPalette(from_global="exec_palette"),
+                style={"from_global": "exec_style", "gaps": {"outer": 1}},
+                mode_style={"from_global": "exec_gone"},
+            )
+        )
+        linked = await execute(tm, c.ThemeShare(theme="exec_linked"))
+        assert isinstance(linked, ArchiveResult)
+        path = archive_file(linked.id)
+        assert path is not None
+        with zipfile.ZipFile(path) as archive:
+            assert sorted(archive.namelist()) == [
+                "palettes/exec_palette.yaml",
+                "styles/exec_style.yaml",
+                "themes/exec_linked/example.jpg",
+                "themes/exec_linked/theme.yaml",
+            ]
+            assert archive.read("styles/exec_style.yaml") == style_file.read_bytes()
+            shared_file = yaml.safe_load(archive.read("themes/exec_linked/theme.yaml"))
+        # theme.yaml keeps its links, the missing global's too
+        assert shared_file["style"] == {
+            "from_global": "exec_style",
+            "gaps": {"outer": 1},
+        }
+        dark = shared_file["modes"]["dark"]
+        assert dark["palette"] == {"from_global": "exec_palette"}
+        assert dark["style"] == {"from_global": "exec_gone"}
+    finally:
+        style_file.unlink()
+        palette_file.unlink()
+
+    exported = await execute(tm, c.ThemeExportZip(theme="exec_share"))
+    assert isinstance(exported, ArchiveResult)
+    assert exported.filename == "exec_share_dark.zip"
+    path = archive_file(exported.id)
+    assert path is not None
+    # the export folder went once packed
+    assert list(path.parent.iterdir()) == [path]
+    with zipfile.ZipFile(path) as archive:
+        assert sorted(archive.namelist()) == [
+            "exec_share_dark/README.md",
+            "exec_share_dark/example.jpg",
+        ]
+
+    assert archive_file("not-an-id") is None
+    assert archive_file("0" * 32) is None
+    # an hour later, it no longer downloads, and the next archive removes it
+    hour_ago = time.time() - 3601
+    os.utime(path.parent, (hour_ago, hour_ago))
+    assert archive_file(exported.id) is None
+    assert path.is_file()
+    remove_old_archives()
+    assert not path.exists()
+    assert archive_file(exported.id) is None
+    assert archive_file(shared.id) is not None
+    shutil.rmtree(ARCHIVES_DIR)

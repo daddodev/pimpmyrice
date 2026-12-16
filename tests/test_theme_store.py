@@ -5,8 +5,8 @@ import pytest
 
 from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
 from pimpmyrice.files import create_config_dirs, load_yaml
-from pimpmyrice.theme_store import ThemeStore, read_theme
-from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
+from pimpmyrice.theme_store import ThemeStore, dump_theme, read_theme, theme_from_file
+from pimpmyrice.theme_utils import Mode, Theme, ThemeFile, Wallpaper
 from tests.helpers import EXAMPLE, example_theme, palette
 
 
@@ -111,3 +111,55 @@ def test_a_save_with_a_missing_wallpaper_changes_nothing(
 
     assert not (THEMES_DIR / "store_missing").exists()
     assert theme.name == "store_missing"
+
+
+def test_theme_file_describes_what_dump_theme_writes() -> None:
+    # the JSON Schema of theme.yaml content comes from ThemeFile
+    derived = {"name", "path", "last_modified"}
+    assert set(ThemeFile.model_fields) == set(Theme.model_fields) - derived
+
+
+def test_theme_from_file_reads_dump_theme_content(tmp_path: Path) -> None:
+    theme = full_theme("store_from_file", tmp_path / "light.png")
+    theme.path = EXAMPLE.parent
+    file = dump_theme(theme)
+
+    read = theme_from_file(file, EXAMPLE.parent, "store_from_file")
+    assert dump_theme(read) == file
+    assert read.modes["dark"].wallpaper is read.wallpaper
+    # the folder gives these, and the content stays as it was
+    named = theme_from_file({**file, "name": "x", "path": "/y"}, EXAMPLE.parent, "z")
+    assert (named.name, named.path) == ("z", EXAMPLE.parent)
+    assert "name" not in file
+
+    # a mode wallpaper of null shares the theme's
+    file["modes"]["light"]["wallpaper"] = None
+    read = theme_from_file(file, EXAMPLE.parent, "store_from_file")
+    assert read.modes["light"].wallpaper is read.wallpaper
+
+    with pytest.raises(Exception, match="^wallpaper: field required"):
+        theme_from_file({"modes": {}}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match="^wallpaper must be a file name or a dict"):
+        theme_from_file({"wallpaper": {"mode": "fit"}}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^wallpaper\.focus\.x: "):
+        bad_focus = {"path": "example.jpg", "focus": {"x": "101%", "y": "50%"}}
+        theme_from_file({**file, "wallpaper": bad_focus}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^modes\.light\.wallpaper\.focus\.x: "):
+        light = {**file["modes"]["light"], "wallpaper": bad_focus}
+        modes = {**file["modes"], "light": light}
+        theme_from_file({**file, "modes": modes}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^modes\.light\.wallpaper must be a file"):
+        modes = {**file["modes"], "light": {**light, "wallpaper": 5}}
+        theme_from_file({**file, "modes": modes}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^modes\.dark: "):
+        theme_from_file({**file, "modes": {"dark": 5}}, EXAMPLE.parent, "t")
+    bad_color = dump_theme(theme)
+    bad_color["modes"]["dark"]["palette"]["term"]["color3"] = "nope"
+    with pytest.raises(Exception, match=r"^modes\.dark\.palette\.term\.color3: "):
+        theme_from_file(bad_color, EXAMPLE.parent, "t")
+
+
+def test_dump_theme_keeps_an_outside_wallpaper_absolute(tmp_path: Path) -> None:
+    theme = example_theme("store_outside")
+    theme.path = tmp_path
+    assert dump_theme(theme)["wallpaper"] == {"path": str(EXAMPLE)}

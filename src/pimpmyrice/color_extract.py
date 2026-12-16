@@ -88,7 +88,9 @@ def extract_colors(
 
     width, height = img.size
     resize_factor = resize_to_size / max(width, height)
-    new_width, new_height = (int(width * resize_factor), int(height * resize_factor))
+    # a side shorter than a pixel, as in a 1000x1 image, cannot resize
+    new_width = max(1, int(width * resize_factor))
+    new_height = max(1, int(height * resize_factor))
     img = img.resize((new_width, new_height))
 
     img_array: NDArray[np.uint8] = np.array(img)

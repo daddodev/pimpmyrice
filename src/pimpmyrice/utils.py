@@ -12,12 +12,15 @@ import time
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 import psutil
 from typing_extensions import TypeVar
 
 from pimpmyrice.config_paths import THEMES_DIR, THUMBNAILS_DIR
+
+if TYPE_CHECKING:
+    from pydantic import ValidationError
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +53,25 @@ def closest_name(name: str, names: Iterable[str]) -> str | None:
     """
     close = difflib.get_close_matches(name, list(names), n=1, cutoff=0.6)
     return close[0] if close else None
+
+
+def validation_message(error: ValidationError) -> str:
+    """
+    The first error of a pydantic validation, without pydantic's framing,
+    for a short error line.
+
+    Args:
+        error (ValidationError): The error.
+
+    Returns:
+        str: Its first message, after the dotted location of the value.
+    """
+    first = error.errors()[0]
+    # a validator's own message, without pydantic's "Value error, " prefix
+    cause = first.get("ctx", {}).get("error")
+    message = str(cause) if cause else first["msg"]
+    location = ".".join(str(part) for part in first["loc"])
+    return f"{location}: {message}" if location else message
 
 
 def not_found(

@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default base style sets `style` and `weight` for `font.normal` and `font.mono`, which the starter templates read
 - Commands for the app on the daemon's `/v1/command`, without a `pimp` subcommand: `theme get`, `module get`, `config get`, `base style get` and `gui config get` return themes, modules, the config, the base style and `gui_config.json` as the pimp-gui module wrote it. `base style set` saves the base style and applies the current theme, and `theme style set` saves a theme's style and applies it when it is the current theme
 - More app commands without a `pimp` subcommand. `theme dict` returns the theme_dict of a theme in one mode as JSON, with colors as hex strings. `filters get` and `filters set` read and replace the saved theme filters in `theme_filters.yaml` in the config folder, which every client of the daemon shares. The daemon sends `theme_filters_changed` when they change, and its watcher reloads the file without applying anything
+- App commands for its theme editor, without a `pimp` subcommand. `theme file` returns a theme's theme.yaml content and mtime. `theme update` saves such content in one command, renames the theme and applies it when asked, and refuses an edit that started before the theme last changed. `theme preview` applies unsaved content to the modules without saving it or changing the current theme, and the daemon reports it as `previewed`, not `applied`. A newer preview replaces one that waits, and so does a full apply or `refresh`. `palette generate` runs every palette generator on a theme's wallpaper, `palette adjust` shifts every color of a palette in hue, saturation, lightness and contrast, and `schema get` returns the JSON Schema of theme.yaml or of a style
+- `theme share` packs a theme's theme.yaml and wallpapers, with the files of the global styles and palettes it links, into a .zip laid out as the config folder. `theme export zip` packs what `theme export` writes. The app downloads either from `GET /v1/archives/{id}`, a new route, for an hour
 - `schemas/api-v1.json`, the JSON Schema of the daemon's `/v1` API: the command request, the events of both streams and the other response bodies. Clients can generate their types from it
 - The daemon checks a token on every request. It makes one on its first start in `pimpmyrice/daemon_token` in the cache directory, readable only by your user, and `pimp` sends it
 - The daemon runs commands that change something one at a time, whoever sends them, and reads at once. A newer `theme set` or `random` replaces one that waits, and a `refresh` that arrives while an apply waits is dropped; `pimp` exits 1 for either, with the reason. `pimp` says what a command waits for
@@ -112,12 +114,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A theme.yaml with a `name` or `path` key failed to load. Those keys and `last_modified` are ignored, since the folder gives them, and the theme schema no longer lists `last_modified`
+- A mode whose `wallpaper` is `null` uses the theme's wallpaper, as a mode without the key does, instead of failing to load
+- The error for an invalid theme names the value's key, such as `modes.dark.palette.term.color3`, and for a full palette no longer asks for the `from_global` of a linked one
 - The daemon exits with status 0 on SIGTERM. It used to end by the signal after shutting down, and skipped removing `server.json`
 - `pimp theme rewrite` and `pimp module rewrite` did nothing
 - The daemon applied a theme again when it saved that theme's file itself, as `pimp tags add` on the current theme does. Its watcher now compares each file with memory
 - Two applies sent to the daemon at once no longer fail with "another instance is applying a theme!": the second waits
 - The daemon's `GET /v1/gui_config` converted `gui_config.json` to YAML on the first read and returned that first theme's colors from then on. `gui config get`, which replaces the route, returns `gui_config.json` as the pimp-gui module last wrote it
 - Saving a theme wrote its `tags` in a random order, so saving it again could change `theme.yaml`. Tags are now written sorted
+- Generating a palette from a very thin image, such as one 1000×1 pixels, failed: reading its colors resized the short side to 0 pixels
 - The config keeps the current theme when that theme is renamed, and drops it when that theme is deleted
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
 - Migration of `commands` that hold a list of actions

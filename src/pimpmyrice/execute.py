@@ -11,10 +11,12 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
 from typing_extensions import assert_never
 
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
+from pimpmyrice.colors import Palette, adjust_palette
 from pimpmyrice.config_file import read_gui_config
 from pimpmyrice.config_paths import MODULES_DIR, PIMP_CONFIG_DIR
 from pimpmyrice.exceptions import CommandFailed
@@ -25,10 +27,12 @@ from pimpmyrice.results import (
     GenResult,
     GuiConfigResult,
     InfoResult,
+    PaletteResult,
     Result,
 )
 from pimpmyrice.theme import ThemeManager
 from pimpmyrice.theme_utils import dump_style, resolve_mode_name
+from pimpmyrice.utils import validation_message
 
 
 def _apply_kwargs(options: c.ApplyOptions) -> dict[str, Any]:
@@ -193,6 +197,45 @@ async def execute(
             return tm.get_theme_filters()
         case c.FiltersSet():
             tm.save_theme_filters(command.filters, command.default)
+        case c.ThemeFileGet():
+            return await tm.get_theme_file(command.theme)
+        case c.ThemeUpdate():
+            return await tm.update_theme(
+                command.theme,
+                command.file,
+                new_name=command.new_name,
+                last_modified=command.last_modified,
+                apply=command.apply,
+                mode_name=command.mode,
+                progress=progress,
+            )
+        case c.ThemePreview():
+            return await tm.preview_theme(
+                command.theme, command.file, command.mode, progress
+            )
+        case c.PaletteGenerate():
+            return await tm.generate_palettes(command.theme, command.mode)
+        case c.PaletteAdjust():
+            try:
+                palette = Palette.model_validate(command.palette)
+            except ValidationError as e:
+                raise Exception(f"invalid palette: {validation_message(e)}") from e
+            adjusted = adjust_palette(
+                palette,
+                hue=command.hue,
+                saturation=command.saturation,
+                lightness=command.lightness,
+                contrast=command.contrast,
+            )
+            return PaletteResult(palette=adjusted.model_dump(mode="json"))
+        case c.SchemaGet():
+            return await tm.get_schema(command.name)
+        case c.ThemeShare():
+            return await tm.share_theme(command.theme)
+        case c.ThemeExportZip():
+            return await tm.export_theme_zip(
+                command.theme, mode_name=command.mode, **_apply_kwargs(command)
+            )
         case _:
             assert_never(command)
     return None

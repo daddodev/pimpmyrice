@@ -31,6 +31,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     logs/daemon.log          output of the last daemon pimp started in the background, outside the systemd unit
     python/<tag>-<hash>/     packages modules list in python_dependencies (modules.md)
     uploads/<id>.<ext>       images the app sent for `gen`, kept an hour
+    archives/<id>/<name>.zip theme share files and module exports for the app, kept an hour
     daemon_token             the daemon's token, mode 0600
 <runtime>/pimpmyrice/
     server.pid               locked by the daemon while it runs
@@ -77,7 +78,7 @@ After each read or save, the copy takes the file's `disabled_modules` and tells 
 
 ## JSON schemas
 
-`schemas.py` regenerates both schemas on every start, and `save_base_style` regenerates the theme schema. The theme schema joins the `Theme` model with a style model built from `base_style.yaml`, plus an entry per installed module under `modules_styles` when the base style has that dict, the known tags, and, when the base style has `font.normal` or `font.mono`, the font families from `fc-list` (PowerShell on Windows), cached in `fonts.json` for a day. The module schema is `Module.model_json_schema()` with each action's `action` required (`require_tags`), since it has a default in Python. Users' editors validate their files against these, so a model change reaches those editors on the next run.
+`schemas.py` regenerates both schemas on every start, and `save_base_style` regenerates the theme schema. `theme_json_schema` and `style_json_schema` build them for `schema get` too, which the app's YAML tab validates against. The theme schema joins the `Theme` model with a style model built from `base_style.yaml`, plus an entry per installed module under `modules_styles` when the base style has that dict, the known tags, and, when the base style has `font.normal` or `font.mono`, the font families from `fc-list` (PowerShell on Windows), cached in `fonts.json` for a day. The module schema is `Module.model_json_schema()` with each action's `action` required (`require_tags`), since it has a default in Python. Users' editors validate their files against these, so a model change reaches those editors on the next run.
 
 ## Migrations
 

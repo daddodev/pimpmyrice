@@ -29,6 +29,20 @@ class Applied(BaseModel):
     exclude_modules: list[str] = []
 
 
+class Previewed(BaseModel):
+    """
+    An unsaved theme applied to the modules to preview an edit. The config
+    still names the current theme, and nothing was saved, so a client that
+    follows the current theme, such as a phone's wallpaper sync, ignores it.
+    """
+
+    type: Literal["previewed"] = "previewed"
+    # the saved theme the edit started from
+    theme: str
+    mode: str
+    palette: Palette
+
+
 class ConfigChanged(BaseModel):
     """
     The config in memory changed: the current theme or mode, or the disabled
@@ -93,6 +107,7 @@ class ThemeFiltersChanged(BaseModel):
 # a type statement, so schemas/api-v1.json names the union
 type Change = Annotated[
     Applied
+    | Previewed
     | ConfigChanged
     | ThemeSaved
     | ThemeDeleted

@@ -6,7 +6,8 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from pimpmyrice.changes import Applied, Change, ConfigChanged
+from pimpmyrice.archives import remove_old_archives
+from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
 from pimpmyrice.daemon.event_log import CommandProgress, EventLog, Source
@@ -56,6 +57,8 @@ class DaemonContext:
         self.tray = tray
         # off while the manager loads: it may report a change before it exists
         self._tray_follows = False
+        # whether the desktop shows a preview, which only a full apply covers
+        self._previewing = False
         self.tm = ThemeManager(changes=self._on_change)
         self._tray_follows = True
         self.queue = CommandQueue(self._run, self.events.publish)
@@ -79,6 +82,7 @@ class DaemonContext:
         self.events.start()
         logging.getLogger().addHandler(self._errors)
         await asyncio.to_thread(remove_old_uploads)
+        await asyncio.to_thread(remove_old_archives)
         if watch:
             self._track(watch_config(self))
 
@@ -161,8 +165,16 @@ class DaemonContext:
         # an apply limited to some modules, like the watcher's module
         # reloads, leaves the rest of the desktop as it was
         if isinstance(change, Applied) and not change.modules:
+            self._previewing = False
             self._recolor_tray(change.palette)
-        elif isinstance(change, ConfigChanged) and not self.tm.config.theme:
+        elif isinstance(change, Previewed):
+            self._previewing = True
+            self._recolor_tray(change.palette)
+        elif (
+            isinstance(change, ConfigChanged)
+            and not self.tm.config.theme
+            and not self._previewing
+        ):
             # the current theme was deleted
             self._recolor_tray(None)
 

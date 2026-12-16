@@ -561,3 +561,53 @@ class LinkPalette(BaseModel):
 class GlobalPalette(Palette):
     name: str
     path: SkipJsonSchema[Path | None] = Field(default=None, exclude=True)
+
+
+def adjust_palette(
+    palette: Palette,
+    hue: float = 0,
+    saturation: float = 0,
+    lightness: float = 0,
+    contrast: float = 0,
+) -> Palette:
+    """
+    Shift every color of a palette, for the app's palette sliders.
+
+    The shifts work in HSL, in this order: `hue` turns the hue by that many
+    degrees, `saturation` scales the saturation by that many percent, so
+    -100 makes every color grey and a grey stays grey, `lightness` adds that
+    many points to the lightness, and `contrast` scales the distance of the
+    lightness from 50 by that many percent, so -100 gives every color the
+    same lightness. Alpha stays.
+
+    Args:
+        palette (Palette): The palette.
+        hue (float): Degrees, -180 to 180.
+        saturation (float): Percent, -100 to 100.
+        lightness (float): Points, -100 to 100.
+        contrast (float): Percent, -100 to 100.
+
+    Returns:
+        Palette: A new palette.
+    """
+    if not (hue or saturation or lightness or contrast):
+        return palette.model_copy(deep=True)
+
+    def clamp(value: float) -> float:
+        return max(0.0, min(1.0, value))
+
+    def adjust(color: Color) -> Color:
+        r, g, b, a = color.rgb_tuple(alpha=True)
+        h, light, s = colorsys.rgb_to_hls(r, g, b)
+        h = (h + hue / 360) % 1
+        s = clamp(s * (1 + saturation / 100))
+        light = clamp(light + lightness / 100)
+        light = clamp(0.5 + (light - 0.5) * (1 + contrast / 100))
+        return Color._from_rgba((*colorsys.hls_to_rgb(h, light, s), a))
+
+    return Palette(
+        **{
+            group: type(colors)(**{name: adjust(c) for name, c in colors})
+            for group, colors in palette
+        }
+    )
