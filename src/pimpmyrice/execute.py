@@ -17,7 +17,6 @@ from typing_extensions import assert_never
 from pimpmyrice import commands as c
 from pimpmyrice import daemon_control
 from pimpmyrice.colors import Palette, adjust_palette
-from pimpmyrice.config_file import read_gui_config
 from pimpmyrice.config_paths import MODULES_DIR, PIMP_CONFIG_DIR
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.progress import ProgressSink, no_progress
@@ -25,7 +24,6 @@ from pimpmyrice.results import (
     BaseStyleResult,
     ConfigResult,
     GenResult,
-    GuiConfigResult,
     InfoResult,
     PaletteResult,
     Result,
@@ -185,6 +183,8 @@ async def execute(
                 await tm.mm.set_enabled(name, False)
         case c.ModuleList():
             return await tm.mm.list_modules()
+        case c.ModuleOfficial():
+            return await tm.mm.list_official()
         case c.ModuleRewrite():
             await tm.mm.rewrite_modules(
                 name_includes=command.name, names=command.modules
@@ -203,8 +203,6 @@ async def execute(
             await tm.save_base_style(command.style, progress)
         case c.ModuleGet():
             return await tm.mm.get_modules(command.names)
-        case c.GuiConfigGet():
-            return GuiConfigResult(config=read_gui_config())
         case c.FiltersGet():
             return tm.get_theme_filters()
         case c.FiltersSet():

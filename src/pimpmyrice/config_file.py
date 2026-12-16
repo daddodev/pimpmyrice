@@ -1,7 +1,6 @@
 """
 config.yaml: the current theme and mode, the disabled modules and the
-daemon's settings. Also gui_config.json, which the pimp-gui module writes and
-pimp only reads.
+daemon's settings.
 
 Another pimp process or the daemon may save the file at any time, so
 `ConfigFile` never writes its copy in memory over the file. Each change
@@ -11,14 +10,13 @@ saved disabled modules. A failed read or save leaves memory as it was.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
 from pimpmyrice.changes import ChangeSink, ConfigChanged, no_changes
-from pimpmyrice.config_paths import CONFIG_FILE, GUI_CONFIG_FILE
+from pimpmyrice.config_paths import CONFIG_FILE
 from pimpmyrice.files import load_yaml, save_yaml
 from pimpmyrice.migrations import migrate_json_to_yaml
 
@@ -188,29 +186,3 @@ class ConfigFile:
             listener(saved.disabled_modules)
         if self.config != before:
             self._report(ConfigChanged())
-
-
-def read_gui_config() -> dict[str, Any]:
-    """
-    The app's settings and colors, as the pimp-gui module last wrote them.
-
-    Returns:
-        dict[str, Any]: The content of `gui_config.json`.
-
-    Raises:
-        FileNotFoundError: If the file is missing.
-        Exception: If it does not hold a JSON object.
-    """
-    try:
-        text = GUI_CONFIG_FILE.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f'"{GUI_CONFIG_FILE}" not found: the pimp-gui module writes it'
-        ) from None
-    try:
-        config = json.loads(text)
-    except ValueError as e:
-        raise Exception(f'invalid JSON in "{GUI_CONFIG_FILE}": {e}') from e
-    if not isinstance(config, dict):
-        raise Exception(f'"{GUI_CONFIG_FILE}" does not hold a JSON object')
-    return config

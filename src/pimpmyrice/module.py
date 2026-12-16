@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     CORE_PID_FILE,
     MODULES_DIR,
+    REPOS_API_ADDR,
     REPOS_BASE_ADDR,
 )
 from pimpmyrice.edit_args import child_path
@@ -28,7 +30,14 @@ from pimpmyrice.module_utils import (
 )
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
 from pimpmyrice.python_packages import install_packages
-from pimpmyrice.results import ModuleListResult, ModulesResult, ModuleSummary
+from pimpmyrice.results import (
+    ModuleListResult,
+    ModuleRun,
+    ModulesResult,
+    ModuleSummary,
+    OfficialModule,
+    OfficialModulesResult,
+)
 from pimpmyrice.utils import AttrDict, Lock, Timer, is_locked, not_found
 
 if TYPE_CHECKING:
@@ -70,6 +79,9 @@ class ModuleManager:
         # later set, so the daemon never activates a set that leaves out a
         # script that may still be running.
         self._kept: dict[str, list[str]] = {}
+        # How each module ended its last run, for `module list`; exports
+        # don't count. Kept in memory, so only a daemon's list shows them.
+        self.last_runs: dict[str, ModuleRun] = {}
         config_file.on_disabled_change(self._apply_disabled)
         self.load_modules()
 
@@ -136,6 +148,7 @@ class ModuleManager:
             if self.modules.pop(name, None) is None:
                 return False
             self._template_hashes.pop(name, None)
+            self.last_runs.pop(name, None)
             self._report(ModuleDeleted(name=name))
             return True
 
@@ -184,6 +197,16 @@ class ModuleManager:
         if is_locked(CORE_PID_FILE)[0]:
             raise Exception("another instance is applying a theme!")
 
+        def record(event: ModuleProgress) -> None:
+            if out_dir is None and event.status != "started":
+                self.last_runs[event.module] = ModuleRun(
+                    name=event.module,
+                    status=event.status,
+                    elapsed=event.elapsed,
+                    error=event.error,
+                )
+            progress(event)
+
         with Lock(CORE_PID_FILE):
             timer = Timer()
 
@@ -216,14 +239,12 @@ class ModuleManager:
 
             # an export runs no python actions
             not_installed = (
-                await self._install_for_run(modules, progress)
-                if out_dir is None
-                else {}
+                await self._install_for_run(modules, record) if out_dir is None else {}
             )
             for name in not_installed:
                 modules.pop(name)
 
-            ran = await mutils.run_stages(modules, theme_dict, out_dir, progress)
+            ran = await mutils.run_stages(modules, theme_dict, out_dir, record)
             ran |= not_installed
             modules_state = {name: ran.get(name, ModuleState.SKIPPED) for name in names}
 
@@ -567,6 +588,7 @@ class ModuleManager:
         await mutils.delete_module(module)
         self.modules.pop(module_name)
         self._template_hashes.pop(module_name, None)
+        self.last_runs.pop(module_name, None)
         self._report(ModuleDeleted(name=module_name))
 
         # a module installed later under this name starts enabled
@@ -630,7 +652,38 @@ class ModuleManager:
                     enabled=module.enabled,
                     compatible=module.compatible,
                     origin=mutils.module_origin(MODULES_DIR / name),
+                    scripts=list(module.scripts),
+                    last_run=self.last_runs.get(name),
                 )
                 for name, module in sorted(self.modules.items())
             ]
         )
+
+    async def list_official(self) -> OfficialModulesResult:
+        """
+        List the official modules: the repositories of the GitHub
+        organization, without archived ones and its profile, `.github`.
+
+        Returns:
+            OfficialModulesResult: The modules, sorted by name.
+        """
+        import requests
+
+        def fetch() -> Any:
+            response = requests.get(
+                REPOS_API_ADDR, params={"per_page": "100"}, timeout=10
+            )
+            response.raise_for_status()
+            return response.json()
+
+        try:
+            repos = await asyncio.to_thread(fetch)
+            modules = [
+                OfficialModule(name=repo["name"], description=repo["description"] or "")
+                for repo in repos
+                if not repo["archived"] and not repo["name"].startswith(".")
+            ]
+        except Exception as e:
+            log.debug("exception:", exc_info=e)
+            raise Exception(f"could not list the official modules: {e}") from e
+        return OfficialModulesResult(modules=sorted(modules, key=lambda m: m.name))

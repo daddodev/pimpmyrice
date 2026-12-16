@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
+import requests
 import yaml
 from PIL import Image
 
@@ -16,7 +17,6 @@ from pimpmyrice.color_extract import extract_colors
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
     ARCHIVES_DIR,
-    GUI_CONFIG_FILE,
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
@@ -33,11 +33,13 @@ from pimpmyrice.results import (
     BaseStyleResult,
     ConfigResult,
     GenResult,
-    GuiConfigResult,
     InfoResult,
     ModuleListResult,
     ModulesResult,
+    ModuleSummary,
     NameListResult,
+    OfficialModule,
+    OfficialModulesResult,
     PaletteResult,
     PalettesResult,
     SchemaResult,
@@ -135,6 +137,81 @@ async def test_apply_reports_progress_and_returns_each_module(
         ("exec_ok", "started"),
     ]
     assert tm.config.theme == "exec_apply"
+
+
+@pytest.mark.asyncio
+async def test_module_list_keeps_how_each_module_last_ran(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_runs"))
+    script = {"action": "python", "py_file_path": "apply.py", "function_name": "ok"}
+    tm.mm.load_module(write_module("exec_run_ok", scripts={"reload": [script]}))
+    add_module(tm, "exec_run_boom", "boom")
+
+    async def listed() -> dict[str, ModuleSummary]:
+        result = await execute(tm, c.ModuleList())
+        assert isinstance(result, ModuleListResult)
+        return {m.name: m for m in result.modules}
+
+    before = await listed()
+    assert before["exec_run_ok"].scripts == ["reload"]
+    assert before["exec_run_ok"].last_run is None
+
+    both = ["exec_run_ok", "exec_run_boom"]
+    await execute(tm, c.ThemeSet(theme="exec_runs", modules=both))
+    await execute(tm, c.ThemeSet(theme="exec_runs", modules=["exec_run_ok"]))
+    after = await listed()
+    ok, boom = after["exec_run_ok"].last_run, after["exec_run_boom"].last_run
+    assert ok is not None and ok.status == "finished"
+    # an apply that left it out keeps its last run
+    assert boom is not None and (boom.status, boom.error) == ("failed", "boom")
+
+    # an export runs no python actions, and leaves the last runs alone
+    out = MODULES_DIR.parent / "exec_runs_export"
+    try:
+        await execute(
+            tm, c.ThemeExport(theme="exec_runs", out_dir=str(out), modules=both)
+        )
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    assert tm.mm.last_runs["exec_run_boom"] == boom
+
+    await execute(tm, c.ModuleDelete(modules=["exec_run_boom"]))
+    assert "exec_run_boom" not in tm.mm.last_runs
+    # and a folder removed by hand
+    shutil.rmtree(MODULES_DIR / "exec_run_ok")
+    assert tm.mm.reload_module("exec_run_ok")
+    assert "exec_run_ok" not in tm.mm.last_runs
+
+
+@pytest.mark.asyncio
+async def test_module_official_lists_the_organization_repos(
+    tm: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Answer:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> list[dict[str, object]]:
+            return [
+                {"name": "waybar", "description": "Bar colors", "archived": False},
+                {"name": ".github", "description": None, "archived": False},
+                {"name": "old", "description": None, "archived": True},
+                {"name": "alacritty", "description": None, "archived": False},
+            ]
+
+    monkeypatch.setattr(requests, "get", lambda *_, **__: Answer())
+    result = await execute(tm, c.ModuleOfficial())
+    assert isinstance(result, OfficialModulesResult)
+    assert result.modules == [
+        OfficialModule(name="alacritty", description=""),
+        OfficialModule(name="waybar", description="Bar colors"),
+    ]
+
+    def offline(*_: object, **__: object) -> None:
+        raise requests.ConnectionError("no network")
+
+    monkeypatch.setattr(requests, "get", offline)
+    with pytest.raises(Exception, match="could not list the official modules"):
+        await execute(tm, c.ModuleOfficial())
 
 
 @pytest.mark.asyncio
@@ -236,26 +313,6 @@ async def test_app_reads_return_json_forms(tm: ThemeManager) -> None:
     assert isinstance(base_style, BaseStyleResult)
     # colors come back as strings, ready for JSON
     json.dumps(base_style.style)
-
-
-@pytest.mark.asyncio
-async def test_gui_config_is_read_as_the_module_wrote_it(tm: ThemeManager) -> None:
-    GUI_CONFIG_FILE.unlink(missing_ok=True)
-    with pytest.raises(Exception, match="pimp-gui module writes it"):
-        await execute(tm, c.GuiConfigGet())
-
-    GUI_CONFIG_FILE.write_text('{"cssVars": {"background": "#000000"}}')
-    try:
-        first = await execute(tm, c.GuiConfigGet())
-        GUI_CONFIG_FILE.write_text('{"cssVars": {"background": "#ffffff"}}')
-        second = await execute(tm, c.GuiConfigGet())
-    finally:
-        GUI_CONFIG_FILE.unlink()
-
-    assert isinstance(first, GuiConfigResult) and isinstance(second, GuiConfigResult)
-    assert first.config["cssVars"]["background"] == "#000000"
-    assert second.config["cssVars"]["background"] == "#ffffff"
-    assert not GUI_CONFIG_FILE.with_suffix(".yaml").exists()
 
 
 @pytest.mark.asyncio
@@ -435,7 +492,7 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.ThemeGet(),
         c.ConfigGet(),
         c.ModuleGet(),
-        c.GuiConfigGet(),
+        c.ModuleOfficial(),
         c.ThemeDict(),
         c.FiltersGet(),
         c.ThemeFileGet(theme="t"),

@@ -274,6 +274,12 @@ class ModuleList(_Read):
     command: Literal["module list"] = "module list"
 
 
+class ModuleOfficial(_Read):
+    """The official modules, from the GitHub organization that holds them."""
+
+    command: Literal["module official"] = "module official"
+
+
 class ModuleRewrite(_Command):
     command: Literal["module rewrite"] = "module rewrite"
     modules: list[str] = []
@@ -317,10 +323,6 @@ class ModuleGet(_Read):
     command: Literal["module get"] = "module get"
     # every module when empty
     names: list[str] = []
-
-
-class GuiConfigGet(_Read):
-    command: Literal["gui config get"] = "gui config get"
 
 
 class FiltersGet(_Read):
@@ -475,6 +477,7 @@ type Command = Annotated[
     | ModuleEnable
     | ModuleDisable
     | ModuleList
+    | ModuleOfficial
     | ModuleRewrite
     | Info
     | ThemeGet
@@ -483,7 +486,6 @@ type Command = Annotated[
     | BaseStyleGet
     | BaseStyleSet
     | ModuleGet
-    | GuiConfigGet
     | FiltersGet
     | FiltersSet
     | ThemeFileGet

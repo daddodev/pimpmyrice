@@ -1,9 +1,9 @@
 """
 The `/v1` routes. Each checks the token. `pimp` and the app send commands
 to `/v1/command`; the other routes serve what a command cannot: the event
-stream, wallpapers and uploads for `<img src>`, image uploads, the .zip files that
-`theme share` and `theme export zip` build, and the shutdown that
-`pimp daemon stop` sends on Windows.
+stream, the recent commands, wallpapers and uploads for `<img src>`, image
+uploads, the .zip files that `theme share` and `theme export zip` build, and
+the shutdown that `pimp daemon stop` sends on Windows.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from starlette.routing import Route
 from pimpmyrice.archives import archive_file
 from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.event_log import Activity
 from pimpmyrice.daemon.uploads import (
     MAX_UPLOAD_BYTES,
     ZIP_TYPE,
@@ -202,6 +203,9 @@ def build_routes(
             headers={"Cache-Control": "no-cache"},
         )
 
+    async def activity(_: Request) -> Response:
+        return JSONResponse(Activity(commands=list(ctx.history)).model_dump())
+
     async def wallpaper(request: Request) -> Response:
         name = request.path_params["name"]
         theme = ctx.tm.themes.get(name)
@@ -282,6 +286,7 @@ def build_routes(
         Route("/hello", _guarded(hello, token)),
         Route("/command", _guarded(command, token), methods=["POST"]),
         Route("/events", _guarded(events, token, allow_query=True)),
+        Route("/activity", _guarded(activity, token)),
         Route(
             "/themes/{name}/wallpaper",
             _guarded(wallpaper, token, allow_query=True),

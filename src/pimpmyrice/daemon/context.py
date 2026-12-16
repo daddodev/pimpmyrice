@@ -3,15 +3,22 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import time
+from collections import deque
 from collections.abc import Coroutine
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pimpmyrice.archives import remove_old_folders
 from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
 from pimpmyrice.config_paths import ARCHIVES_DIR, UPLOADS_DIR
-from pimpmyrice.daemon.event_log import CommandProgress, EventLog, Source
+from pimpmyrice.daemon.event_log import (
+    CommandProgress,
+    CommandRecord,
+    EventLog,
+    Source,
+)
 from pimpmyrice.daemon.queue import Client, CommandQueue, Job, Status
 from pimpmyrice.daemon.watcher import watch_config
 from pimpmyrice.exceptions import CommandFailed
@@ -27,19 +34,29 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+# how many finished commands `GET /v1/activity` returns
+_HISTORY = 100
+
+
 class _ErrorLog(logging.Handler):
     """
-    The commands that logged an error, by log key: `pimp` exits 1 for them,
-    so their `command_finished` says `failed`.
+    The errors each running command logged, by log key: `pimp` exits 1 for
+    them, so their `command_finished` says `failed`.
     """
 
     def __init__(self) -> None:
         super().__init__(logging.ERROR)
         self.addFilter(ContextFilter())
-        self.keys: set[str] = set()
+        self.lines: dict[str, list[str]] = {}
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.keys.add(getattr(record, "request_id", ""))
+        key = getattr(record, "request_id", "")
+        # an error outside a command has no command to end with
+        if not key.startswith("command-"):
+            return
+        module = getattr(record, "module_name", "")
+        line = record.getMessage()
+        self.lines.setdefault(key, []).append(f"[{module}] {line}" if module else line)
 
 
 class DaemonContext:
@@ -67,6 +84,7 @@ class DaemonContext:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._stopping = False
         self._errors = _ErrorLog()
+        self.history: deque[CommandRecord] = deque(maxlen=_HISTORY)
         self._recolor_tray(self.tm.palette_for() if self.tm.config.theme else None)
 
     async def start(self, watch: bool = True) -> None:
@@ -133,8 +151,15 @@ class DaemonContext:
         task.add_done_callback(self._tasks.discard)
 
     async def _run(self, job: Job) -> Status:
-        """Execute a job and end its stream. Its log records carry its key."""
+        """
+        Execute a job and end its stream. Its log records carry its key. A
+        state-changing command joins the history, except a preview: the
+        editor sends one for each pause in typing, which would push the rest
+        out.
+        """
         token = request_id.set(job.log_key)
+        started, start = time.time(), time.monotonic()
+        raised: list[str] = []
 
         def progress(event: ModuleProgress) -> None:
             job.put(ProgressEvent(progress=event))
@@ -147,16 +172,29 @@ class DaemonContext:
             if job.client is None:
                 # nobody else sees the watcher's errors
                 log.error(f"{job.command.command} failed: {exc}")
+            else:
+                raised.append(str(exc))
             failed = exc.result if isinstance(exc, CommandFailed) else None
             job.put(ErrorEvent(message=str(exc), result=failed))
-            return "failed"
         else:
             job.put(ResultEvent(result=result))
-            return "failed" if job.log_key in self._errors.keys else "ok"
         finally:
-            self._errors.keys.discard(job.log_key)
+            errors = self._errors.lines.pop(job.log_key, []) + raised
             request_id.reset(token)
             job.end()
+
+        status: Literal["ok", "failed"] = "failed" if errors else "ok"
+        if job.command.kind not in ("read", "preview"):
+            self.history.append(
+                CommandRecord(
+                    **job.describe(),
+                    status=status,
+                    started=started,
+                    elapsed=time.monotonic() - start,
+                    errors=errors,
+                )
+            )
+        return status
 
     def _on_change(self, change: Change) -> None:
         self.events.publish(change)
