@@ -333,12 +333,15 @@ class ThemePreview(_Command):
 class PaletteGenerate(_Read):
     """
     Run every palette generator on a theme's wallpaper, the mode's own when
-    it has one, without saving anything.
+    it has one, or on `image`, without saving anything.
     """
 
     command: Literal["palette generate"] = "palette generate"
     theme: str
     mode: str | None = None
+    # an image to read instead, such as a draft's wallpaper: a path relative
+    # to the theme's folder, an absolute one, or `upload:<id>`
+    image: str | None = None
 
 
 class PaletteAdjust(_Read):
@@ -367,6 +370,17 @@ class ThemeShare(_Read):
 
     command: Literal["theme share"] = "theme share"
     theme: str
+
+
+class ThemeImport(_Command):
+    """
+    Add the theme of a share file, with the global styles and palettes it
+    links, under free names.
+    """
+
+    command: Literal["theme import"] = "theme import"
+    # the .zip `theme share` builds: a path, or `upload:<id>`
+    archive: str
 
 
 class ThemeExportZip(ApplyOptions):
@@ -425,6 +439,7 @@ type Command = Annotated[
     | PaletteAdjust
     | SchemaGet
     | ThemeShare
+    | ThemeImport
     | ThemeExportZip,
     Field(discriminator="command"),
 ]

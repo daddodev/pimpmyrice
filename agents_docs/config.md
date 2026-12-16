@@ -30,7 +30,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
     fonts.json               font families for the theme schema, kept a day
     logs/daemon.log          output of the last daemon pimp started in the background, outside the systemd unit
     python/<tag>-<hash>/     packages modules list in python_dependencies (modules.md)
-    uploads/<id>.<ext>       images the app sent for `gen`, kept an hour
+    uploads/<id>/wallpaper.<ext> images the app sent, kept an hour
     archives/<id>/<name>.zip theme share files and module exports for the app, kept an hour
     daemon_token             the daemon's token, mode 0600
 <runtime>/pimpmyrice/

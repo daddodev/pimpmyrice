@@ -6,13 +6,13 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from pimpmyrice.archives import remove_old_archives
+from pimpmyrice.archives import remove_old_folders
 from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
+from pimpmyrice.config_paths import ARCHIVES_DIR, UPLOADS_DIR
 from pimpmyrice.daemon.event_log import CommandProgress, EventLog, Source
 from pimpmyrice.daemon.queue import Client, CommandQueue, Job, Status
-from pimpmyrice.daemon.uploads import remove_old_uploads
 from pimpmyrice.daemon.watcher import watch_config
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
@@ -81,8 +81,8 @@ class DaemonContext:
         """
         self.events.start()
         logging.getLogger().addHandler(self._errors)
-        await asyncio.to_thread(remove_old_uploads)
-        await asyncio.to_thread(remove_old_archives)
+        await asyncio.to_thread(remove_old_folders, UPLOADS_DIR)
+        await asyncio.to_thread(remove_old_folders, ARCHIVES_DIR)
         if watch:
             self._track(watch_config(self))
 

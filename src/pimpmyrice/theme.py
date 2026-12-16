@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from pimpmyrice import schemas, style_files, theme_export
 from pimpmyrice import theme_utils as tutils
-from pimpmyrice.archives import new_archive
+from pimpmyrice.archives import new_folder
 from pimpmyrice.changes import (
     Applied,
     BaseStyleChanged,
@@ -27,9 +28,17 @@ from pimpmyrice.changes import (
 from pimpmyrice.color_extract import extract_colors
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_file import ConfigFile
-from pimpmyrice.config_paths import THEME_FILTERS_FILE
+from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR, THEME_FILTERS_FILE
+from pimpmyrice.edit_args import child_path
 from pimpmyrice.exceptions import CommandFailed
-from pimpmyrice.files import create_config_dirs, download_file, load_yaml, save_yaml
+from pimpmyrice.files import (
+    create_config_dirs,
+    download_file,
+    load_yaml,
+    same_data,
+    save_yaml,
+    write_atomic,
+)
 from pimpmyrice.module import ModuleManager
 from pimpmyrice.module_utils import ModuleState
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
@@ -44,6 +53,7 @@ from pimpmyrice.results import (
     ThemeDictResult,
     ThemeFileResult,
     ThemeFiltersResult,
+    ThemeImportResult,
     ThemeListResult,
     ThemeShowResult,
     ThemesResult,
@@ -51,7 +61,13 @@ from pimpmyrice.results import (
     ThemeUpdateResult,
 )
 from pimpmyrice.theme_filters import ThemeFilter, ThemeFilters
-from pimpmyrice.theme_store import ThemeStore, dump_theme, read_theme, theme_from_file
+from pimpmyrice.theme_store import (
+    ThemeStore,
+    dump_theme,
+    path_in_dir,
+    read_theme,
+    theme_from_file,
+)
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
@@ -1268,7 +1284,10 @@ class ThemeManager:
         return result
 
     async def generate_palettes(
-        self, theme_name: str, mode_name: str | None = None
+        self,
+        theme_name: str,
+        mode_name: str | None = None,
+        image: str | None = None,
     ) -> PalettesResult:
         """
         Run every palette generator on a theme's wallpaper, without saving.
@@ -1277,6 +1296,8 @@ class ThemeManager:
             theme_name (str): Theme name.
             mode_name (str | None): The mode whose wallpaper to read. The
                 theme's own when the mode has none, or for None.
+            image (str | None): An image to read instead, relative to the
+                theme's folder or absolute.
 
         Returns:
             PalettesResult: A palette from each generator that succeeded.
@@ -1286,8 +1307,10 @@ class ThemeManager:
             raise not_found("mode", mode_name, theme.modes, f'theme "{theme_name}"')
         mode = theme.modes.get(mode_name or "")
         wallpaper = (
-            mode.wallpaper if mode and mode.wallpaper else theme.wallpaper
-        ).path
+            theme.path / image
+            if image
+            else (mode.wallpaper if mode and mode.wallpaper else theme.wallpaper).path
+        )
         if not wallpaper.is_file():
             raise FileNotFoundError(f'wallpaper not found at "{wallpaper}"')
 
@@ -1337,7 +1360,7 @@ class ThemeManager:
         """
         theme = self._loaded(theme_name)
         filename = f"{theme_name}.zip"
-        with new_archive() as (archive_id, folder):
+        with new_folder() as (archive_id, folder):
             await asyncio.to_thread(
                 theme_export.share_zip,
                 theme,
@@ -1346,6 +1369,80 @@ class ThemeManager:
                 self.palettes,
             )
         return ArchiveResult(id=archive_id, filename=filename)
+
+    async def import_theme(self, archive: Path) -> ThemeImportResult:
+        """
+        Add the theme of a share file (`share_theme`), under a free name,
+        with the global styles and palettes it links. A global whose name
+        is taken by another file here comes in under a free name, which the
+        theme then links. One with the same content is reused.
+
+        Args:
+            archive (Path): The .zip.
+
+        Returns:
+            ThemeImportResult: The name the theme was saved under.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            unpacked = Path(tmp)
+            folder = await asyncio.to_thread(
+                theme_export.unpack_share_zip, archive, unpacked
+            )
+            theme = read_theme(folder)
+            for wallpaper in (
+                theme.wallpaper,
+                *(m.wallpaper for m in theme.modes.values()),
+            ):
+                if wallpaper and path_in_dir(wallpaper.path, folder) is None:
+                    raise Exception(
+                        f'wallpaper "{wallpaper.path}" is not in the share file'
+                    )
+
+            # check every global file before writing any
+            styles, palettes = theme_export.linked_globals(theme)
+            imports: list[tuple[Path, Path]] = []
+            renamed: dict[str, dict[str, str]] = {"style": {}, "palette": {}}
+            for kind, names, directory, read in (
+                ("style", styles, STYLES_DIR, style_files.read_style_file),
+                ("palette", palettes, PALETTES_DIR, style_files.read_palette_file),
+            ):
+                for name in sorted(names):
+                    source = unpacked / directory.name / f"{name}.yaml"
+                    if not source.is_file():
+                        continue
+                    try:
+                        read(source)
+                    except Exception as e:
+                        raise Exception(
+                            f'{kind} "{name}" in the share file: {e}'
+                        ) from e
+                    taken = {dest for _, dest in imports}
+                    dest = _free_global(directory, name, load_yaml(source), taken)
+                    if dest.stem != name:
+                        renamed[kind][name] = dest.stem
+                    if not dest.exists():
+                        imports.append((source, dest))
+
+            for style in (theme.style, *(m.style for m in theme.modes.values())):
+                linked = style.get("from_global")
+                if isinstance(linked, str) and linked in renamed["style"]:
+                    style["from_global"] = renamed["style"][linked]
+            for mode in theme.modes.values():
+                if isinstance(mode.palette, LinkPalette):
+                    new = renamed["palette"].get(mode.palette.from_global)
+                    if new:
+                        mode.palette = LinkPalette(from_global=new)
+
+            for source, dest in imports:
+                write_atomic(dest, source.read_text(encoding="utf-8"))
+                if dest.parent == STYLES_DIR:
+                    self.reload_style(dest.stem)
+                else:
+                    self.reload_palette(dest.stem)
+                log.info(f'"{dest.name}" imported into {dest.parent.name}')
+            saved = await self.save_theme(theme)
+        log.info(f'theme "{saved}" imported')
+        return ThemeImportResult(name=saved)
 
     async def export_theme_zip(
         self, theme_name: str, mode_name: str | None = None, **options: Any
@@ -1361,7 +1458,7 @@ class ThemeManager:
         Returns:
             ArchiveResult: The archive, `<theme>_<mode>.zip`.
         """
-        with new_archive() as (archive_id, folder):
+        with new_folder() as (archive_id, folder):
             exported = await self.export_theme(
                 theme_name, folder, mode_name=mode_name, **options
             )
@@ -1482,3 +1579,24 @@ def _read_theme_filters() -> ThemeFilters | None:
         log.debug("exception:", exc_info=e)
         log.error(f'error reading "{THEME_FILTERS_FILE}": {e}')
     return None
+
+
+def _free_global(
+    directory: Path, name: str, content: dict[str, Any], taken: set[Path]
+) -> Path:
+    """
+    Where a global style or palette with `content` goes in `directory`: the
+    file with `name` or `name_<n>` that holds the same content, or the first
+    one that neither exists nor is `taken` by another import.
+    """
+    n = 1
+    dest = child_path(directory, name, ".yaml")
+    while dest.exists() or dest in taken:
+        try:
+            if dest.exists() and same_data(load_yaml(dest), content):
+                return dest
+        except Exception as e:
+            log.debug(f'"{dest}" is not readable YAML: {e!r}')
+        n += 1
+        dest = child_path(directory, f"{name}_{n}", ".yaml")
+    return dest

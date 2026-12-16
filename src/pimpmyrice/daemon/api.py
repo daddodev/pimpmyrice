@@ -1,7 +1,7 @@
 """
 The `/v1` routes. Each checks the token. `pimp` and the app send commands
 to `/v1/command`; the other routes serve what a command cannot: the event
-stream, wallpapers for `<img src>`, image uploads, the .zip files that
+stream, wallpapers and uploads for `<img src>`, image uploads, the .zip files that
 `theme share` and `theme export zip` build, and the shutdown that
 `pimp daemon stop` sends on Windows.
 """
@@ -29,11 +29,19 @@ from starlette.routing import Route
 from pimpmyrice.archives import archive_file
 from pimpmyrice.commands import Command, command_adapter
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.daemon.uploads import MAX_UPLOAD_BYTES, save_upload, with_upload_files
+from pimpmyrice.daemon.uploads import (
+    MAX_UPLOAD_BYTES,
+    ZIP_TYPE,
+    save_share_upload,
+    save_upload,
+    upload_path,
+    with_upload_files,
+)
 from pimpmyrice.daemon_control import version_mismatch
 from pimpmyrice.logger import ContextFilter, logrecord_to_dict
 from pimpmyrice.protocol import (
     API_VERSIONS,
+    UPLOAD_PREFIX,
     CommandEvent,
     CommandRequest,
     DaemonHello,
@@ -121,8 +129,8 @@ def _guarded(endpoint: Endpoint, token: str, allow_query: bool = False) -> Endpo
     """
     Check the token first.
 
-    `EventSource` and `<img src>` cannot set headers, so the event stream
-    and the wallpapers also take it as `?token=`.
+    `EventSource` and `<img src>` cannot set headers, so the event stream,
+    the wallpapers and the uploads also take it as `?token=`.
     """
 
     async def guarded(request: Request) -> Response:
@@ -238,12 +246,23 @@ def build_routes(
             data += chunk
             if len(data) > MAX_UPLOAD_BYTES:
                 raise too_large
+        zipped = request.headers.get("content-type", "").startswith(ZIP_TYPE)
         try:
-            upload_id = await asyncio.to_thread(save_upload, bytes(data))
+            save = save_share_upload if zipped else save_upload
+            upload_id = await asyncio.to_thread(save, bytes(data))
         except Exception as exc:
             log.debug("exception:", exc_info=exc)
             raise HTTPException(400, str(exc)) from exc
         return JSONResponse(Upload(id=upload_id).model_dump(), status_code=201)
+
+    async def uploaded(request: Request) -> Response:
+        try:
+            image = UPLOAD_PREFIX + request.path_params["id"]
+            path = await asyncio.to_thread(upload_path, image)
+        except Exception as exc:
+            raise HTTPException(404, str(exc)) from exc
+        # an id names one image for good
+        return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
 
     async def archive(request: Request) -> Response:
         path = await asyncio.to_thread(archive_file, request.path_params["id"])
@@ -267,6 +286,7 @@ def build_routes(
             _guarded(wallpaper, token, allow_query=True),
         ),
         Route("/uploads", _guarded(upload, token), methods=["POST"]),
+        Route("/uploads/{id}", _guarded(uploaded, token, allow_query=True)),
         Route("/archives/{id}", _guarded(archive, token)),
         Route("/shutdown", _guarded(stop, token), methods=["POST"]),
     ]

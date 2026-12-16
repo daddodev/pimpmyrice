@@ -74,7 +74,7 @@ def save_base_style(base_style: dict[str, Any]) -> Style:
     return parse_colors_in_style(base_style)
 
 
-def _read_style_file(file: Path) -> Style:
+def read_style_file(file: Path) -> Style:
     """Read a global style file, migrating old references in place."""
     style_data = load_yaml(file)
     migrated = migrate_style_dict(style_data)
@@ -96,7 +96,7 @@ def read_styles() -> dict[str, Style]:
     migrate_json_files(STYLES_DIR)
     for file in STYLES_DIR.glob("*.yaml"):
         try:
-            styles[file.stem] = _read_style_file(file)
+            styles[file.stem] = read_style_file(file)
         except Exception as e:
             log.error(f'Failed to load style "{file.stem}": {e}')
     return styles
@@ -113,10 +113,10 @@ def read_style(name: str) -> Style | None:
         Style | None: The style, or None when its file is missing.
     """
     file = child_path(STYLES_DIR, name, ".yaml")
-    return _read_style_file(file) if file.is_file() else None
+    return read_style_file(file) if file.is_file() else None
 
 
-def _read_palette_file(file: Path) -> GlobalPalette:
+def read_palette_file(file: Path) -> GlobalPalette:
     """Read a global palette file, named after the file."""
     return GlobalPalette(name=file.stem, path=file, **load_yaml(file))
 
@@ -132,7 +132,7 @@ def read_palettes() -> dict[str, GlobalPalette]:
     migrate_json_files(PALETTES_DIR)
     for file in PALETTES_DIR.glob("*.yaml"):
         try:
-            palettes[file.stem] = _read_palette_file(file)
+            palettes[file.stem] = read_palette_file(file)
         except Exception as e:
             log.exception(e)
             log.error(f'Failed to load palette "{file.stem}"')
@@ -150,4 +150,4 @@ def read_palette(name: str) -> GlobalPalette | None:
         GlobalPalette | None: The palette, or None when its file is missing.
     """
     file = child_path(PALETTES_DIR, name, ".yaml")
-    return _read_palette_file(file) if file.is_file() else None
+    return read_palette_file(file) if file.is_file() else None

@@ -28,7 +28,8 @@ The daemon's `/v1` API. Each property of the root names a message and \
 where it travels; the root is not a message.
 
 Every route needs the token as `Authorization: Bearer <token>`. \
-`GET /v1/events` and the wallpaper route also take it as `?token=`.
+`GET /v1/events`, the wallpaper route and `GET /v1/uploads/{id}` also take it \
+as `?token=`.
 
 - `POST /v1/command` takes a `command_request` and answers with NDJSON, one \
 `command_event` per line: `hello` first, then `queued`, `log` and \
@@ -41,8 +42,12 @@ the daemon no longer has them.
 - `GET /v1/themes/{name}/wallpaper?mode=<mode>&size=thumb|full` answers \
 with the image, its `ETag` and `Last-Modified`, or with 304 and no body when \
 `If-None-Match` names its `ETag`.
-- `POST /v1/uploads` takes a raw `image/*` body up to 50 MB and answers 201 \
-with an `upload`.
+- `POST /v1/uploads` takes a raw `image/*` or `application/zip` body up to \
+50 MB and answers 201 with an `upload`. Commands name it as `upload:<id>`: \
+the images of `gen`, the wallpaper paths of `theme update` and \
+`theme preview`, the `image` of `palette generate`, and the share file of \
+`theme import`. It is kept for an hour.
+- `GET /v1/uploads/{id}` answers with the uploaded file.
 - `GET /v1/archives/{id}` answers with the .zip of an `archive` result, as \
 an attachment named after its `filename`, for an hour after the command.
 - `POST /v1/shutdown` takes no body and answers 202 with none. The daemon \
@@ -53,7 +58,7 @@ Windows, which has no SIGTERM.
 A route answers an error with an `error` body. An unknown path gets 404 with \
 the API versions the daemon serves. A request from an unknown Origin or \
 Host gets 403, and a body whose `Content-Type` is not `application/json`, \
-or not `image/*` on `/v1/uploads`, gets 415, both in plain text. A command \
+or not `image/*` or `application/zip` on `/v1/uploads`, gets 415, both in plain text. A command \
 body that is not valid JSON gets 422 with an `error` body.
 
 New commands, event types and optional fields can appear within `/v1`. \

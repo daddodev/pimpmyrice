@@ -2,14 +2,14 @@
 The folder `pimp theme export` writes, `<out_dir>/<theme>_<mode>/`: the
 files the modules' `file` actions render there, then the wallpaper and a
 README. Also the .zip files the app downloads: such a folder packed, and a
-theme's share file.
+theme's share file, which `unpack_share_zip` reads back.
 """
 
 import logging
 import os
 import shutil
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterable, Mapping
 
 from pimpmyrice.colors import LinkPalette, Palette
@@ -128,6 +128,29 @@ def _clashes(name: str, taken: Iterable[str]) -> bool:
     )
 
 
+def linked_globals(theme: Theme) -> tuple[set[str], set[str]]:
+    """
+    The global styles and palettes a theme links with `from_global`.
+
+    Args:
+        theme (Theme): The theme.
+
+    Returns:
+        tuple[set[str], set[str]]: The styles' names, and the palettes'.
+    """
+    styles = {
+        name
+        for style in (theme.style, *(m.style for m in theme.modes.values()))
+        if isinstance(name := style.get("from_global"), str)
+    }
+    palettes = {
+        m.palette.from_global
+        for m in theme.modes.values()
+        if isinstance(m.palette, LinkPalette)
+    }
+    return styles, palettes
+
+
 def share_zip(
     theme: Theme,
     dest: Path,
@@ -174,16 +197,7 @@ def share_zip(
         wallpaper["path"] = name
     entries = {f"{folder}/{name}": source for name, source in images.items()}
 
-    linked_styles = {
-        name
-        for style in (theme.style, *(m.style for m in theme.modes.values()))
-        if isinstance(name := style.get("from_global"), str)
-    }
-    linked_palettes = {
-        m.palette.from_global
-        for m in theme.modes.values()
-        if isinstance(m.palette, LinkPalette)
-    }
+    linked_styles, linked_palettes = linked_globals(theme)
     for kind, names, known, directory in (
         ("style", linked_styles, styles, STYLES_DIR),
         ("palette", linked_palettes, palettes, PALETTES_DIR),
@@ -202,3 +216,59 @@ def share_zip(
         archive.writestr(f"{folder}/theme.yaml", text)
         for name, source in entries.items():
             archive.write(source, name)
+
+
+# what a share file may unpack to
+MAX_SHARE_BYTES = 200 * 1024 * 1024
+
+
+def unpack_share_zip(archive: Path, dest: Path) -> Path:
+    """
+    Unpack a share file, as `share_zip` writes it, into an empty folder:
+    the theme's folder, and the `.yaml` files in `styles/` and `palettes/`.
+    Other members, and names that would leave `dest`, are left out.
+
+    Args:
+        archive (Path): The .zip.
+        dest (Path): An empty folder.
+
+    Returns:
+        Path: The theme's folder in `dest`, `themes/<name>`.
+
+    Raises:
+        Exception: If the file is not a .zip, or does not hold one theme
+            folder with a theme.yaml, or unpacks to more than 200 MB.
+    """
+    try:
+        opened = zipfile.ZipFile(archive)
+    except zipfile.BadZipFile as e:
+        raise Exception("not a share file: it is not a .zip") from e
+    with opened:
+        members: list[tuple[zipfile.ZipInfo, Path]] = []
+        themes: set[str] = set()
+        for info in opened.infolist():
+            parts = PurePosixPath(info.filename).parts
+            target = dest.joinpath(*parts)
+            if info.is_dir() or path_in_dir(target, dest) is None:
+                continue
+            match parts:
+                case ("themes", name, _, *_):
+                    themes.add(name)
+                case ("styles" | "palettes", file) if file.endswith(".yaml"):
+                    pass
+                case _:
+                    continue
+            members.append((info, target))
+        if len(themes) != 1:
+            raise Exception("not a share file: it needs one folder in themes/")
+        folder = dest / "themes" / themes.pop()
+        if not any(target == folder / "theme.yaml" for _, target in members):
+            raise Exception(f'not a share file: "{folder.name}" has no theme.yaml')
+        # the sizes the .zip declares, which reading does not go past
+        if sum(info.file_size for info, _ in members) > MAX_SHARE_BYTES:
+            raise Exception("the share file unpacks to more than 200 MB")
+        for info, target in members:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with opened.open(info) as source, open(target, "xb") as out:
+                shutil.copyfileobj(source, out)
+    return folder
