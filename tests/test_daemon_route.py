@@ -27,6 +27,7 @@ from pimpmyrice.results import (
     ArchiveResult,
     GenResult,
     PalettesResult,
+    ThemeDictResult,
     ThemeFileResult,
     ThemeImportResult,
 )
@@ -378,6 +379,13 @@ def test_uploads_replace_wallpapers_and_feed_palettes(
     assert isinstance(read, ThemeFileResult)
     file = read.file
     file["modes"]["dark"]["wallpaper"] = {"path": upload, "mode": "fit"}
+    # an editor's draft reads the upload too
+    resolved = read_events(
+        post(client, c.ThemeDict(theme="route_replace", mode="dark", file=file)),
+        print,
+    )
+    assert isinstance(resolved, ThemeDictResult)
+    assert "upload:" not in resolved.theme_dict["wallpaper"]["path"]
     update = c.ThemeUpdate(theme="route_replace", file=file)
     assert read_events(post(client, update), print) is not None
 

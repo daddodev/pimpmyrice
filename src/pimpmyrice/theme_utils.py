@@ -433,6 +433,38 @@ def _pending_as_undefined(
     return type(data)(copy)
 
 
+def style_layers(
+    theme: Theme,
+    mode_name: str,
+    styles: Mapping[str, Style],
+    styles_names: list[str] | None = None,
+) -> list[Style]:
+    """
+    The styles `gen_theme_dict` merges over the base style, in order: the
+    theme style's `from_global`, the theme style, the mode style's
+    `from_global`, the mode style, then each style in `styles_names`.
+
+    Raises:
+        Exception: If the mode or a global style is missing.
+    """
+    if mode_name not in theme.modes:
+        raise not_found("mode", mode_name, theme.modes, where=f'theme "{theme.name}"')
+
+    def global_style(name: str) -> Style:
+        if name not in styles:
+            raise not_found("style", name, styles)
+        return styles[name]
+
+    layers: list[Style] = []
+    for style in (theme.style, theme.modes[mode_name].style):
+        if from_global := style.get("from_global"):
+            layers.append(global_style(from_global))
+        layers.append({k: v for k, v in style.items() if k != "from_global"})
+    for name in styles_names or []:
+        layers.append(global_style(name))
+    return layers
+
+
 def gen_theme_dict(
     theme: Theme,
     mode_name: str,
@@ -467,23 +499,7 @@ def gen_theme_dict(
         Exception: If the mode, a global style or a global palette is
             missing, or a reference does not resolve.
     """
-    if mode_name not in theme.modes:
-        raise not_found("mode", mode_name, theme.modes, where=f'theme "{theme.name}"')
-    global_styles = styles
-
-    def global_style(name: str) -> Style:
-        if name not in global_styles:
-            raise not_found("style", name, global_styles)
-        return global_styles[name]
-
-    layers: list[Style] = []
-    for style in (theme.style, theme.modes[mode_name].style):
-        if from_global := style.get("from_global"):
-            layers.append(global_style(from_global))
-        layers.append({k: v for k, v in style.items() if k != "from_global"})
-
-    for name in styles_names or []:
-        layers.append(global_style(name))
+    layers = style_layers(theme, mode_name, styles, styles_names)
 
     palette = resolve_palette(theme, mode_name, palettes, palette_name)
 

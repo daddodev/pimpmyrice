@@ -15,7 +15,7 @@ Code: `config_paths.py`, `files.py`, `schemas.py`, `migrations/`, `config_file.p
 
 ```
 <config folder>/
-    config.yaml              current theme and mode, disabled_modules, daemon settings
+    config.yaml              current theme and mode, remembered overrides, disabled_modules, daemon settings
     base_style.yaml          a default for every style keyword
     theme_filters.yaml       the app's saved theme filters, shared by its clients
     themes/<name>/           theme.yaml and wallpapers
@@ -60,13 +60,13 @@ Read and write config files with `files.py`.
 
 ## config.yaml
 
-`ThemeConfig` holds `theme`, `mode`, `disabled_modules` and `daemon`. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
+`ThemeConfig` holds `theme`, `mode`, `palette`, `styles`, `disabled_modules` and `daemon`. `palette` and `styles` are the global palette and styles the last apply of a theme used, which applies of the current theme keep (`themes.md`, Applying); `_save` writes them only while they hold something. A module is enabled unless its name is in `disabled_modules`; `module.yaml` has no `enabled` key.
 
 `daemon:` (`DaemonConfig`: `host`, default 127.0.0.1, `port`, default 5123, `tray`, default true) says how `pimp daemon start` and `restart` run the daemon. Their flags override it for one run, except while the systemd unit is enabled or running: the unit's daemon reads only this section, so `start` and `restart` refuse `--host`, `--port` and `--no-tray`. A missing section means the defaults, and `ConfigFile` writes the section only when the file has one, so pimp adds nothing to a user's file. The daemon does not act on it: a change takes effect at the next start or restart. The watcher's reload of `config.yaml` takes only `disabled_modules`.
 
 `ConfigFile` owns the file and the copy in memory, `ConfigFile.config`, which is also `ThemeManager.config`. The CLI and the daemon can both save the file, so `ConfigFile` never writes its copy over it. Each change reads the file, edits it and saves it:
 
-- `save_theme_and_mode(theme, mode)` saves both, then sets them in the copy.
+- `save_theme_and_mode(theme, mode, palette, styles)` saves the four, then sets them in the copy. Without `palette` and `styles` it clears them.
 - `set_disabled` adds or removes one name in `disabled_modules`.
 - `reload` saves nothing. `load_module` calls it, so a daemon that loads a new module sees the current list.
 

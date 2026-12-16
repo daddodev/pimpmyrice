@@ -68,7 +68,7 @@ def fake_tm(
     theme: str | None, mode: str, modes: dict[str, Any], palettes: dict[str, Palette]
 ) -> Any:
     themes = {"t": SimpleNamespace(modes=modes)}
-    config = SimpleNamespace(theme=theme, mode=mode)
+    config = SimpleNamespace(theme=theme, mode=mode, palette=None, styles=[])
     return SimpleNamespace(themes=themes, config=config, palettes=palettes)
 
 

@@ -263,6 +263,8 @@ class ThemeFileResult(BaseModel):
     # theme.yaml's mtime on disk in milliseconds, read before the content,
     # which `theme update` can check
     last_modified: float
+    # theme.yaml's text, comments included, when it reads as `file`
+    text: str | None = None
 
 
 class ThemeUpdateResult(BaseModel):

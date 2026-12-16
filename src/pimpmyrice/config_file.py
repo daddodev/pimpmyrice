@@ -36,6 +36,10 @@ class ThemeConfig(BaseModel):
 
     theme: str | None = None
     mode: str = "dark"
+    # the global palette and styles the last apply of a theme used instead
+    # of, or over, the theme's own, which applies of the current theme keep
+    palette: str | None = None
+    styles: list[str] = []
     disabled_modules: list[str] = []
     daemon: DaemonConfig = DaemonConfig()
 
@@ -49,10 +53,16 @@ def _read() -> ThemeConfig:
 
 
 def _save(config: ThemeConfig) -> None:
-    """Save the config. A `daemon:` section is written only once it is set."""
+    """
+    Save the config. A `daemon:` section is written only once it is set,
+    and `palette` and `styles` only while they hold something.
+    """
     data = config.model_dump(mode="json")
     if "daemon" not in config.model_fields_set:
         del data["daemon"]
+    for key in ("palette", "styles"):
+        if not data[key]:
+            del data[key]
     save_yaml(CONFIG_FILE, data)
 
 
@@ -82,8 +92,8 @@ class ConfigFile:
 
     `config` is the copy. It is updated in place, so code holding it sees
     every change, and only after the file is saved. This process sets
-    `theme` and `mode` with `save_theme_and_mode`; `disabled_modules` always
-    follows the file. Each read or save that changes the copy reports
+    `theme`, `mode`, `palette` and `styles` with `save_theme_and_mode`;
+    `disabled_modules` always follows the file. Each read or save that changes the copy reports
     `config_changed`.
     """
 
@@ -123,9 +133,16 @@ class ConfigFile:
         before = self.config.model_copy(deep=True)
         self._take(_read(), before)
 
-    def save_theme_and_mode(self, theme: str | None, mode: str) -> None:
+    def save_theme_and_mode(
+        self,
+        theme: str | None,
+        mode: str,
+        palette: str | None = None,
+        styles: list[str] | None = None,
+    ) -> None:
         """
-        Save the current theme and mode, then set them in `config`.
+        Save the current theme and mode, and the overrides its apply used,
+        then set them in `config`.
 
         The other settings keep their content on disk, which then replaces
         the copy in memory.
@@ -133,6 +150,9 @@ class ConfigFile:
         Args:
             theme (str | None): Current theme, None for none.
             mode (str): Current mode.
+            palette (str | None): The global palette used instead of the
+                mode's, or None.
+            styles (list[str] | None): The global styles merged last.
 
         Returns:
             None
@@ -141,11 +161,15 @@ class ConfigFile:
         def set_theme_and_mode(data: dict[str, Any]) -> None:
             data["theme"] = theme
             data["mode"] = mode
+            data["palette"] = palette
+            data["styles"] = styles or []
 
         saved = _edit(set_theme_and_mode)
         before = self.config.model_copy(deep=True)
         self.config.theme = theme
         self.config.mode = mode
+        self.config.palette = palette
+        self.config.styles = list(styles or [])
         self._take(saved, before)
 
     def set_disabled(self, module_name: str, disabled: bool) -> bool:

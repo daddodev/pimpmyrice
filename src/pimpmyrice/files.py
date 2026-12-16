@@ -279,8 +279,12 @@ def _dump(document: Any) -> str:
     return stream.getvalue().removeprefix("%YAML 1.1\n---\n")
 
 
-def _reads_back(dump: str, data: dict[str, Any]) -> bool:
-    loaded = yaml.load(dump, Loader=YAML_LOADER)
+def reads_back(dump: str, data: dict[str, Any]) -> bool:
+    """Whether YAML text reads as the data. Text PyYAML cannot load does not."""
+    try:
+        loaded = yaml.load(dump, Loader=YAML_LOADER)
+    except yaml.YAMLError:
+        return False
     return same_data({} if loaded is None else loaded, data)
 
 
@@ -324,7 +328,7 @@ def dump_yaml(
             if not same_data(document, yaml.load(text, Loader=YAML_LOADER)):
                 raise Exception("ruamel and PyYAML read it differently")
             dump = _dump(_update_node(document, data))
-            if not _reads_back(dump, data):
+            if not reads_back(dump, data):
                 raise Exception("the updated YAML does not load back the same")
         except Exception as e:
             log.warning(f'the comments of "{file}" were not kept: {e}')
@@ -332,7 +336,7 @@ def dump_yaml(
 
     if dump is None:
         dump = _dump(data)
-        if not _reads_back(dump, data):
+        if not reads_back(dump, data):
             raise Exception(
                 f'cannot save "{file}": the YAML does not load back the same'
             )
