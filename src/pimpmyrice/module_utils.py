@@ -364,11 +364,14 @@ class FileAction(BaseAction):
         """
         target = self.target_path(ctx).absolute()
         copy_path = target.with_name(f"{target.name}.bkp")
-        if copy_path.exists():
+        if copy_path.exists() or copy_path.is_symlink():
             log.info(f'keeping existing backup "{copy_path}"')
         elif target.exists():
-            # with its mode, which a private file needs
-            shutil.copy2(target, copy_path)
+            # private until it has the target's mode, which a private file needs
+            fd = os.open(copy_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as copy, target.open("rb") as original:
+                shutil.copyfileobj(original, copy)
+            shutil.copystat(target, copy_path)
             log.info(f'"{target}" copied to "{copy_path.name}"')
 
         link_path = target.with_name(target.name + ".j2")

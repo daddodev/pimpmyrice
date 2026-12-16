@@ -612,18 +612,37 @@ class ModuleManager:
         module_dir = MODULES_DIR / module_name
         if mutils.module_origin(module_dir) == "local":
             raise Exception(f'module "{module_name}" was not cloned from git')
+        status = await mutils.run_git(
+            module_dir, "status", "--porcelain", "--", "module.json", "module.yaml"
+        )
         # Loading renamed its module.json, so a pull that changes it would
         # bring back a file loading ignores, and the update would keep the
         # old manifest.
-        if (module_dir / "module.json.bak").exists():
+        if " D module.json" in status:
             raise Exception(
                 f'module "{module_name}" was converted from module.json; '
                 f'update it with git in "{module_dir}"'
             )
-        # git refuses when the checkout has local changes, also those that
-        # loading's migration of an old module.yaml made
-        await mutils.run_git(module_dir, "pull", "--ff-only")
+        known = self.modules[module_name].file_targets()
+        try:
+            await mutils.run_git(module_dir, "pull", "-q", "--ff-only")
+        except Exception as e:
+            # git refuses to pull over a local change, also the one that
+            # loading's migration of an old module.yaml makes
+            if " M module.yaml" not in status:
+                raise
+            raise Exception(
+                f"{e}\r\nloading rewrites a module.yaml in old syntax, which git "
+                "counts as a change: to take the update, drop it with "
+                f'"git -C {module_dir} checkout -- module.yaml"'
+            ) from e
         self.reload_module(module_name)
+        # A file action the update added backs up the file it would
+        # overwrite, as init does. A disabled module from outside the
+        # official organization waits for its init, as after its install.
+        module = self.modules[module_name]
+        if module.enabled or mutils.module_origin(module_dir) == "official":
+            module.back_up_targets(known)
         log.info(f'module "{module_name}" updated')
 
     async def get_module_file(self, module_name: str) -> ModuleFileResult:

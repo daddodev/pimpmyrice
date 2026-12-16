@@ -285,9 +285,17 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
         save_yaml(manifest, {**load_yaml(manifest), "after": ["exec_upd_local"]})
         git("-C", other, "commit", "-q", "-am", "order it")
         git("-C", other, "push", "-q")
-        with pytest.raises(Exception, match="git pull failed"):
+        with pytest.raises(Exception, match="git pull failed(.|\n)*drop it with"):
             await execute(tm, c.ModuleUpdate(module="exec_upd"))
         assert (module_dir / "module.yaml").read_text().endswith("# mine\n")
+
+        # a checkout loading converted from module.json
+        (module_dir / "module.json").write_text("{}")
+        git("-C", module_dir, "add", "module.json")
+        git("-C", module_dir, "commit", "-q", "-m", "a json manifest")
+        (module_dir / "module.json").unlink()
+        with pytest.raises(Exception, match="was converted from module.json"):
+            await execute(tm, c.ModuleUpdate(module="exec_upd"))
     finally:
         shutil.rmtree(remote, ignore_errors=True)
         shutil.rmtree(other, ignore_errors=True)
@@ -297,10 +305,8 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
     with pytest.raises(Exception, match="was not cloned from git"):
         await execute(tm, c.ModuleUpdate(module="exec_upd_local"))
 
-    # a checkout loading converted from module.json
-    (module_dir / "module.json.bak").write_text("{}")
-    with pytest.raises(Exception, match="was converted from module.json"):
-        await execute(tm, c.ModuleUpdate(module="exec_upd"))
+    with pytest.raises(Exception, match='module "exec_upd_nope" not found'):
+        await execute(tm, c.ModuleUpdate(module="exec_upd_nope"))
 
 
 @pytest.mark.asyncio
