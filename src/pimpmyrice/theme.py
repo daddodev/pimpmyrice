@@ -1139,7 +1139,7 @@ class ThemeManager:
             # a style that resets a key to null cannot fold into the theme's
             # own style, which sets that key again; a palette copies exactly
             if kind == "style" and any(
-                self._dict_or_error(theme, mode) != self._dict_or_error(copy, mode)
+                self._merged_style(theme, mode) != self._merged_style(copy, mode)
                 for mode in theme.modes
             ):
                 raise Exception(
@@ -1158,10 +1158,17 @@ class ThemeManager:
         reload(name)
         log.info(f'{kind} "{name}" deleted')
 
-    def _dict_or_error(self, theme: Theme, mode_name: str) -> dict[str, Any] | str:
-        """A theme's theme_dict in a mode, in JSON form, or its error."""
+    def _merged_style(self, theme: Theme, mode_name: str) -> dict[str, Any] | str:
+        """
+        The base style and a theme's style layers in a mode, merged as the
+        theme_dict merges them but before any expression runs, in JSON form,
+        or the error.
+        """
         try:
-            return dump_style(self._gen_theme_dict(theme, mode_name))
+            merged = AttrDict(deepcopy(self.base_style))
+            for layer in tutils.style_layers(theme, mode_name, self.styles):
+                merged += deepcopy(layer)
+            return dump_style(merged)
         except Exception as e:
             return str(e)
 
@@ -1315,7 +1322,8 @@ class ThemeManager:
         Returns:
             ThemeDictResult: The theme_dict, with the theme and mode it is for.
         """
-        current = not theme_name
+        # the same rule as a preview and a save and apply
+        current = not theme_name or theme_name == self.config.theme
         if file is None:
             theme_name, mode_name = self._theme_and_mode(theme_name, mode_name)
             theme = self.themes[theme_name]

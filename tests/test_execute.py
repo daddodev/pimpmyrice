@@ -1014,6 +1014,16 @@ async def test_deleting_with_unlink_copies_the_global_into_its_themes(
             await execute(tm, c.StyleDelete(name="exec_reset", unlink=True))
         assert "exec_reset" in tm.styles
 
+        # expressions do not run in the check, so a random one does not refuse
+        await execute(tm, c.StyleSet(name="exec_rand", style={}))
+        tm.store.save(
+            example_theme(
+                "exec_unl_rand",
+                style={"from_global": "exec_rand", "pick": "{{ range(99) | random }}"},
+            )
+        )
+        await execute(tm, c.StyleDelete(name="exec_rand", unlink=True))
+
         await execute(tm, c.StyleDelete(name="exec_unl", unlink=True))
 
         theme = tm.themes["exec_unl_user"]
@@ -1024,7 +1034,7 @@ async def test_deleting_with_unlink_copies_the_global_into_its_themes(
         assert "from_global" not in str(on_disk)
         assert "exec_unl" not in tm.styles and "exec_unl" not in tm.palettes
     finally:
-        for file in ("exec_unl.yaml", "exec_reset.yaml"):
+        for file in ("exec_unl.yaml", "exec_reset.yaml", "exec_rand.yaml"):
             (STYLES_DIR / file).unlink(missing_ok=True)
         (PALETTES_DIR / "exec_unl.yaml").unlink(missing_ok=True)
 

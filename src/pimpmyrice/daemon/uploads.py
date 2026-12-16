@@ -5,8 +5,8 @@ readable file name, and share files, as `UPLOADS_DIR/<id>/share.zip`.
 
 An image is decoded and encoded again without its metadata, so a phone
 photo keeps no location or camera data. Commands name an upload as
-`upload:<id>`: `gen`'s images, the wallpapers of `theme update` and
-`theme preview`, `palette generate`'s image and `theme import`'s archive.
+`upload:<id>`: `gen`'s images, the wallpapers of `theme update`,
+`theme preview` and a draft in `theme dict`, `palette generate`'s image and `theme import`'s archive.
 The command route replaces that with the file before the command is queued,
 so the managers only see paths. An upload unused for an hour is deleted.
 """

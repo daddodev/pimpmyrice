@@ -636,6 +636,9 @@ async def test_applies_of_the_current_theme_keep_the_last_overrides(
         assert tm.uses_global("style", "chg_over")
         theme_dict = await tm.get_theme_dict()
         assert theme_dict.theme_dict["chg_key"] == 1
+        # the current theme by name too, as its preview and save do
+        theme_dict = await tm.get_theme_dict("chg_over")
+        assert theme_dict.theme_dict["chg_key"] == 1
 
         # saving and applying the current theme keeps them too
         read = await tm.get_theme_file("chg_over")
