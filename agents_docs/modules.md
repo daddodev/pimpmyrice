@@ -73,6 +73,8 @@ scripts:
 - Takes a snapshot of the modules to run, so a daemon that reloads a module mid-run does not change the run.
 - Hands the snapshot to `run_stages`, logs one summary line and returns `dict[str, ModuleState]` for every module it started with.
 
+`ThemeManager._apply`, which applies and previews go through, keeps how each module ended in `ModuleManager.last_runs` as a `ModuleRun`, and `module list` returns it as `last_run`. Exports leave it alone, and it lives in memory, so it shows only in a daemon.
+
 `module_utils.run_stages(modules, theme_dict, out_dir)` runs the stages for a plain dict of modules and returns their states, so tests of the stage rules need no `ModuleManager`. Each module runs a stage with `Module.run_stage(stage, theme_dict, out_dir)`.
 
 - Stage 1 hands each module a deep copy of the theme_dict. When the module completes, its copy becomes the theme_dict for every later module and stage. A `python` action changes it by mutating its argument or by returning a nonempty `AttrDict`. Any other return value, a plain `dict` included, is dropped. Stage 1 does not layer the module's `modules_styles` entry; a stage 1 module reads `theme_dict.modules_styles.<name>` itself.
@@ -113,6 +115,7 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"] = "<name>"`
 - `execute_init` runs `module_install`, then prepares each `file` action in `theme_apply`. It copies an existing target to `<target>.bkp`, keeping a `.bkp` that already exists, and symlinks `<target>.j2`, next to the target, to the module's template. The link only points the user at the template, since applies read it from the module, so a failed link logs a warning and init goes on. On Windows the warning names Developer Mode.
 - `create_module` checks the name, saves the module as disabled, then calls `module_manifest.create_module_dir`, which refuses a taken path and writes one action of each lifecycle type and an `apply.py`, `module.yaml` last. When the folder cannot be created, the module leaves `disabled_modules` again if `create_module` added it. `create_module` then runs `execute_init`.
 - `delete_module` removes the module directory and its `disabled_modules` entry. The links and `.bkp` files from init stay.
+- `list_official`, the `module official` command, reads the organization's repositories from the GitHub API (`REPOS_API_ADDR`), without archived ones and `.github`, for the app's install list.
 - Module names are one path component that does not start with `.` or `-` (`validate_module_name`).
 
 ## Python packages

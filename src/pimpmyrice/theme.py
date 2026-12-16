@@ -649,7 +649,7 @@ class ThemeManager:
 
         def record(event: ModuleProgress) -> None:
             if event.status != "started":
-                runs[event.module] = ModuleRun(
+                runs[event.module] = self.mm.last_runs[event.module] = ModuleRun(
                     name=event.module,
                     status=event.status,
                     elapsed=event.elapsed,

@@ -102,6 +102,36 @@ def test_a_command_streams_progress_and_its_result(
     assert failed.value.result.modules[0].error == "boom"
 
 
+def test_activity_lists_the_commands_that_ran_with_their_errors(
+    ctx: DaemonContext, client: TestClient
+) -> None:
+    ctx.tm.store.save(example_theme("route_history"))
+    ctx.tm.mm.load_module(write_module("route_hist_ok"))
+    ctx.tm.mm.load_module(write_module("route_hist_boom", "boom"))
+
+    command = c.ThemeSet(
+        theme="route_history", modules=["route_hist_ok", "route_hist_boom"]
+    )
+    read_events(post(client, command), lambda _: None)
+    with pytest.raises(Exception, match='theme "route_gone" not found'):
+        read_events(post(client, c.ThemeSet(theme="route_gone")), lambda _: None)
+    # reads stay out
+    read_events(post(client, c.ThemeList()), lambda _: None)
+
+    response = client.get("/v1/activity", headers=AUTH)
+    assert response.status_code == 200
+    applied, missing = response.json()["commands"][-2:]
+    assert applied["command"] == "theme set"
+    assert applied["source"] == "cli"
+    assert applied["status"] == "failed"
+    assert applied["errors"] == ["[route_hist_boom] boom"]
+    assert missing["status"] == "failed"
+    [error] = missing["errors"]
+    assert error.startswith('theme "route_gone" not found')
+    assert missing["id"] > applied["id"]
+    assert missing["started"] >= applied["started"]
+
+
 def test_logs_replay_and_errors_raise(
     ctx: DaemonContext, client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -163,6 +193,7 @@ def test_every_route_checks_the_token(
         ("GET", "/v1/hello", {}, False),
         ("POST", "/v1/command", {"json": command}, False),
         ("GET", "/v1/events", {}, True),
+        ("GET", "/v1/activity", {}, False),
         ("GET", "/v1/themes/route_wall/wallpaper", {}, True),
         ("GET", f"/v1/uploads/{upload_id}", {}, True),
         (

@@ -16,7 +16,6 @@ from pimpmyrice.colors import LinkPalette
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     CONFIG_FILE,
-    GUI_CONFIG_FILE,
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
@@ -24,7 +23,7 @@ from pimpmyrice.config_paths import (
     THEMES_DIR,
 )
 from pimpmyrice.daemon.context import DaemonContext
-from pimpmyrice.daemon.event_log import DaemonEvent, GuiConfigChanged
+from pimpmyrice.daemon.event_log import DaemonEvent
 from pimpmyrice.daemon.queue import Job
 from pimpmyrice.daemon.watcher import reload_paths
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
@@ -196,7 +195,7 @@ def test_a_module_edit_applies_that_module(
     assert recorder.submitted == [c.Refresh(modules=["watch_module"])]
 
 
-def test_config_never_applies_and_gui_config_is_announced(
+def test_config_never_applies(
     ctx: DaemonContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder = Recorder(ctx, monkeypatch)
@@ -205,13 +204,8 @@ def test_config_never_applies_and_gui_config_is_announced(
 
     # a dotfiles rebuild that brings another theme
     save_yaml(CONFIG_FILE, {**load_yaml(CONFIG_FILE), "theme": "watch_current"})
-    GUI_CONFIG_FILE.write_text("{}")
-    try:
-        reload_paths(ctx, {CONFIG_FILE, GUI_CONFIG_FILE})
-    finally:
-        GUI_CONFIG_FILE.unlink()
+    reload_paths(ctx, {CONFIG_FILE})
     assert recorder.submitted == []
-    assert recorder.events == [GuiConfigChanged()]
 
 
 def test_edited_theme_filters_reload_and_never_apply(

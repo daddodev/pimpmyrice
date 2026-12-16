@@ -1,7 +1,6 @@
 """
 The events `GET /v1/events` sends as server-sent events: the changes the
-managers report, `gui_config_changed` from the watcher, and the activity of
-each state-changing command.
+managers report and the activity of each state-changing command.
 
 Each event has the id `<daemon start time>-<n>`. The daemon keeps the last
 1000, so a client that reconnects gets the ones it missed, or `resync` when
@@ -60,10 +59,25 @@ class CommandFinished(_Activity):
     status: Literal["ok", "failed", "replaced"]
 
 
-class GuiConfigChanged(BaseModel):
-    """The pimp-gui module wrote `gui_config.json`."""
+class CommandRecord(BaseModel):
+    """A state-changing command the daemon ran, and its error lines."""
 
-    type: Literal["gui_config_changed"] = "gui_config_changed"
+    id: int
+    command: str
+    source: Source
+    status: Literal["ok", "failed"]
+    # seconds since the epoch
+    started: float
+    elapsed: float
+    # the errors it logged, a module's as "[module] message", and the
+    # exception that ended it
+    errors: list[str]
+
+
+class Activity(BaseModel):
+    """What `GET /v1/activity` returns: the latest commands, oldest first."""
+
+    commands: list[CommandRecord]
 
 
 class Resync(BaseModel):
@@ -79,7 +93,6 @@ type DaemonEvent = Annotated[
     | CommandStarted
     | CommandProgress
     | CommandFinished
-    | GuiConfigChanged
     | Resync,
     Field(discriminator="type"),
 ]

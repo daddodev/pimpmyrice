@@ -19,7 +19,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode
 from pydantic_core import core_schema
 
 from pimpmyrice.daemon.api import ApiError, Upload
-from pimpmyrice.daemon.event_log import DaemonEvent
+from pimpmyrice.daemon.event_log import Activity, DaemonEvent
 from pimpmyrice.protocol import CommandEvent, CommandRequest, DaemonHello
 from pimpmyrice.schemas import require_tags, schema_nodes
 
@@ -39,6 +39,9 @@ as `?token=`.
 reconnects with `Last-Event-ID` gets the events it missed, or `resync` when \
 the daemon no longer has them.
 - `GET /v1/hello` answers with a `hello`.
+- `GET /v1/activity` answers with an `activity`: the last 100 \
+state-changing commands the daemon ran, oldest first, with the errors each \
+logged. The daemon keeps them in memory, so a restart empties it.
 - `GET /v1/themes/{name}/wallpaper?mode=<mode>&size=thumb|full` answers \
 with the image, its `ETag` and `Last-Modified`, or with 304 and no body when \
 `If-None-Match` names its `ETag`.
@@ -71,6 +74,7 @@ _MESSAGES: list[tuple[str, Any, JsonSchemaMode]] = [
     ("command_event", CommandEvent, "serialization"),
     ("daemon_event", DaemonEvent, "serialization"),
     ("hello", DaemonHello, "serialization"),
+    ("activity", Activity, "serialization"),
     ("upload", Upload, "serialization"),
     ("error", ApiError, "serialization"),
 ]

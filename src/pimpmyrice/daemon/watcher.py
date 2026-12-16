@@ -17,7 +17,6 @@ from pimpmyrice import commands as c
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
     CONFIG_FILE,
-    GUI_CONFIG_FILE,
     JSON_SCHEMA_DIR,
     MODULES_DIR,
     PALETTE_GENERATORS_DIR,
@@ -27,7 +26,6 @@ from pimpmyrice.config_paths import (
     THEME_FILTERS_FILE,
     THEMES_DIR,
 )
-from pimpmyrice.daemon.event_log import GuiConfigChanged
 
 if TYPE_CHECKING:
     from pimpmyrice.daemon.context import DaemonContext
@@ -115,9 +113,6 @@ def _reload(ctx: DaemonContext, path: Path, modules: set[str]) -> str | None:
         return None
     if path == THEME_FILTERS_FILE:
         tm.reload_theme_filters()
-        return None
-    if path == GUI_CONFIG_FILE:
-        ctx.events.publish(GuiConfigChanged())
         return None
 
     if path.parent in (STYLES_DIR, PALETTES_DIR) and path.suffix == ".yaml":

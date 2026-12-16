@@ -117,13 +117,16 @@ class NameListResult(BaseModel):
 
 
 class ModuleSummary(BaseModel):
-    """A module's state and where it came from."""
+    """A module's state, where it came from, and how its last run ended."""
 
     name: str
     enabled: bool
     compatible: bool
     # "official", a repository URL without credentials, or "local"
     origin: str
+    scripts: list[str] = []
+    # the last apply or preview the daemon ran it in, None before the first
+    last_run: ModuleRun | None = None
 
 
 class ModuleListResult(BaseModel):
@@ -131,6 +134,20 @@ class ModuleListResult(BaseModel):
 
     kind: Literal["module_list"] = "module_list"
     modules: list[ModuleSummary]
+
+
+class OfficialModule(BaseModel):
+    """A module of the official GitHub organization."""
+
+    name: str
+    description: str
+
+
+class OfficialModulesResult(BaseModel):
+    """The official modules, which `module install NAME` installs."""
+
+    kind: Literal["official_modules"] = "official_modules"
+    modules: list[OfficialModule]
 
 
 class PaletteColor(BaseModel):
@@ -212,13 +229,6 @@ class ModulesResult(BaseModel):
 
     kind: Literal["modules"] = "modules"
     modules: dict[str, ModuleJson]
-
-
-class GuiConfigResult(BaseModel):
-    """The app's settings and colors, as the pimp-gui module wrote them."""
-
-    kind: Literal["gui_config"] = "gui_config"
-    config: dict[str, Any]
 
 
 class ThemeDictResult(BaseModel):
@@ -321,6 +331,7 @@ type Result = Annotated[
     | ThemeListResult
     | NameListResult
     | ModuleListResult
+    | OfficialModulesResult
     | ThemeShowResult
     | DaemonStatus
     | InfoResult
@@ -328,7 +339,6 @@ type Result = Annotated[
     | ConfigResult
     | BaseStyleResult
     | ModulesResult
-    | GuiConfigResult
     | ThemeDictResult
     | ThemeFiltersResult
     | ThemeFileResult
