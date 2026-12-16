@@ -153,7 +153,9 @@ class DaemonContext:
     async def _run(self, job: Job) -> Status:
         """
         Execute a job and end its stream. Its log records carry its key. A
-        state-changing command joins the history.
+        state-changing command joins the history, except a preview: the
+        editor sends one for each pause in typing, which would push the rest
+        out.
         """
         token = request_id.set(job.log_key)
         started, start = time.time(), time.monotonic()
@@ -182,7 +184,7 @@ class DaemonContext:
             job.end()
 
         status: Literal["ok", "failed"] = "failed" if errors else "ok"
-        if job.command.kind != "read":
+        if job.command.kind not in ("read", "preview"):
             self.history.append(
                 CommandRecord(
                     **job.describe(),

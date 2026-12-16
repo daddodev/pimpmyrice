@@ -14,6 +14,7 @@ from pimpmyrice.config_paths import MODULES_DIR, UPLOADS_DIR
 from pimpmyrice.daemon import api
 from pimpmyrice.daemon.app import create_app
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.queue import Job
 from pimpmyrice.daemon.uploads import save_upload
 from pimpmyrice.dispatch import COMMAND_ROUTE, read_events
 from pimpmyrice.exceptions import CommandFailed
@@ -130,6 +131,26 @@ def test_activity_lists_the_commands_that_ran_with_their_errors(
     assert error.startswith('theme "route_gone" not found')
     assert missing["id"] > applied["id"]
     assert missing["started"] >= applied["started"]
+
+
+@pytest.mark.asyncio
+async def test_activity_keeps_the_watcher_errors_and_leaves_previews_out(
+    ctx: DaemonContext,
+) -> None:
+    await ctx.start(watch=False)
+    try:
+        # the watcher's jobs have no client
+        await ctx._run(Job(901, c.ThemeSet(theme="route_gone"), "watcher"))
+        await ctx._run(Job(902, c.ThemePreview(theme="route_gone", file={}), "app"))
+        logging.getLogger("pimpmyrice.test").error("outside any command")
+    finally:
+        await ctx.stop()
+
+    [record] = [r for r in ctx.history if r.id in (901, 902)]
+    assert (record.id, record.source, record.status) == (901, "watcher", "failed")
+    [error] = record.errors
+    assert error.startswith('theme set failed: theme "route_gone" not found')
+    assert not ctx._errors.lines
 
 
 def test_logs_replay_and_errors_raise(

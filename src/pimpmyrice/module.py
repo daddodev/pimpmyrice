@@ -148,6 +148,7 @@ class ModuleManager:
             if self.modules.pop(name, None) is None:
                 return False
             self._template_hashes.pop(name, None)
+            self.last_runs.pop(name, None)
             self._report(ModuleDeleted(name=name))
             return True
 

@@ -176,6 +176,10 @@ async def test_module_list_keeps_how_each_module_last_ran(tm: ThemeManager) -> N
 
     await execute(tm, c.ModuleDelete(modules=["exec_run_boom"]))
     assert "exec_run_boom" not in tm.mm.last_runs
+    # and a folder removed by hand
+    shutil.rmtree(MODULES_DIR / "exec_run_ok")
+    assert tm.mm.reload_module("exec_run_ok")
+    assert "exec_run_ok" not in tm.mm.last_runs
 
 
 @pytest.mark.asyncio
