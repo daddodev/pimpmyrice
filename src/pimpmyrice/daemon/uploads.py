@@ -27,6 +27,7 @@ from pimpmyrice.commands import (
     Command,
     Gen,
     PaletteGenerate,
+    ThemeDict,
     ThemeImport,
     ThemePreview,
     ThemeUpdate,
@@ -179,6 +180,9 @@ def with_upload_files(command: Command) -> Command:
             return command.model_copy(update={"images": images})
         case ThemeUpdate() | ThemePreview():
             file = _with_upload_wallpapers(command.file)
+            return command.model_copy(update={"file": file})
+        case ThemeDict(file=dict(draft)):
+            file = _with_upload_wallpapers(draft)
             return command.model_copy(update={"file": file})
         case PaletteGenerate(image=str(image)):
             return command.model_copy(update={"image": _resolve(image)})

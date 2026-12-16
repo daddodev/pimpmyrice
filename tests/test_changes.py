@@ -637,8 +637,14 @@ async def test_applies_of_the_current_theme_keep_the_last_overrides(
         theme_dict = await tm.get_theme_dict()
         assert theme_dict.theme_dict["chg_key"] == 1
 
-        # deleting a global forgets it
+        # saving and applying the current theme keeps them too
+        read = await tm.get_theme_file("chg_over")
+        await tm.update_theme("chg_over", read.file, apply=True)
+        assert (tm.config.palette, tm.config.styles) == ("chg_over", ["chg_over"])
+
+        # a deleted global no longer applies, from the next apply on
         await tm.delete_global("style", "chg_over")
+        await tm.apply_theme()
         assert tm.config.styles == []
         assert tm.config.palette == "chg_over"
 

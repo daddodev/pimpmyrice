@@ -280,8 +280,11 @@ def _dump(document: Any) -> str:
 
 
 def reads_back(dump: str, data: dict[str, Any]) -> bool:
-    """Whether YAML text reads as the data."""
-    loaded = yaml.load(dump, Loader=YAML_LOADER)
+    """Whether YAML text reads as the data. Text PyYAML cannot load does not."""
+    try:
+        loaded = yaml.load(dump, Loader=YAML_LOADER)
+    except yaml.YAMLError:
+        return False
     return same_data({} if loaded is None else loaded, data)
 
 

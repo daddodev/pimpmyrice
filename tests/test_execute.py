@@ -1001,6 +1001,19 @@ async def test_deleting_with_unlink_copies_the_global_into_its_themes(
             )
         )
         await execute(tm, c.PaletteDelete(name="exec_unl", unlink=True))
+
+        # a style that resets a key cannot fold into one that sets it again
+        await execute(tm, c.StyleSet(name="exec_reset", style={"bar": None}))
+        tm.store.save(
+            example_theme(
+                "exec_unl_reset",
+                style={"from_global": "exec_reset", "bar": {"exec_x": 1}},
+            )
+        )
+        with pytest.raises(Exception, match='"exec_unl_reset" would look different'):
+            await execute(tm, c.StyleDelete(name="exec_reset", unlink=True))
+        assert "exec_reset" in tm.styles
+
         await execute(tm, c.StyleDelete(name="exec_unl", unlink=True))
 
         theme = tm.themes["exec_unl_user"]
@@ -1011,7 +1024,8 @@ async def test_deleting_with_unlink_copies_the_global_into_its_themes(
         assert "from_global" not in str(on_disk)
         assert "exec_unl" not in tm.styles and "exec_unl" not in tm.palettes
     finally:
-        (STYLES_DIR / "exec_unl.yaml").unlink(missing_ok=True)
+        for file in ("exec_unl.yaml", "exec_reset.yaml"):
+            (STYLES_DIR / file).unlink(missing_ok=True)
         (PALETTES_DIR / "exec_unl.yaml").unlink(missing_ok=True)
 
 
@@ -1036,3 +1050,10 @@ async def test_typed_theme_yaml_keeps_its_comments(tm: ThemeManager) -> None:
     assert theme_yaml.read_text() != text
     assert "# kept on save" in theme_yaml.read_text()
     assert load_yaml(theme_yaml)["tags"] == ["other"]
+
+    # text PyYAML cannot load is not written either, and the save stands
+    tagged = read.text + "tags: !custom [typed]\n"
+    file = {**read.file, "tags": ["typed"]}
+    await execute(tm, c.ThemeUpdate(theme="exec_text", file=file, text=tagged))
+    assert "!custom" not in theme_yaml.read_text()
+    assert load_yaml(theme_yaml)["tags"] == ["typed"]

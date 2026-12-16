@@ -1108,7 +1108,8 @@ class ThemeManager:
     ) -> None:
         """
         Delete a global style or palette that no theme links, or with
-        `unlink`, give the themes that link it a copy of it first.
+        `unlink`, give the themes that link it a copy of it first. A theme
+        whose look the copy would change refuses the unlink.
 
         Args:
             kind (Literal["style", "palette"]): Which kind of global.
@@ -1130,29 +1131,39 @@ class ThemeManager:
         )
         if users and not unlink:
             raise Exception(f'{kind} "{name}" is used by {", ".join(users)}')
+        copies: list[Theme] = []
+        for theme_name in users:
+            theme = self.themes[theme_name]
+            copy = theme.model_copy(deep=True)
+            _copy_global_in(copy, name, loaded[name])
+            # a style that resets a key to null cannot fold into the theme's
+            # own style, which sets that key again; a palette copies exactly
+            if kind == "style" and any(
+                self._dict_or_error(theme, mode) != self._dict_or_error(copy, mode)
+                for mode in theme.modes
+            ):
+                raise Exception(
+                    f'theme "{theme_name}" would look different with a copy of '
+                    f'{kind} "{name}": edit it to stop linking the {kind} first'
+                )
+            copies.append(copy)
         # each save stands alone: a failure leaves the global and the themes
         # not copied yet linking it
-        for theme_name in users:
-            theme = self.themes[theme_name].model_copy(deep=True)
-            _copy_global_in(theme, name, loaded[name])
-            await self.save_theme(theme, old_name=theme_name)
-            log.info(f'theme "{theme_name}" got a copy of {kind} "{name}"')
+        for copy in copies:
+            await self.save_theme(copy, old_name=copy.name)
+            log.info(f'theme "{copy.name}" got a copy of {kind} "{name}"')
         directory = STYLES_DIR if kind == "style" else PALETTES_DIR
         child_path(directory, name, ".yaml").unlink(missing_ok=True)
         reload = self.reload_style if kind == "style" else self.reload_palette
         reload(name)
         log.info(f'{kind} "{name}" deleted')
 
-        # the current theme's applies forget it
-        if (kind == "palette" and self.config.palette == name) or (
-            kind == "style" and name in self.config.styles
-        ):
-            self.config_file.save_theme_and_mode(
-                self.config.theme,
-                self.config.mode,
-                None if kind == "palette" else self.config.palette,
-                [s for s in self.config.styles if kind == "palette" or s != name],
-            )
+    def _dict_or_error(self, theme: Theme, mode_name: str) -> dict[str, Any] | str:
+        """A theme's theme_dict in a mode, in JSON form, or its error."""
+        try:
+            return dump_style(self._gen_theme_dict(theme, mode_name))
+        except Exception as e:
+            return str(e)
 
     def palette_for(
         self,
@@ -1471,8 +1482,11 @@ class ThemeManager:
         if not apply:
             return result
         try:
+            # the current theme applies as the current one, with its overrides
             result.applied = await self.apply_theme(
-                saved, mode_name=mode_name, progress=progress
+                None if saved == self.config.theme else saved,
+                mode_name=mode_name,
+                progress=progress,
             )
         except Exception as e:
             # the save happened, and the app has to know
@@ -1514,8 +1528,17 @@ class ThemeManager:
             theme, mode_name or self.config.mode, warn=False
         )
 
+        # what an apply of it would use: the overrides of the current theme
+        palette_name, styles_names = (
+            self._remembered() if theme_name == self.config.theme else (None, [])
+        )
         result, palette = await self._apply(
-            theme, mode_name, "previewed", progress=progress
+            theme,
+            mode_name,
+            "previewed",
+            palette_name=palette_name,
+            styles_names=styles_names or None,
+            progress=progress,
         )
         if palette is not None:
             self._report(Previewed(theme=theme_name, mode=mode_name, palette=palette))
