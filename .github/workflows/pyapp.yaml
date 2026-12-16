@@ -24,9 +24,6 @@ on:
       - .github/scripts/tray_smoke.sh
       - packaging/windows/**
 
-env:
-  PYAPP_VERSION: "0.31.0"
-
 jobs:
   # The Windows executable goes into an Inno Setup installer here, so pull
   # requests test the installer too. Listed first, though it runs after build.
@@ -115,36 +112,12 @@ jobs:
         if: inputs.wheel_artifact == ''
         run: uv build --wheel
 
-      - name: Build the Python archive
+      - name: Build the executable
         id: python
         run: |
           wheel=$(ls dist/*.whl)
           echo "version=$(basename "$wheel" | cut -d- -f2)" >> "$GITHUB_OUTPUT"
-          mkdir build
-          uv export --frozen --no-dev --extra daemon --no-emit-project --no-header -o build/requirements.txt
-          uv run --no-project --python 3.14 python packaging/pyapp/build_distribution.py \
-            ${{ matrix.target }} build/requirements.txt "$wheel" build/python.tar.zst
-
-      - name: Build the executable
-        env:
-          PYAPP_PROJECT_NAME: pimpmyrice
-          PYAPP_PROJECT_VERSION: ${{ steps.python.outputs.version }}
-          PYAPP_EXEC_SPEC: "pimpmyrice.__main__:main"
-          PYAPP_PYTHON_VERSION: "3.12"
-          PYAPP_DISTRIBUTION_PYTHON_PATH: ${{ runner.os == 'Windows' && 'python\python.exe' || 'python/bin/python3' }}
-          PYAPP_DISTRIBUTION_SITE_PACKAGES_PATH: ${{ runner.os == 'Windows' && 'python\Lib\site-packages' || 'python/lib/python3.12/site-packages' }}
-          # nothing installs or downloads at runtime: the archive holds it all
-          PYAPP_SKIP_INSTALL: "1"
-          # each version unpacks its own copy, so clearing PyApp's cache breaks nothing
-          PYAPP_FULL_ISOLATION: "1"
-          # PYAPP holds the executable's path instead of 1, so pimp can name
-          # the executable, not this version's unpacked Python
-          PYAPP_PASS_LOCATION: "1"
-        run: |
-          archive="$PWD/build/python.tar.zst"
-          if [ "$RUNNER_OS" = Windows ]; then archive=$(cygpath -m "$archive"); fi
-          PYAPP_DISTRIBUTION_PATH="$archive" \
-            cargo install pyapp --version "$PYAPP_VERSION" --locked --root build/pyapp
+          bash packaging/pyapp/build.sh ${{ matrix.target }} "$wheel" build/pimp
 
       - name: Package the executable
         id: package
@@ -153,13 +126,13 @@ jobs:
           mkdir out run
           if [ "$RUNNER_OS" = Windows ]; then
             file=pimpmyrice-$version-${{ matrix.name }}.exe
-            cp build/pyapp/bin/pyapp.exe "out/$file"
+            cp build/pimp "out/$file"
             cp "out/$file" run/pimp.exe
             exe=pimp.exe
           else
             file=pimpmyrice-$version-${{ matrix.name }}.tar.gz
             mkdir pack
-            cp build/pyapp/bin/pyapp pack/pimp
+            cp build/pimp pack/pimp
             # a tarball keeps the executable bit, which a plain download loses
             tar -czf "out/$file" -C pack pimp
             tar -xzf "out/$file" -C run
@@ -172,7 +145,6 @@ jobs:
           mib() { echo "$(( ($(wc -c < "$1") + 524288) / 1048576 )) MiB"; }
           {
             echo "### ${{ matrix.name }}"
-            echo "- python archive: $(mib build/python.tar.zst)"
             echo "- executable: $(mib "run/$exe")"
             echo "- $file: $(mib "out/$file")"
           } | tee -a "$GITHUB_STEP_SUMMARY"

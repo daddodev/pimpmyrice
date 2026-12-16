@@ -4,6 +4,7 @@ import os
 import random
 import shutil
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -26,7 +27,7 @@ from pimpmyrice.changes import (
     no_changes,
 )
 from pimpmyrice.color_extract import extract_colors
-from pimpmyrice.colors import LinkPalette, Palette
+from pimpmyrice.colors import GlobalPalette, LinkPalette, Palette
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR, THEME_FILTERS_FILE
 from pimpmyrice.edit_args import child_path
@@ -35,6 +36,7 @@ from pimpmyrice.files import (
     create_config_dirs,
     download_file,
     load_yaml,
+    reads_back,
     same_data,
     save_yaml,
     write_atomic,
@@ -72,9 +74,11 @@ from pimpmyrice.theme_store import (
 from pimpmyrice.theme_utils import (
     Mode,
     PaletteGeneratorType,
+    Style,
     Theme,
     dump_style,
     get_palette_generators,
+    parse_colors_in_style,
 )
 from pimpmyrice.utils import (
     AttrDict,
@@ -427,7 +431,9 @@ class ThemeManager:
         if old_name and old_name != name:
             self._report(ThemeDeleted(name=old_name))
             if self.config.theme == old_name:
-                self.config_file.save_theme_and_mode(name, self.config.mode)
+                self.config_file.save_theme_and_mode(
+                    name, self.config.mode, self.config.palette, self.config.styles
+                )
         self._report(ThemeSaved(name=name))
         return name
 
@@ -557,8 +563,11 @@ class ThemeManager:
         Args:
             theme_name (str | None): Theme name. Defaults to current.
             mode_name (str | None): Mode name. Defaults to config.
-            palette_name (str | None): Palette name. Defaults to None.
-            styles_names (list[str] | None): Styles to include. Defaults to None.
+            palette_name (str | None): Global palette to use instead of the
+                mode's. Defaults to the remembered one for the current theme,
+                and to None for a named theme. The apply remembers it.
+            styles_names (list[str] | None): Global styles to merge last,
+                defaulted and remembered the same way.
             include_modules (list[str] | None): Modules allowlist. Defaults to None.
             exclude_modules (list[str] | None): Modules denylist. Defaults to None.
             print_theme_dict (bool): Log generated dict. Defaults to False.
@@ -571,6 +580,12 @@ class ThemeManager:
             if not self.config.theme:
                 raise Exception("No current theme")
             theme_name = self.config.theme
+            # an apply of the current theme keeps the last overrides
+            remembered_palette, remembered_styles = self._remembered()
+            if palette_name is None:
+                palette_name = remembered_palette
+            if styles_names is None:
+                styles_names = remembered_styles or None
         # the current theme too: a reload drops a theme whose folder is gone
         if theme_name not in self.themes:
             raise not_found("theme", theme_name, self.themes)
@@ -593,7 +608,9 @@ class ThemeManager:
             progress=progress,
         )
 
-        self.config_file.save_theme_and_mode(theme_name, requested_mode)
+        self.config_file.save_theme_and_mode(
+            theme_name, requested_mode, palette_name, styles_names
+        )
         if palette is not None:
             self._report(
                 Applied(
@@ -745,14 +762,19 @@ class ThemeManager:
         mode_name: str,
         palette_name: str | None = None,
         styles_names: list[str] | None = None,
+        base_style: Style | None = None,
+        styles: dict[str, Style] | None = None,
     ) -> AttrDict:
-        """`gen_theme_dict` with this manager's styles, naming the theme on failure."""
+        """
+        `gen_theme_dict` with this manager's styles, or the given ones,
+        naming the theme on failure.
+        """
         try:
             return tutils.gen_theme_dict(
                 theme,
                 mode_name,
-                self.base_style,
-                self.styles,
+                self.base_style if base_style is None else base_style,
+                self.styles if styles is None else styles,
                 self.palettes,
                 palette_name=palette_name,
                 styles_names=styles_names,
@@ -1081,13 +1103,18 @@ class ThemeManager:
         if self.uses_global(kind, name):
             await self.apply_theme(progress=progress)
 
-    async def delete_global(self, kind: Literal["style", "palette"], name: str) -> None:
+    async def delete_global(
+        self, kind: Literal["style", "palette"], name: str, unlink: bool = False
+    ) -> None:
         """
-        Delete a global style or palette that no theme links.
+        Delete a global style or palette that no theme links, or with
+        `unlink`, give the themes that link it a copy of it first. A theme
+        whose look the copy would change refuses the unlink.
 
         Args:
             kind (Literal["style", "palette"]): Which kind of global.
             name (str): Its name.
+            unlink (bool): Copy the global into the themes that link it.
 
         Returns:
             None
@@ -1102,13 +1129,48 @@ class ThemeManager:
             if (kind == "style" and theme.style.get("from_global") == name)
             or any(self.uses_global(kind, name, theme.name, m) for m in theme.modes)
         )
-        if users:
+        if users and not unlink:
             raise Exception(f'{kind} "{name}" is used by {", ".join(users)}')
+        copies: list[Theme] = []
+        for theme_name in users:
+            theme = self.themes[theme_name]
+            copy = theme.model_copy(deep=True)
+            _copy_global_in(copy, name, loaded[name])
+            # a style that resets a key to null cannot fold into the theme's
+            # own style, which sets that key again; a palette copies exactly
+            if kind == "style" and any(
+                self._merged_style(theme, mode) != self._merged_style(copy, mode)
+                for mode in theme.modes
+            ):
+                raise Exception(
+                    f'theme "{theme_name}" would look different with a copy of '
+                    f'{kind} "{name}": edit it to stop linking the {kind} first'
+                )
+            copies.append(copy)
+        # each save stands alone: a failure leaves the global and the themes
+        # not copied yet linking it
+        for copy in copies:
+            await self.save_theme(copy, old_name=copy.name)
+            log.info(f'theme "{copy.name}" got a copy of {kind} "{name}"')
         directory = STYLES_DIR if kind == "style" else PALETTES_DIR
         child_path(directory, name, ".yaml").unlink(missing_ok=True)
         reload = self.reload_style if kind == "style" else self.reload_palette
         reload(name)
         log.info(f'{kind} "{name}" deleted')
+
+    def _merged_style(self, theme: Theme, mode_name: str) -> dict[str, Any] | str:
+        """
+        The base style and a theme's style layers in a mode, merged as the
+        theme_dict merges them but before any expression runs, in JSON form,
+        or the error.
+        """
+        try:
+            merged = AttrDict(deepcopy(self.base_style))
+            for layer in tutils.style_layers(theme, mode_name, self.styles):
+                merged += deepcopy(layer)
+            return dump_style(merged)
+        except Exception as e:
+            return str(e)
 
     def palette_for(
         self,
@@ -1125,7 +1187,8 @@ class ThemeManager:
             theme_name (str | None): Theme name. Defaults to the current one.
             mode_name (str | None): Mode name. Defaults to the config's mode.
             palette_name (str | None): Global palette to use instead of the
-                mode's. Defaults to None.
+                mode's. Defaults to the remembered one for the current
+                theme, else None.
 
         Returns:
             Palette | None: The palette, or None where the apply would fail.
@@ -1136,6 +1199,10 @@ class ThemeManager:
         mode_name = tutils.resolve_mode_name(
             theme, mode_name or self.config.mode, warn=False
         )
+        if palette_name is None and not theme_name:
+            palette_name = self.config.palette
+            if palette_name not in self.palettes:
+                palette_name = None
         try:
             return tutils.resolve_palette(theme, mode_name, self.palettes, palette_name)
         except Exception:
@@ -1150,7 +1217,8 @@ class ThemeManager:
     ) -> bool:
         """
         Whether a theme or its mode names a global style or palette with
-        `from_global`, so that an apply reads it.
+        `from_global`, or the current theme's remembered overrides name it,
+        so that an apply reads it.
 
         Args:
             kind (Literal["style", "palette"]): Which kind of global.
@@ -1161,6 +1229,10 @@ class ThemeManager:
         Returns:
             bool: Whether an apply of the theme reads it, False with no theme.
         """
+        if not theme_name and name in (
+            [self.config.palette] if kind == "palette" else self.config.styles
+        ):
+            return True
         theme = self.themes.get(theme_name or self.config.theme or "")
         if theme is None or not theme.modes:
             return False
@@ -1172,6 +1244,23 @@ class ThemeManager:
                 mode.palette.from_global == name
             )
         return name in (theme.style.get("from_global"), mode.style.get("from_global"))
+
+    def _remembered(self) -> tuple[str | None, list[str]]:
+        """
+        The overrides the current theme's last apply used, without the
+        globals that are gone since.
+        """
+        palette = self.config.palette
+        if palette is not None and palette not in self.palettes:
+            log.warning(f'palette "{palette}" is gone, the mode\'s own applies')
+            palette = None
+        styles = []
+        for name in self.config.styles:
+            if name in self.styles:
+                styles.append(name)
+            else:
+                log.warning(f'style "{name}" is gone, it no longer applies')
+        return palette, styles
 
     async def show_theme(
         self, theme_name: str | None = None, mode_name: str | None = None
@@ -1209,21 +1298,59 @@ class ThemeManager:
         )
 
     async def get_theme_dict(
-        self, theme_name: str | None = None, mode_name: str | None = None
+        self,
+        theme_name: str | None = None,
+        mode_name: str | None = None,
+        file: dict[str, Any] | None = None,
+        base_style: dict[str, Any] | None = None,
+        styles: dict[str, dict[str, Any]] | None = None,
     ) -> ThemeDictResult:
         """
         The theme_dict an apply of a theme in a mode hands to the modules,
-        in JSON form.
+        in JSON form. The current theme's has its remembered overrides, and
+        an editor's unsaved content takes the place of the saved one.
 
         Args:
             theme_name (str | None): Theme name. Defaults to the current one.
             mode_name (str | None): Mode name. Defaults to the config's mode.
+            file (dict[str, Any] | None): theme.yaml content to read instead
+                of the theme's.
+            base_style (dict[str, Any] | None): A base style to read instead.
+            styles (dict[str, dict[str, Any]] | None): Global styles by name,
+                which replace the saved ones and merge last.
 
         Returns:
             ThemeDictResult: The theme_dict, with the theme and mode it is for.
         """
-        theme_name, mode_name = self._theme_and_mode(theme_name, mode_name)
-        theme_dict = self._gen_theme_dict(self.themes[theme_name], mode_name)
+        # the same rule as a preview and a save and apply
+        current = not theme_name or theme_name == self.config.theme
+        if file is None:
+            theme_name, mode_name = self._theme_and_mode(theme_name, mode_name)
+            theme = self.themes[theme_name]
+        else:
+            theme_name = theme_name or self.config.theme
+            if not theme_name:
+                raise Exception("no theme set")
+            theme = theme_from_file(file, self._loaded(theme_name).path, theme_name)
+            if mode_name and mode_name not in theme.modes:
+                raise not_found("mode", mode_name, theme.modes, f'theme "{theme_name}"')
+            mode_name = tutils.resolve_mode_name(
+                theme, mode_name or self.config.mode, warn=False
+            )
+        palette_name, styles_names = self._remembered() if current else (None, [])
+        drafts = {
+            name: parse_colors_in_style(style) for name, style in (styles or {}).items()
+        }
+        theme_dict = self._gen_theme_dict(
+            theme,
+            mode_name,
+            palette_name=palette_name,
+            styles_names=[*styles_names, *drafts] or None,
+            base_style=(
+                None if base_style is None else parse_colors_in_style(base_style)
+            ),
+            styles={**self.styles, **drafts},
+        )
         return ThemeDictResult(
             theme=theme_name, mode=mode_name, theme_dict=dump_style(theme_dict)
         )
@@ -1288,8 +1415,15 @@ class ThemeManager:
             again = _mtime(loaded.path)
             if again is not None:
                 mtime, theme = again, read_theme(loaded.path)
+        file = dump_theme(theme)
+        # the text as it is, comments included, unless it reads otherwise,
+        # as old syntax does
+        text = (loaded.path / "theme.yaml").read_text(encoding="utf-8")
         return ThemeFileResult(
-            name=theme_name, file=dump_theme(theme), last_modified=mtime
+            name=theme_name,
+            file=file,
+            last_modified=mtime,
+            text=text if reads_back(text, file) else None,
         )
 
     async def update_theme(
@@ -1298,6 +1432,7 @@ class ThemeManager:
         file: dict[str, Any],
         new_name: str | None = None,
         last_modified: float | None = None,
+        text: str | None = None,
         apply: bool = False,
         mode_name: str | None = None,
         progress: ProgressSink = no_progress,
@@ -1313,6 +1448,8 @@ class ThemeManager:
             new_name (str | None): A new name, made directory-safe.
             last_modified (float | None): The `last_modified` the edit
                 started from. The update fails when the theme changed since.
+            text (str | None): theme.yaml as typed, written instead of the
+                dump when it reads as the saved content.
             apply (bool): Apply the theme once saved.
             mode_name (str | None): The mode to apply. Defaults to the
                 config's.
@@ -1342,14 +1479,22 @@ class ThemeManager:
         if not theme.modes:
             raise Exception("a theme needs at least one mode")
         saved = await self.save_theme(theme, old_name=theme_name)
+        theme_yaml = self.themes[saved].path / "theme.yaml"
+        # typed text that reads as what the save wrote keeps its comments;
+        # memory already holds that content, so the watcher reloads nothing
+        if text is not None and reads_back(text, load_yaml(theme_yaml)):
+            write_atomic(theme_yaml, text)
         log.info(f'theme "{saved}" saved')
 
         result = ThemeUpdateResult(name=saved)
         if not apply:
             return result
         try:
+            # the current theme applies as the current one, with its overrides
             result.applied = await self.apply_theme(
-                saved, mode_name=mode_name, progress=progress
+                None if saved == self.config.theme else saved,
+                mode_name=mode_name,
+                progress=progress,
             )
         except Exception as e:
             # the save happened, and the app has to know
@@ -1391,8 +1536,17 @@ class ThemeManager:
             theme, mode_name or self.config.mode, warn=False
         )
 
+        # what an apply of it would use: the overrides of the current theme
+        palette_name, styles_names = (
+            self._remembered() if theme_name == self.config.theme else (None, [])
+        )
         result, palette = await self._apply(
-            theme, mode_name, "previewed", progress=progress
+            theme,
+            mode_name,
+            "previewed",
+            palette_name=palette_name,
+            styles_names=styles_names or None,
+            progress=progress,
         )
         if palette is not None:
             self._report(Previewed(theme=theme_name, mode=mode_name, palette=palette))
@@ -1745,3 +1899,36 @@ def _free_global(
         n += 1
         dest = child_path(directory, f"{name}_{n}", ".yaml")
     return dest
+
+
+def _merged(under: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """Two styles merged key by key, as the theme_dict's layers merge."""
+    merged = dict(under)
+    for key, value in over.items():
+        below = merged.get(key)
+        if isinstance(value, dict) and isinstance(below, dict):
+            merged[key] = _merged(below, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _copy_global_in(theme: Theme, name: str, content: Style | GlobalPalette) -> None:
+    """
+    Replace a theme's links to a global with a copy of it: the palette's
+    colors in each mode that links it, or the style's keys under the
+    theme's or mode's own.
+    """
+    if isinstance(content, GlobalPalette):
+        colors = Palette.model_validate(content.model_dump(exclude={"name"}))
+        for mode in theme.modes.values():
+            if isinstance(mode.palette, LinkPalette) and (
+                mode.palette.from_global == name
+            ):
+                mode.palette = colors.model_copy(deep=True)
+        return
+    holders: list[Theme | Mode] = [theme, *theme.modes.values()]
+    for holder in holders:
+        if holder.style.get("from_global") == name:
+            own = {k: v for k, v in holder.style.items() if k != "from_global"}
+            holder.style = _merged(deepcopy(content), own)

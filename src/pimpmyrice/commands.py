@@ -134,11 +134,21 @@ class ThemeShow(_Read):
 
 
 class ThemeDict(_Read):
-    """The theme_dict an apply of a theme in a mode hands to the modules."""
+    """
+    The theme_dict an apply of a theme in a mode hands to the modules, with
+    the remembered overrides for the current theme, or with unsaved content
+    for an editor.
+    """
 
     command: Literal["theme dict"] = "theme dict"
     theme: str | None = None
     mode: str | None = None
+    # theme.yaml content to read instead of the saved theme's
+    file: ThemeFileJson | None = None
+    # a base style to read instead of the saved one
+    base_style: dict[str, Any] | None = None
+    # global styles by name, which replace the saved ones and merge last
+    styles: dict[str, dict[str, Any]] = {}
 
 
 class ModeSet(_Command):
@@ -180,10 +190,14 @@ class StyleSet(_Command):
 
 
 class StyleDelete(_Command):
-    """Delete a global style that no theme links."""
+    """
+    Delete a global style that no theme links, or with `unlink`, give each
+    theme that links it a copy of its keys first.
+    """
 
     command: Literal["style delete"] = "style delete"
     name: str
+    unlink: bool = False
 
 
 class PaletteGet(_Read):
@@ -204,10 +218,14 @@ class PaletteSet(_Command):
 
 
 class PaletteDelete(_Command):
-    """Delete a global palette that no theme links."""
+    """
+    Delete a global palette that no theme links, or with `unlink`, give each
+    mode that links it a copy of its colors first.
+    """
 
     command: Literal["palette delete"] = "palette delete"
     name: str
+    unlink: bool = False
 
 
 class TagsAdd(_Command):
@@ -375,6 +393,9 @@ class ThemeUpdate(_Command):
     # the `last_modified` of `theme file` the edit started from: the update
     # fails when the theme changed since
     last_modified: float | None = None
+    # theme.yaml as typed, written instead of the dump when it reads as the
+    # saved content, so its comments stay
+    text: str | None = None
     apply: bool = False
     # the mode to apply, the config's by default
     mode: str | None = None
