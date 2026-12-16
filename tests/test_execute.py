@@ -409,6 +409,12 @@ async def test_global_styles_and_palettes_round_trip(tm: ThemeManager) -> None:
         assert style_file.exists() and palette_file.exists()
 
         tm.store.delete("exec_glob_user")
+        modeless = example_theme("exec_glob_user", style={"from_global": "exec_glob"})
+        modeless.modes = {}
+        tm.store.save(modeless)
+        with pytest.raises(Exception, match="is used by exec_glob_user"):
+            await execute(tm, c.StyleDelete(name="exec_glob"))
+        tm.store.delete("exec_glob_user")
         await execute(tm, c.StyleDelete(name="exec_glob"))
         await execute(tm, c.PaletteDelete(name="exec_glob"))
         assert not style_file.exists() and not palette_file.exists()

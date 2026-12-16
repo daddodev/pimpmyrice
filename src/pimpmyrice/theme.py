@@ -1096,7 +1096,9 @@ class ThemeManager:
         users = sorted(
             theme.name
             for theme in self.themes.values()
-            if any(self.uses_global(kind, name, theme.name, m) for m in theme.modes)
+            # a theme without modes still links its style
+            if (kind == "style" and theme.style.get("from_global") == name)
+            or any(self.uses_global(kind, name, theme.name, m) for m in theme.modes)
         )
         if users:
             raise Exception(f'{kind} "{name}" is used by {", ".join(users)}')
