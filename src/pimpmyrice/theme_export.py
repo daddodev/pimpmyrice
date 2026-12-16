@@ -12,10 +12,12 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterable, Mapping
 
+import yaml
+
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR
 from pimpmyrice.edit_args import child_path
-from pimpmyrice.files import dump_yaml
+from pimpmyrice.files import YAML_LOADER, dump_yaml
 from pimpmyrice.theme_store import dump_theme, path_in_dir
 from pimpmyrice.theme_utils import Style, Theme
 
@@ -226,7 +228,9 @@ def unpack_share_zip(archive: Path, dest: Path) -> Path:
     """
     Unpack a share file, as `share_zip` writes it, into an empty folder:
     the theme's folder, and the `.yaml` files in `styles/` and `palettes/`.
-    Other members, and names that would leave `dest`, are left out.
+    Other members, and names that would leave `dest`, are left out. A
+    `.yaml` file with YAML aliases is refused: walking the shared nodes as a
+    tree can take exponential time, and `share_zip` writes none.
 
     Args:
         archive (Path): The .zip.
@@ -237,7 +241,8 @@ def unpack_share_zip(archive: Path, dest: Path) -> Path:
 
     Raises:
         Exception: If the file is not a .zip, or does not hold one theme
-            folder with a theme.yaml, or unpacks to more than 200 MB.
+            folder with a theme.yaml, or unpacks to more than 200 MB, or a
+            .yaml file in it uses aliases.
     """
     try:
         opened = zipfile.ZipFile(archive)
@@ -271,4 +276,12 @@ def unpack_share_zip(archive: Path, dest: Path) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             with opened.open(info) as source, open(target, "xb") as out:
                 shutil.copyfileobj(source, out)
+            if target.suffix == ".yaml":
+                with open(target, encoding="utf-8") as text:
+                    # parse events only: they hold an alias, not its expansion
+                    if any(
+                        isinstance(event, yaml.AliasEvent)
+                        for event in yaml.parse(text, Loader=YAML_LOADER)
+                    ):
+                        raise Exception(f'"{info.filename}" uses YAML aliases')
     return folder

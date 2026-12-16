@@ -75,7 +75,13 @@ from pimpmyrice.theme_utils import (
     dump_style,
     get_palette_generators,
 )
-from pimpmyrice.utils import AttrDict, Timer, not_found, validation_message
+from pimpmyrice.utils import (
+    AttrDict,
+    Timer,
+    not_found,
+    run_in_thread,
+    validation_message,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1385,7 +1391,8 @@ class ThemeManager:
         """
         with tempfile.TemporaryDirectory() as tmp:
             unpacked = Path(tmp)
-            folder = await asyncio.to_thread(
+            # waits for the thread when cancelled, before the folder goes
+            folder = await run_in_thread(
                 theme_export.unpack_share_zip, archive, unpacked
             )
             theme = read_theme(folder)
@@ -1406,9 +1413,19 @@ class ThemeManager:
                 ("style", styles, STYLES_DIR, style_files.read_style_file),
                 ("palette", palettes, PALETTES_DIR, style_files.read_palette_file),
             ):
-                for name in sorted(names):
+                # a link the share file has no file for keeps its name, so no
+                # renamed global may take it
+                sources = {
                     # a name from theme.yaml, which must not leave the folder
-                    source = child_path(unpacked / directory.name, name, ".yaml")
+                    name: child_path(unpacked / directory.name, name, ".yaml")
+                    for name in names
+                }
+                reserved = {
+                    child_path(directory, name, ".yaml")
+                    for name, source in sources.items()
+                    if not source.is_file()
+                }
+                for name, source in sorted(sources.items()):
                     if not source.is_file():
                         continue
                     try:
@@ -1417,7 +1434,7 @@ class ThemeManager:
                         raise Exception(
                             f'{kind} "{name}" in the share file: {e}'
                         ) from e
-                    taken = {dest for _, dest in imports}
+                    taken = {dest for _, dest in imports} | reserved
                     dest = _free_global(directory, name, load_yaml(source), taken)
                     if dest.stem != name:
                         renamed[kind][name] = dest.stem

@@ -728,6 +728,14 @@ def test_unpack_share_zip_keeps_to_the_share_layout(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="it is not a .zip"):
         unpack_share_zip(tmp_path / "plain.zip", dest)
 
+    shutil.rmtree(dest)
+    dest.mkdir()
+    aliased = tmp_path / "aliased.zip"
+    with zipfile.ZipFile(aliased, "w") as written:
+        written.writestr("themes/x/theme.yaml", "a: &x [1]\nb: *x\n")
+    with pytest.raises(Exception, match="uses YAML aliases"):
+        unpack_share_zip(aliased, dest)
+
 
 @pytest.mark.asyncio
 async def test_import_reads_no_global_outside_the_share_file(
@@ -747,6 +755,38 @@ async def test_import_reads_no_global_outside_the_share_file(
         await execute(tm, c.ThemeImport(archive=str(archive)))
     assert victim.read_text() == "color: $primary\n"
     assert "exec_esc" not in tm.themes
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_a_missing_link_name_free(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    local = STYLES_DIR / "exec_res.yaml"
+    local.write_text("gaps: {inner: 1}\n")
+    tm.reload_style("exec_res")
+    archive = tmp_path / "reserved.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.write(EXAMPLE, "themes/exec_res/a.jpg")
+        zipped.writestr(
+            "themes/exec_res/theme.yaml",
+            "wallpaper: a.jpg\nstyle: {from_global: exec_res}\n"
+            "modes:\n  dark:\n    palette: {from_global: x}\n"
+            "    style: {from_global: exec_res_2}\n",
+        )
+        zipped.writestr("styles/exec_res.yaml", "gaps: {inner: 2}\n")
+    try:
+        result = await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert isinstance(result, ThemeImportResult)
+        theme = tm.themes[result.name]
+        # the shared file skips exec_res_2, which the theme links without one
+        assert theme.style["from_global"] == "exec_res_3"
+        assert theme.modes["dark"].style["from_global"] == "exec_res_2"
+        assert not (STYLES_DIR / "exec_res_2.yaml").exists()
+    finally:
+        for name in [n for n in tm.themes if n.startswith("exec_res")]:
+            tm.store.delete(name)
+        for file in STYLES_DIR.glob("exec_res*"):
+            file.unlink()
 
 
 @pytest.mark.asyncio
