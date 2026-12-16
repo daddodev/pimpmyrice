@@ -164,6 +164,16 @@ async def test_module_list_keeps_how_each_module_last_ran(tm: ThemeManager) -> N
     # an apply that left it out keeps its last run
     assert boom is not None and (boom.status, boom.error) == ("failed", "boom")
 
+    # an export runs no python actions, and leaves the last runs alone
+    out = MODULES_DIR.parent / "exec_runs_export"
+    try:
+        await execute(
+            tm, c.ThemeExport(theme="exec_runs", out_dir=str(out), modules=both)
+        )
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    assert tm.mm.last_runs["exec_run_boom"] == boom
+
     await execute(tm, c.ModuleDelete(modules=["exec_run_boom"]))
     assert "exec_run_boom" not in tm.mm.last_runs
 

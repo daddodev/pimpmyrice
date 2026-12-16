@@ -72,8 +72,7 @@ scripts:
 - Marks `SKIPPED` every module that is filtered out, disabled, incompatible or without actions in stages 1 to 3, and raises "no modules to run!" when none is left.
 - Takes a snapshot of the modules to run, so a daemon that reloads a module mid-run does not change the run.
 - Hands the snapshot to `run_stages`, logs one summary line and returns `dict[str, ModuleState]` for every module it started with.
-
-`ThemeManager._apply`, which applies and previews go through, keeps how each module ended in `ModuleManager.last_runs` as a `ModuleRun`, and `module list` returns it as `last_run`. Exports leave it alone, and it lives in memory, so it shows only in a daemon.
+- Keeps how each module it ran ended in `last_runs`, as a `ModuleRun`, which `module list` returns as `last_run`. An export leaves it alone. It lives in memory, so it shows only in a daemon.
 
 `module_utils.run_stages(modules, theme_dict, out_dir)` runs the stages for a plain dict of modules and returns their states, so tests of the stage rules need no `ModuleManager`. Each module runs a stage with `Module.run_stage(stage, theme_dict, out_dir)`.
 

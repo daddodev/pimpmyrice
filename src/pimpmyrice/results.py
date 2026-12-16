@@ -125,7 +125,7 @@ class ModuleSummary(BaseModel):
     # "official", a repository URL without credentials, or "local"
     origin: str
     scripts: list[str] = []
-    # the last apply or preview the daemon ran it in, None before the first
+    # its last run, in an apply, a preview or an install; None before that
     last_run: ModuleRun | None = None
 
 
