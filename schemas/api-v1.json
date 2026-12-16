@@ -886,6 +886,24 @@
               "default": "dark",
               "type": "string"
             },
+            "palette": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "styles": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "disabled_modules": {
               "default": [],
               "items": {
@@ -905,6 +923,8 @@
           "required": [
             "theme",
             "mode",
+            "palette",
+            "styles",
             "disabled_modules",
             "daemon"
           ],
@@ -2519,7 +2539,7 @@
     },
     "PaletteDelete": {
       "additionalProperties": false,
-      "description": "Delete a global palette that no theme links.",
+      "description": "Delete a global palette that no theme links, or with `unlink`, give each\nmode that links it a copy of its colors first.",
       "properties": {
         "command": {
           "const": "palette delete",
@@ -2528,6 +2548,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "unlink": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -3158,7 +3182,7 @@
     },
     "StyleDelete": {
       "additionalProperties": false,
-      "description": "Delete a global style that no theme links.",
+      "description": "Delete a global style that no theme links, or with `unlink`, give each\ntheme that links it a copy of its keys first.",
       "properties": {
         "command": {
           "const": "style delete",
@@ -3167,6 +3191,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "unlink": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -3526,7 +3554,7 @@
     },
     "ThemeDict": {
       "additionalProperties": false,
-      "description": "The theme_dict an apply of a theme in a mode hands to the modules.",
+      "description": "The theme_dict an apply of a theme in a mode hands to the modules, with\nthe remembered overrides for the current theme, or with unsaved content\nfor an editor.",
       "properties": {
         "command": {
           "const": "theme dict",
@@ -3554,6 +3582,37 @@
             }
           ],
           "default": null
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "base_style": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "styles": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
         }
       },
       "title": "ThemeDict",
@@ -3795,13 +3854,25 @@
         },
         "last_modified": {
           "type": "number"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "kind",
         "name",
         "file",
-        "last_modified"
+        "last_modified",
+        "text"
       ],
       "title": "ThemeFileResult",
       "type": "object"
@@ -4376,6 +4447,17 @@
           "anyOf": [
             {
               "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
             },
             {
               "type": "null"

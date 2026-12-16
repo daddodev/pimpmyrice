@@ -955,3 +955,84 @@ async def test_import_refuses_a_wallpaper_outside_the_share_file(
     with pytest.raises(Exception, match="is not in the share file"):
         await execute(tm, c.ThemeImport(archive=str(archive)))
     assert "exec_out" not in tm.themes
+
+
+@pytest.mark.asyncio
+async def test_theme_dict_reads_unsaved_content(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_draft", style={"gaps": {"inner": 1}}))
+    read = await execute(tm, c.ThemeFileGet(theme="exec_draft"))
+    assert isinstance(read, ThemeFileResult)
+
+    draft = {**read.file, "style": {"gaps": {"inner": 2}}}
+    result = await execute(tm, c.ThemeDict(theme="exec_draft", file=draft))
+    assert isinstance(result, ThemeDictResult)
+    assert result.theme_dict["gaps"]["inner"] == 2
+
+    result = await execute(
+        tm,
+        c.ThemeDict(
+            theme="exec_draft",
+            base_style={**tm.base_style, "exec_key": "#ff0000"},
+            styles={"exec_unsaved": {"gaps": {"inner": 3}}},
+        ),
+    )
+    assert isinstance(result, ThemeDictResult)
+    # an unsaved global style merges last, over the theme's own
+    assert result.theme_dict["gaps"]["inner"] == 3
+    assert result.theme_dict["exec_key"] == "#ff0000"
+    assert "exec_unsaved" not in tm.styles
+
+
+@pytest.mark.asyncio
+async def test_deleting_with_unlink_copies_the_global_into_its_themes(
+    tm: ThemeManager,
+) -> None:
+    content = palette("#123456").model_dump(mode="json")
+    await execute(tm, c.PaletteSet(name="exec_unl", palette=content))
+    await execute(
+        tm, c.StyleSet(name="exec_unl", style={"gaps": {"inner": 3, "outer": 4}})
+    )
+    try:
+        tm.store.save(
+            example_theme(
+                "exec_unl_user",
+                mode_palette=LinkPalette(from_global="exec_unl"),
+                style={"from_global": "exec_unl", "gaps": {"outer": 9}},
+            )
+        )
+        await execute(tm, c.PaletteDelete(name="exec_unl", unlink=True))
+        await execute(tm, c.StyleDelete(name="exec_unl", unlink=True))
+
+        theme = tm.themes["exec_unl_user"]
+        assert theme.modes["dark"].palette == palette("#123456")
+        # the theme's own keys stay over the copied ones
+        assert theme.style == {"gaps": {"inner": 3, "outer": 9}}
+        on_disk = load_yaml(THEMES_DIR / "exec_unl_user" / "theme.yaml")
+        assert "from_global" not in str(on_disk)
+        assert "exec_unl" not in tm.styles and "exec_unl" not in tm.palettes
+    finally:
+        (STYLES_DIR / "exec_unl.yaml").unlink(missing_ok=True)
+        (PALETTES_DIR / "exec_unl.yaml").unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_typed_theme_yaml_keeps_its_comments(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_text"))
+    read = await execute(tm, c.ThemeFileGet(theme="exec_text"))
+    assert isinstance(read, ThemeFileResult) and read.text is not None
+
+    file = {**read.file, "tags": ["typed"]}
+    text = read.text + "# kept on save\ntags:\n- typed\n"
+    await execute(tm, c.ThemeUpdate(theme="exec_text", file=file, text=text))
+    theme_yaml = THEMES_DIR / "exec_text" / "theme.yaml"
+    assert theme_yaml.read_text() == text
+    again = await execute(tm, c.ThemeFileGet(theme="exec_text"))
+    assert isinstance(again, ThemeFileResult) and again.text == text
+
+    # text that reads otherwise is not written; the save updates the file,
+    # which keeps the comments it has
+    file = {**read.file, "tags": ["other"]}
+    await execute(tm, c.ThemeUpdate(theme="exec_text", file=file, text=text))
+    assert theme_yaml.read_text() != text
+    assert "# kept on save" in theme_yaml.read_text()
+    assert load_yaml(theme_yaml)["tags"] == ["other"]

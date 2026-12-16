@@ -19,9 +19,10 @@ from pimpmyrice.changes import (
     ThemeFiltersChanged,
     ThemeSaved,
 )
-from pimpmyrice.colors import Color, LinkPalette
+from pimpmyrice.colors import Color, LinkPalette, Palette
 from pimpmyrice.config_paths import (
     BASE_STYLE_FILE,
+    CONFIG_FILE,
     MODULES_DIR,
     PALETTES_DIR,
     STYLES_DIR,
@@ -87,8 +88,10 @@ async def only_module(tm: ThemeManager, name: str) -> None:
         await tm.mm.set_enabled(other, False)
 
 
-def applied(theme: str, modules: list[str]) -> Applied:
-    return Applied(theme=theme, mode="dark", palette=palette(), modules=modules)
+def applied(theme: str, modules: list[str], colors: Palette | None = None) -> Applied:
+    return Applied(
+        theme=theme, mode="dark", palette=colors or palette(), modules=modules
+    )
 
 
 @pytest.mark.asyncio
@@ -606,3 +609,61 @@ async def test_preview_applies_unsaved_content_without_saving(
     with pytest.raises(FileNotFoundError, match="gone.png"):
         await tm.preview_theme("chg_preview", file)
     assert changes.take() == []
+
+
+@pytest.mark.asyncio
+async def test_applies_of_the_current_theme_keep_the_last_overrides(
+    tm: ThemeManager, changes: Recorder
+) -> None:
+    await tm.save_theme(example_theme("chg_over"))
+    await only_module(tm, "chg_over_mod")
+    await tm.save_global("palette", "chg_over", palette("#222222").model_dump())
+    await tm.save_global("style", "chg_over", {"chg_key": 1})
+    try:
+        await tm.apply_theme(
+            "chg_over", palette_name="chg_over", styles_names=["chg_over"]
+        )
+        assert (tm.config.palette, tm.config.styles) == ("chg_over", ["chg_over"])
+        saved = load_yaml(CONFIG_FILE)
+        assert (saved["palette"], saved["styles"]) == ("chg_over", ["chg_over"])
+        changes.take()
+
+        # a refresh, a mode change or the watcher keeps them
+        await tm.apply_theme()
+        assert changes.take() == [applied("chg_over", [], palette("#222222"))]
+        shown = tm.palette_for()
+        assert shown is not None and str(shown.normal.bg) == "#222222"
+        assert tm.uses_global("style", "chg_over")
+        theme_dict = await tm.get_theme_dict()
+        assert theme_dict.theme_dict["chg_key"] == 1
+
+        # deleting a global forgets it
+        await tm.delete_global("style", "chg_over")
+        assert tm.config.styles == []
+        assert tm.config.palette == "chg_over"
+
+        # an apply of a named theme without overrides drops them
+        await tm.apply_theme("chg_over")
+        assert tm.config.model_dump(include={"palette", "styles"}) == {
+            "palette": None,
+            "styles": [],
+        }
+        assert "palette" not in load_yaml(CONFIG_FILE)
+    finally:
+        for file in (STYLES_DIR / "chg_over.yaml", PALETTES_DIR / "chg_over.yaml"):
+            file.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_global_that_is_gone_no_longer_applies(
+    tm: ThemeManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    await tm.save_theme(example_theme("chg_gone"))
+    await only_module(tm, "chg_gone_mod")
+    tm.config_file.save_theme_and_mode("chg_gone", "dark", "chg_none", ["chg_none"])
+    await tm.apply_theme()
+    assert 'palette "chg_none" is gone' in caplog.text
+    assert tm.config.model_dump(include={"palette", "styles"}) == {
+        "palette": None,
+        "styles": [],
+    }

@@ -129,7 +129,13 @@ async def execute(
         case c.ThemeShow():
             return await tm.show_theme(command.theme, command.mode)
         case c.ThemeDict():
-            return await tm.get_theme_dict(command.theme, command.mode)
+            return await tm.get_theme_dict(
+                command.theme,
+                command.mode,
+                file=command.file,
+                base_style=command.base_style,
+                styles=command.styles,
+            )
         case c.ModeSet():
             return await tm.set_mode(command.mode, progress=progress)
         case c.ModeToggle():
@@ -145,13 +151,13 @@ async def execute(
         case c.StyleSet():
             await tm.save_global("style", command.name, command.style, progress)
         case c.StyleDelete():
-            await tm.delete_global("style", command.name)
+            await tm.delete_global("style", command.name, command.unlink)
         case c.PaletteGet():
             return await tm.get_palettes(command.names)
         case c.PaletteSet():
             await tm.save_global("palette", command.name, command.palette, progress)
         case c.PaletteDelete():
-            await tm.delete_global("palette", command.name)
+            await tm.delete_global("palette", command.name, command.unlink)
         case c.TagsAdd():
             await tm.add_tags(command.themes, set(command.tags))
         case c.TagsRemove():
@@ -215,6 +221,7 @@ async def execute(
                 command.file,
                 new_name=command.new_name,
                 last_modified=command.last_modified,
+                text=command.text,
                 apply=command.apply,
                 mode_name=command.mode,
                 progress=progress,
