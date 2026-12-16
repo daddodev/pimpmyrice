@@ -1388,8 +1388,7 @@ class ThemeManager:
             folder = await asyncio.to_thread(
                 theme_export.unpack_share_zip, archive, unpacked
             )
-            # off the event loop: YAML aliases can make it slow
-            theme = await asyncio.to_thread(read_theme, folder)
+            theme = read_theme(folder)
             for wallpaper in (
                 theme.wallpaper,
                 *(m.wallpaper for m in theme.modes.values()),
@@ -1594,7 +1593,8 @@ def _free_global(
     """
     n = 1
     dest = child_path(directory, name, ".yaml")
-    while dest.exists() or dest in taken:
+    # a dangling symlink is taken too: writing it would fail after the save
+    while os.path.lexists(dest) or dest in taken:
         try:
             if dest.exists() and same_data(load_yaml(dest), content):
                 return dest

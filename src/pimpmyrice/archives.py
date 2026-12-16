@@ -2,7 +2,8 @@
 .zip files the app downloads from the daemon: a theme to share, or a
 theme's module export. Each lives alone in `ARCHIVES_DIR/<id>/`, under the
 name to save it as, until it is an hour old. `GET /v1/archives/{id}` serves
-it. Uploads (`daemon/uploads.py`) keep their folders the same way.
+it. Uploads (`daemon/uploads.py`) use the same helpers, and each use of
+an upload touches its folder, so it goes an hour after its last use.
 """
 
 from __future__ import annotations

@@ -111,7 +111,7 @@ THUMBNAILS_DIR = PIMP_CACHE_DIR / "thumbnails"
 LOGS_DIR = PIMP_CACHE_DIR / "logs"
 # the packages modules list in python_dependencies, one directory per set
 PYTHON_PACKAGES_DIR = PIMP_CACHE_DIR / "python"
-# images the app sends for `gen`, kept for an hour
+# images and share files the app sends, kept until unused for an hour
 UPLOADS_DIR = PIMP_CACHE_DIR / "uploads"
 # .zip files the app downloads from the daemon, kept for an hour
 ARCHIVES_DIR = PIMP_CACHE_DIR / "archives"
