@@ -37,16 +37,19 @@ log = logging.getLogger(__name__)
 
 
 def _parse_wallpaper(
-    wallpaper: Union[dict[str, Any], str], theme_path: Path
+    wallpaper: Union[dict[str, Any], str], theme_path: Path, where: str
 ) -> Wallpaper:
-    """Parse a wallpaper entry into a Wallpaper model."""
+    """Parse the wallpaper entry at key `where` into a Wallpaper model."""
     match wallpaper:
         case str(wallpaper):
             return Wallpaper(path=theme_path / wallpaper)
         case {"path": str(file), **fields}:
-            return Wallpaper.model_validate({**fields, "path": theme_path / file})
+            try:
+                return Wallpaper.model_validate({**fields, "path": theme_path / file})
+            except ValidationError as e:
+                raise Exception(f"{where}.{validation_message(e)}") from e
         case _:
-            raise Exception("wallpaper must be a file name or a dict with a path")
+            raise Exception(f"{where} must be a file name or a dict with a path")
 
 
 def _parse_style(style: dict[str, Any]) -> dict[str, Any]:
@@ -131,7 +134,7 @@ def theme_from_file(
 
 def _theme_from_data(data: dict[str, Any], path: Path, name: str) -> Theme:
     """`theme_from_file` on a copy it may change."""
-    data["wallpaper"] = _parse_wallpaper(data["wallpaper"], path)
+    data["wallpaper"] = _parse_wallpaper(data["wallpaper"], path, "wallpaper")
 
     if isinstance(data.get("style"), dict):
         data["style"] = _parse_style(data["style"])
@@ -156,7 +159,9 @@ def _theme_from_data(data: dict[str, Any], path: Path, name: str) -> Theme:
                 if mode.get("wallpaper") is None:
                     mode["wallpaper"] = data.get("wallpaper")
                 else:
-                    mode["wallpaper"] = _parse_wallpaper(mode["wallpaper"], path)
+                    mode["wallpaper"] = _parse_wallpaper(
+                        mode["wallpaper"], path, f"modes.{mode_name}.wallpaper"
+                    )
 
     return Theme(**data, name=name, path=path)
 

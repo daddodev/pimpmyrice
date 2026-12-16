@@ -108,6 +108,7 @@ def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
     ctx.tray = FakeTray()  # type: ignore[assignment]
     ctx.events = SimpleNamespace(publish=lambda _: None)  # type: ignore[assignment]
     ctx._tray_follows = True
+    ctx._previewing = False
     tray: Any = ctx.tray
 
     ctx._on_change(Applied(theme="t", mode="dark", palette=PAPER))
@@ -125,6 +126,14 @@ def test_the_tray_follows_full_applies_while_a_theme_is_set() -> None:
     ctx.tm.config.theme = None
     ctx._on_change(ConfigChanged())
     assert tray.palettes == [PAPER, None]
+    # but a preview stays on the desktop, as on the tray, until a full apply
+    ctx._on_change(Previewed(theme="t", mode="dark", palette=DARK))
+    ctx._on_change(ConfigChanged())
+    assert tray.palettes == [PAPER, None, DARK]
+    ctx._on_change(Applied(theme="t", mode="dark", palette=PAPER))
+    ctx.tm.config.theme = None
+    ctx._on_change(ConfigChanged())
+    assert tray.palettes == [PAPER, None, DARK, PAPER, None]
 
 
 def test_set_palette_recolors_the_icon_once_per_change(

@@ -8,9 +8,11 @@ from typing import Iterator
 
 import pytest
 import yaml
+from PIL import Image
 
 from pimpmyrice import commands as c
 from pimpmyrice.archives import archive_file, remove_old_archives
+from pimpmyrice.color_extract import extract_colors
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
     ARCHIVES_DIR,
@@ -47,7 +49,9 @@ from pimpmyrice.results import (
     ThemesResult,
 )
 from pimpmyrice.theme import ThemeManager
+from pimpmyrice.theme_export import share_zip
 from pimpmyrice.theme_filters import ThemeFilter
+from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
 from tests.helpers import EXAMPLE, example_theme, palette, write_module
 
 
@@ -461,6 +465,34 @@ async def test_palette_reads_generate_and_adjust(tm: ThemeManager) -> None:
 
 
 @pytest.mark.asyncio
+async def test_palette_generate_runs_every_generator_when_extraction_fails(
+    tm: ThemeManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tm.store.save(example_theme("exec_extract"))
+
+    def broken(_: Path) -> None:
+        raise ValueError("cannot read the image")
+
+    async def fixed(_: Path) -> Palette:
+        return palette("#123456")
+
+    async def failing(_: Path) -> Palette:
+        raise ValueError("no colors")
+
+    monkeypatch.setattr("pimpmyrice.theme.extract_colors", broken)
+    monkeypatch.setattr(tm, "palette_generators", {"f": fixed, "x": failing})
+    generated = await execute(tm, c.PaletteGenerate(theme="exec_extract"))
+    assert isinstance(generated, PalettesResult)
+    assert set(generated.palettes) == {"f"}
+
+
+def test_extract_colors_reads_an_image_one_pixel_high(tmp_path: Path) -> None:
+    thin = tmp_path / "thin.png"
+    Image.new("RGB", (1000, 1), "#ff0000").save(thin)
+    assert {str(color) for color, _ in extract_colors(thin)} == {"#ff0000"}
+
+
+@pytest.mark.asyncio
 async def test_schema_get_describes_theme_yaml_and_styles(tm: ThemeManager) -> None:
     theme = await execute(tm, c.SchemaGet(name="theme"))
     assert isinstance(theme, SchemaResult)
@@ -477,6 +509,49 @@ async def test_schema_get_describes_theme_yaml_and_styles(tm: ThemeManager) -> N
     assert isinstance(style, SchemaResult)
     assert set(style.json_schema["properties"]) == set(tm.base_style)
     assert style.json_schema["required"] == []
+
+
+def test_share_zip_renames_wallpapers_that_cannot_sit_together(
+    tmp_path: Path,
+) -> None:
+    theme_dir = tmp_path / "t"
+    (theme_dir / "sub").mkdir(parents=True)
+    inside = theme_dir / "sub" / "image.jpg"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # images from outside the folder go in by their file name
+    named_like_the_manifest = outside / "theme.yaml"
+    named_like_a_folder = outside / "sub"
+    for image in (inside, named_like_the_manifest, named_like_a_folder):
+        shutil.copy(EXAMPLE, image)
+    theme = Theme(
+        path=theme_dir,
+        name="t",
+        wallpaper=Wallpaper(path=named_like_the_manifest),
+        modes={
+            "a": Mode(name="a", palette=palette(), wallpaper=Wallpaper(path=inside)),
+            "b": Mode(
+                name="b",
+                palette=palette(),
+                wallpaper=Wallpaper(path=named_like_a_folder),
+            ),
+        },
+    )
+
+    dest = tmp_path / "t.zip"
+    share_zip(theme, dest, {}, {})
+    with zipfile.ZipFile(dest) as archive:
+        assert sorted(archive.namelist()) == [
+            "themes/t/sub/image.jpg",
+            "themes/t/sub_2",
+            "themes/t/theme.yaml",
+            "themes/t/theme_2.yaml",
+        ]
+        archive.extractall(tmp_path / "out")
+    file = load_yaml(tmp_path / "out" / "themes" / "t" / "theme.yaml")
+    assert file["wallpaper"]["path"] == "theme_2.yaml"
+    assert file["modes"]["a"]["wallpaper"]["path"] == "sub/image.jpg"
+    assert file["modes"]["b"]["wallpaper"]["path"] == "sub_2"
 
 
 @pytest.mark.asyncio
@@ -554,10 +629,13 @@ async def test_share_and_export_zip_build_archives(tm: ThemeManager) -> None:
 
     assert archive_file("not-an-id") is None
     assert archive_file("0" * 32) is None
-    # an hour later, the next archive removes it
+    # an hour later, it no longer downloads, and the next archive removes it
     hour_ago = time.time() - 3601
     os.utime(path.parent, (hour_ago, hour_ago))
+    assert archive_file(exported.id) is None
+    assert path.is_file()
     remove_old_archives()
+    assert not path.exists()
     assert archive_file(exported.id) is None
     assert archive_file(shared.id) is not None
     shutil.rmtree(ARCHIVES_DIR)

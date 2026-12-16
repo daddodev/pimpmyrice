@@ -45,14 +45,18 @@ def archive_file(archive_id: str) -> Path | None:
 
     Returns:
         Path | None: The file, or None when the id is malformed or the
-            archive is gone or unfinished.
+            archive is gone, unfinished or an hour old.
     """
     if not _ID.fullmatch(archive_id):
         return None
     folder = ARCHIVES_DIR / archive_id
-    if not folder.is_dir():
+    try:
+        # the next archive removes it, which may come much later
+        if time.time() - folder.stat().st_mtime > _MAX_AGE:
+            return None
+        entries = list(folder.iterdir())
+    except OSError:
         return None
-    entries = list(folder.iterdir())
     if len(entries) != 1 or entries[0].suffix != ".zip" or not entries[0].is_file():
         return None
     return entries[0]

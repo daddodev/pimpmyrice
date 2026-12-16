@@ -1150,6 +1150,13 @@ class ThemeManager:
         # that the watcher has not seen yet. Memory stays as it was, so the
         # watcher still applies that save when the theme is the current one.
         theme = read_theme(loaded.path)
+        if theme.last_modified != mtime:
+            # Reading rewrote old syntax, or another program saved it: read
+            # once more for a token that matches. A save between these two
+            # leaves the older token, and the update fails as it should.
+            again = _mtime(loaded.path)
+            if again is not None:
+                mtime, theme = again, read_theme(loaded.path)
         return ThemeFileResult(
             name=theme_name, file=dump_theme(theme), last_modified=mtime
         )
@@ -1286,8 +1293,12 @@ class ThemeManager:
             raise FileNotFoundError(f'wallpaper not found at "{wallpaper}"')
 
         # k-means is the slow part, and runs off the event loop. It caches
-        # the colors by path, so the built-in generators reuse them.
-        await asyncio.to_thread(extract_colors, wallpaper)
+        # the colors by path, so the built-in generators reuse them. When it
+        # fails, they fail below, and the other generators still run.
+        try:
+            await asyncio.to_thread(extract_colors, wallpaper)
+        except Exception as e:
+            log.debug("exception:", exc_info=e)
         palettes: dict[str, dict[str, Any]] = {}
         for name, generate in self.palette_generators.items():
             try:

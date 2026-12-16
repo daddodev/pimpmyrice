@@ -479,6 +479,14 @@ async def test_update_saves_theme_file_content(
     assert read.last_modified == (later + 5) * 1000
     await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
     assert load_yaml(theme_yaml)["tags"] == ["b"]
+    # reading a file in pre-0.5.0 syntax rewrites it, and returns the
+    # rewritten file's mtime
+    save_yaml(theme_yaml, {**file, "style": {"bar": {"bg": "$primary.bg"}}})
+    os.utime(theme_yaml, (later - 1000, later - 1000))
+    read = await tm.get_theme_file("chg_edit")
+    assert read.file["style"] == {"bar": {"bg": "{{primary.bg}}"}}
+    assert read.last_modified == os.path.getmtime(theme_yaml) * 1000
+    await tm.update_theme("chg_edit", file, last_modified=read.last_modified)
     changes.take()
     with pytest.raises(Exception, match='^a theme named "chg_taken" already exists'):
         await tm.update_theme("chg_edit", file, new_name="CHG_taken")

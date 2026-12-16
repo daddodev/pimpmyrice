@@ -141,6 +141,16 @@ def test_theme_from_file_reads_dump_theme_content(tmp_path: Path) -> None:
         theme_from_file({"modes": {}}, EXAMPLE.parent, "t")
     with pytest.raises(Exception, match="^wallpaper must be a file name or a dict"):
         theme_from_file({"wallpaper": {"mode": "fit"}}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^wallpaper\.focus\.x: "):
+        bad_focus = {"path": "example.jpg", "focus": {"x": "101%", "y": "50%"}}
+        theme_from_file({**file, "wallpaper": bad_focus}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^modes\.light\.wallpaper\.focus\.x: "):
+        light = {**file["modes"]["light"], "wallpaper": bad_focus}
+        modes = {**file["modes"], "light": light}
+        theme_from_file({**file, "modes": modes}, EXAMPLE.parent, "t")
+    with pytest.raises(Exception, match=r"^modes\.light\.wallpaper must be a file"):
+        modes = {**file["modes"], "light": {**light, "wallpaper": 5}}
+        theme_from_file({**file, "modes": modes}, EXAMPLE.parent, "t")
     with pytest.raises(Exception, match=r"^modes\.dark: "):
         theme_from_file({**file, "modes": {"dark": 5}}, EXAMPLE.parent, "t")
     bad_color = dump_theme(theme)

@@ -123,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two applies sent to the daemon at once no longer fail with "another instance is applying a theme!": the second waits
 - The daemon's `GET /v1/gui_config` converted `gui_config.json` to YAML on the first read and returned that first theme's colors from then on. `gui config get`, which replaces the route, returns `gui_config.json` as the pimp-gui module last wrote it
 - Saving a theme wrote its `tags` in a random order, so saving it again could change `theme.yaml`. Tags are now written sorted
+- Generating a palette from a very thin image, such as one 1000×1 pixels, failed: reading its colors resized the short side to 0 pixels
 - The config keeps the current theme when that theme is renamed, and drops it when that theme is deleted
 - Migration of dotted references such as `$primary.bg` and of strings that mix `$var` with Jinja
 - Migration of `commands` that hold a list of actions

@@ -10,7 +10,7 @@ import os
 import shutil
 import zipfile
 from pathlib import Path
-from typing import Any, BinaryIO, Mapping
+from typing import Any, BinaryIO, Iterable, Mapping
 
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR
@@ -114,6 +114,18 @@ def zip_folder(folder: Path, dest: Path) -> None:
                 archive.write(path, path.relative_to(folder.parent).as_posix())
 
 
+def _clashes(name: str, taken: Iterable[str]) -> bool:
+    """
+    Whether a .zip member named `name` cannot sit next to the `taken` ones:
+    it has the name of one, or one is a file where it needs a folder, or the
+    other way round.
+    """
+    return any(
+        name == other or other.startswith(f"{name}/") or name.startswith(f"{other}/")
+        for other in taken
+    )
+
+
 def share_zip(
     theme: Theme,
     dest: Path,
@@ -141,7 +153,8 @@ def share_zip(
     """
     folder = f"themes/{theme.name}"
     file = dump_theme(theme)
-    entries: dict[str, Path] = {}
+    # the wallpapers, by their path in the theme's folder
+    images: dict[str, Path] = {}
     wallpapers: list[dict[str, Any]] = [
         file["wallpaper"],
         *(m["wallpaper"] for m in file["modes"].values() if "wallpaper" in m),
@@ -152,11 +165,12 @@ def share_zip(
         relative = path_in_dir(source, theme.path)
         name = relative.as_posix() if relative is not None else source.name
         n = 1
-        while entries.get(f"{folder}/{name}", source) != source:
+        while images.get(name) != source and _clashes(name, ("theme.yaml", *images)):
             n += 1
             name = f"{source.stem}_{n}{source.suffix}"
-        entries[f"{folder}/{name}"] = source
+        images[name] = source
         wallpaper["path"] = name
+    entries = {f"{folder}/{name}": source for name, source in images.items()}
 
     linked_styles = {
         name

@@ -57,6 +57,8 @@ class DaemonContext:
         self.tray = tray
         # off while the manager loads: it may report a change before it exists
         self._tray_follows = False
+        # whether the desktop shows a preview, which only a full apply covers
+        self._previewing = False
         self.tm = ThemeManager(changes=self._on_change)
         self._tray_follows = True
         self.queue = CommandQueue(self._run, self.events.publish)
@@ -163,11 +165,16 @@ class DaemonContext:
         # an apply limited to some modules, like the watcher's module
         # reloads, leaves the rest of the desktop as it was
         if isinstance(change, Applied) and not change.modules:
+            self._previewing = False
             self._recolor_tray(change.palette)
         elif isinstance(change, Previewed):
-            # the desktop shows the preview until the next apply
+            self._previewing = True
             self._recolor_tray(change.palette)
-        elif isinstance(change, ConfigChanged) and not self.tm.config.theme:
+        elif (
+            isinstance(change, ConfigChanged)
+            and not self.tm.config.theme
+            and not self._previewing
+        ):
             # the current theme was deleted
             self._recolor_tray(None)
 
