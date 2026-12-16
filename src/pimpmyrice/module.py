@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -613,45 +612,19 @@ class ModuleManager:
         module_dir = MODULES_DIR / module_name
         if mutils.module_origin(module_dir) == "local":
             raise Exception(f'module "{module_name}" was not cloned from git')
-        # Loading migrates an old module.yaml in place, which git sees as a
-        # local change that blocks the pull. The committed file comes back,
-        # and the reload migrates it again.
-        if await self._only_migrated(module_name):
-            await mutils.run_git(module_dir, "checkout", "--", "module.yaml")
-        await mutils.run_git(
-            module_dir, "-c", "advice.diverging=false", "pull", "--ff-only"
-        )
+        # Loading renamed its module.json, so a pull that changes it would
+        # bring back a file loading ignores, and the update would keep the
+        # old manifest.
+        if (module_dir / "module.json.bak").exists():
+            raise Exception(
+                f'module "{module_name}" was converted from module.json; '
+                f'update it with git in "{module_dir}"'
+            )
+        # git refuses when the checkout has local changes, also those that
+        # loading's migration of an old module.yaml made
+        await mutils.run_git(module_dir, "pull", "--ff-only")
         self.reload_module(module_name)
-        # a file action the update added backs up what it would overwrite,
-        # as init does
-        self.modules[module_name].back_up_targets()
         log.info(f'module "{module_name}" updated')
-
-    async def _only_migrated(self, module_name: str) -> bool:
-        """
-        Whether module.yaml differs from its committed version only by what
-        loading it migrated.
-        """
-        module_dir = MODULES_DIR / module_name
-        status = await mutils.run_git(
-            module_dir, "status", "--porcelain", "--", "module.yaml"
-        )
-        if not status.startswith(" M"):
-            return False
-        try:
-            committed = await mutils.run_git(module_dir, "show", "HEAD:module.yaml")
-            with tempfile.TemporaryDirectory() as tmp:
-                copy = Path(tmp) / module_name
-                copy.mkdir()
-                (copy / "module.yaml").write_text(committed, encoding="utf-8")
-                migrated = load_manifest(copy, lambda _: None)
-        except Exception as e:
-            log.debug("exception:", exc_info=e)
-            return False
-        loaded = self.modules[module_name]
-        return migrated.model_dump(exclude={"enabled"}) == loaded.model_dump(
-            exclude={"enabled"}
-        )
 
     async def get_module_file(self, module_name: str) -> ModuleFileResult:
         """

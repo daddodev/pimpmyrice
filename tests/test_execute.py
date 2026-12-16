@@ -244,13 +244,11 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
     try:
         git("init", "-q", "--bare", remote)
         git("clone", "-q", remote, module_dir)
-        # a legacy key, which loading removes from the checkout's file
-        write_module("exec_upd", exist_ok=True, enabled=True)
+        write_module("exec_upd", exist_ok=True)
         git("-C", module_dir, "add", ".")
         git("-C", module_dir, "commit", "-q", "-m", "first")
         git("-C", module_dir, "push", "-q", "-u", "origin", "HEAD")
         tm.mm.load_module(module_dir)
-        assert "enabled" not in load_yaml(module_dir / "module.yaml")
 
         # someone pushes a script and a file action over a file the user has
         git("clone", "-q", remote, other)
@@ -269,13 +267,27 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
         mine = OS_CONFIG_DIR / "exec_upd" / "out.conf"
         mine.parent.mkdir(parents=True, exist_ok=True)
         mine.write_text("mine")
+        mine.chmod(0o600)
 
         assert await execute(tm, c.ModuleUpdate(module="exec_upd")) is None
         assert list(tm.mm.modules["exec_upd"].scripts) == ["reload"]
         # the current theme applied to it, after a backup of the user's file
         assert tm.mm.last_runs["exec_upd"].status == "finished"
         assert mine.read_text() == "from the module"
-        assert mine.with_name("out.conf.bkp").read_text() == "mine"
+        backup = mine.with_name("out.conf.bkp")
+        assert backup.read_text() == "mine"
+        if os.name == "posix":
+            assert backup.stat().st_mode & 0o777 == 0o600
+
+        # a local change to module.yaml makes git refuse a pull that touches it
+        with (module_dir / "module.yaml").open("a") as file:
+            file.write("# mine\n")
+        save_yaml(manifest, {**load_yaml(manifest), "after": ["exec_upd_local"]})
+        git("-C", other, "commit", "-q", "-am", "order it")
+        git("-C", other, "push", "-q")
+        with pytest.raises(Exception, match="git pull failed"):
+            await execute(tm, c.ModuleUpdate(module="exec_upd"))
+        assert (module_dir / "module.yaml").read_text().endswith("# mine\n")
     finally:
         shutil.rmtree(remote, ignore_errors=True)
         shutil.rmtree(other, ignore_errors=True)
@@ -284,6 +296,11 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
     add_module(tm, "exec_upd_local", "ok")
     with pytest.raises(Exception, match="was not cloned from git"):
         await execute(tm, c.ModuleUpdate(module="exec_upd_local"))
+
+    # a checkout loading converted from module.json
+    (module_dir / "module.json.bak").write_text("{}")
+    with pytest.raises(Exception, match="was converted from module.json"):
+        await execute(tm, c.ModuleUpdate(module="exec_upd"))
 
 
 @pytest.mark.asyncio

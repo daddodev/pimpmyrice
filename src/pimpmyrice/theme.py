@@ -1674,11 +1674,18 @@ class ThemeManager:
         Returns:
             None
         """
+        known = self.mm.modules[module_name].file_targets()
         await self.mm.update_module(module_name)
-        await self._apply_to_module(module_name)
+        await self._apply_to_module(module_name, known)
 
-    async def _apply_to_module(self, module_name: str) -> None:
-        """Apply the current theme to one module, if it is enabled."""
+    async def _apply_to_module(
+        self, module_name: str, known_targets: set[str] | None = None
+    ) -> None:
+        """
+        Apply the current theme to one module, if it is enabled. With
+        `known_targets`, the targets its update added get a backup first,
+        as init gives the others.
+        """
         module = self.mm.modules[module_name]
 
         if not module.has_theme_actions:
@@ -1690,6 +1697,8 @@ class ThemeManager:
             mode_name = tutils.resolve_mode_name(
                 self.themes[theme_name], self.config.mode
             )
+            if known_targets is not None:
+                module.back_up_targets(known_targets)
             await self._run_theme(
                 self.themes[theme_name], mode_name, include_modules=[module_name]
             )

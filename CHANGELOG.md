@@ -119,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A theme.yaml with a `name` or `path` key failed to load. Those keys and `last_modified` are ignored, since the folder gives them, and the theme schema no longer lists `last_modified`
+- The `.bkp` copy that `module init` makes of a config file keeps the file's permissions, so a private file no longer gets a world-readable backup
 - A mode whose `wallpaper` is `null` uses the theme's wallpaper, as a mode without the key does, instead of failing to load
 - The error for an invalid theme names the value's key, such as `modes.dark.palette.term.color3`, and for a full palette no longer asks for the `from_global` of a linked one
 - The daemon exits with status 0 on SIGTERM. It used to end by the signal after shutting down, and skipped removing `server.json`

@@ -367,7 +367,8 @@ class FileAction(BaseAction):
         if copy_path.exists():
             log.info(f'keeping existing backup "{copy_path}"')
         elif target.exists():
-            shutil.copyfile(target, copy_path)
+            # with its mode, which a private file needs
+            shutil.copy2(target, copy_path)
             log.info(f'"{target}" copied to "{copy_path.name}"')
 
         link_path = target.with_name(target.name + ".j2")
@@ -664,17 +665,30 @@ class Module(BaseModel):
         self.back_up_targets()
         log.info(f'module "{self.name}" initialized')
 
-    def back_up_targets(self) -> None:
+    def file_targets(self) -> set[str]:
+        """The targets of its apply's `file` actions, as module.yaml writes them."""
+        return {
+            action.target
+            for action in self.on_events.theme_apply
+            if isinstance(action, FileAction)
+        }
+
+    def back_up_targets(self, known: set[str] | None = None) -> None:
         """
         Back up each file its apply writes and link the template next to it
-        (`FileAction.link_template`). An existing backup stays.
+        (`FileAction.link_template`), except the targets in `known`. An
+        existing backup stays.
+
+        Args:
+            known (set[str] | None): Targets to leave alone, such as the ones
+                the module had before an update.
 
         Returns:
             None
         """
         ctx = ActionContext(self.name)
         for action in self.on_events.theme_apply:
-            if isinstance(action, FileAction):
+            if isinstance(action, FileAction) and action.target not in (known or ()):
                 action.link_template(ctx)
 
     def stage(self, stage: Stage) -> list[ModuleLifecycleAction]:
