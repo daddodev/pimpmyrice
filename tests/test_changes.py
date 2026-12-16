@@ -235,12 +235,13 @@ async def test_global_saves_apply_the_current_theme_that_links_them(
 
         await tm.save_global("style", "chg_glob", {"accent": "#ff0000"})
         assert changes.take() == [StylesChanged(), applied("chg_glob", [])]
-        # the same content changes nothing, and applies nothing
+        # the same content changes nothing, and applies again, which retries
+        # an apply that failed
         await tm.save_global("style", "chg_glob", {"accent": "#ff0000"})
-        assert changes.take() == []
+        assert changes.take() == [applied("chg_glob", [])]
 
         await tm.save_global("palette", "chg_glob", palette().model_dump(mode="json"))
-        assert changes.take() == []
+        assert changes.take() == [applied("chg_glob", [])]
         await tm.save_global("style", "chg_unused", {})
         assert changes.take() == [StylesChanged()]
         await tm.delete_global("style", "chg_unused")

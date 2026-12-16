@@ -1074,9 +1074,11 @@ class ThemeManager:
         # reading the file back makes memory match the disk, so the
         # watcher finds nothing to reload
         reload = self.reload_style if kind == "style" else self.reload_palette
-        changed = reload(name)
+        reload(name)
         log.info(f'{kind} "{name}" saved')
-        if changed and self.uses_global(kind, name):
+        # also when the content is the same, so a save retries an apply
+        # that failed
+        if self.uses_global(kind, name):
             await self.apply_theme(progress=progress)
 
     async def delete_global(self, kind: Literal["style", "palette"], name: str) -> None:
