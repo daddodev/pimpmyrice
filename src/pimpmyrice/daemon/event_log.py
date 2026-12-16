@@ -72,6 +72,8 @@ class CommandRecord(BaseModel):
     # the errors it logged, a module's as "[module] message", and the
     # exception that ended it
     errors: list[str]
+    # the theme and mode it applied, or the theme or module it names
+    subject: str | None = None
 
 
 class Activity(BaseModel):

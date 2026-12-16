@@ -141,6 +141,9 @@ class OfficialModule(BaseModel):
 
     name: str
     description: str
+    # the OSes it runs on, "linux", "mac" or "windows", from its repository's
+    # topics; empty when it has none
+    os: list[str] = []
 
 
 class OfficialModulesResult(BaseModel):
@@ -148,6 +151,17 @@ class OfficialModulesResult(BaseModel):
 
     kind: Literal["official_modules"] = "official_modules"
     modules: list[OfficialModule]
+
+
+class ModuleFileResult(BaseModel):
+    """A module's folder, module.yaml and templates, as text."""
+
+    kind: Literal["module_file"] = "module_file"
+    name: str
+    path: str
+    manifest: str
+    # each text file under templates/, by its path in that folder
+    templates: dict[str, str]
 
 
 class PaletteColor(BaseModel):
@@ -332,6 +346,7 @@ type Result = Annotated[
     | NameListResult
     | ModuleListResult
     | OfficialModulesResult
+    | ModuleFileResult
     | ThemeShowResult
     | DaemonStatus
     | InfoResult

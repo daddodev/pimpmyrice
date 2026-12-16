@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 import time
 import zipfile
 from pathlib import Path
@@ -26,6 +27,7 @@ from pimpmyrice.config_paths import (
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
 from pimpmyrice.files import create_config_dirs, load_yaml, save_yaml
+from pimpmyrice.module import ModuleManager
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.results import (
     ApplyResult,
@@ -34,6 +36,7 @@ from pimpmyrice.results import (
     ConfigResult,
     GenResult,
     InfoResult,
+    ModuleFileResult,
     ModuleListResult,
     ModulesResult,
     ModuleSummary,
@@ -173,6 +176,8 @@ async def test_module_list_keeps_how_each_module_last_ran(tm: ThemeManager) -> N
     finally:
         shutil.rmtree(out, ignore_errors=True)
     assert tm.mm.last_runs["exec_run_boom"] == boom
+    # a restarted daemon reads them back
+    assert ModuleManager(tm.config_file).last_runs["exec_run_boom"] == boom
 
     await execute(tm, c.ModuleDelete(modules=["exec_run_boom"]))
     assert "exec_run_boom" not in tm.mm.last_runs
@@ -192,7 +197,12 @@ async def test_module_official_lists_the_organization_repos(
 
         def json(self) -> list[dict[str, object]]:
             return [
-                {"name": "waybar", "description": "Bar colors", "archived": False},
+                {
+                    "name": "waybar",
+                    "description": "Bar colors",
+                    "archived": False,
+                    "topics": ["linux", "wayland"],
+                },
                 {"name": ".github", "description": None, "archived": False},
                 {"name": "old", "description": None, "archived": True},
                 {"name": "alacritty", "description": None, "archived": False},
@@ -203,7 +213,7 @@ async def test_module_official_lists_the_organization_repos(
     assert isinstance(result, OfficialModulesResult)
     assert result.modules == [
         OfficialModule(name="alacritty", description=""),
-        OfficialModule(name="waybar", description="Bar colors"),
+        OfficialModule(name="waybar", description="Bar colors", os=["linux"]),
     ]
 
     def offline(*_: object, **__: object) -> None:
@@ -212,6 +222,75 @@ async def test_module_official_lists_the_organization_repos(
     monkeypatch.setattr(requests, "get", offline)
     with pytest.raises(Exception, match="could not list the official modules"):
         await execute(tm, c.ModuleOfficial())
+
+
+def git(*args: str | Path) -> None:
+    """Run git in the test home, as a test author."""
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@test", *map(str, args)],
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
+    tm.store.save(example_theme("exec_upd_theme"))
+    tm.config_file.save_theme_and_mode("exec_upd_theme", "dark")
+    remote = MODULES_DIR.parent / "exec_upd.git"
+    other = MODULES_DIR.parent / "exec_upd_other"
+    module_dir = MODULES_DIR / "exec_upd"
+    try:
+        git("init", "-q", "--bare", remote)
+        git("clone", "-q", remote, module_dir)
+        write_module("exec_upd", exist_ok=True)
+        git("-C", module_dir, "add", ".")
+        git("-C", module_dir, "commit", "-q", "-m", "first")
+        git("-C", module_dir, "push", "-q", "-u", "origin", "HEAD")
+        tm.mm.load_module(module_dir)
+
+        # someone pushes a script
+        git("clone", "-q", remote, other)
+        script = {"action": "python", "py_file_path": "apply.py", "function_name": "ok"}
+        manifest = other / "module.yaml"
+        save_yaml(manifest, {**load_yaml(manifest), "scripts": {"reload": [script]}})
+        git("-C", other, "commit", "-q", "-am", "add a script")
+        git("-C", other, "push", "-q")
+
+        assert await execute(tm, c.ModuleUpdate(module="exec_upd")) is None
+        assert list(tm.mm.modules["exec_upd"].scripts) == ["reload"]
+        # the current theme applied to it
+        run = tm.mm.last_runs["exec_upd"]
+        assert run.status == "finished"
+    finally:
+        shutil.rmtree(remote, ignore_errors=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+    add_module(tm, "exec_upd_local", "ok")
+    with pytest.raises(Exception, match="was not cloned from git"):
+        await execute(tm, c.ModuleUpdate(module="exec_upd_local"))
+
+
+@pytest.mark.asyncio
+async def test_module_file_reads_the_manifest_and_templates(
+    tm: ThemeManager,
+) -> None:
+    module_dir = write_module("exec_files")
+    tm.mm.load_module(module_dir)
+    (module_dir / "templates" / "sub").mkdir(parents=True)
+    (module_dir / "templates" / "sub" / "conf.j2").write_text("{{ normal.bg }}")
+    (module_dir / "templates" / "blob.bin").write_bytes(b"\xff\xfe\x00")
+    secret = MODULES_DIR.parent / "exec_files_secret"
+    secret.write_text("secret")
+    try:
+        (module_dir / "templates" / "outside.j2").symlink_to(secret)
+        result = await execute(tm, c.ModuleFileGet(module="exec_files"))
+    finally:
+        secret.unlink()
+    assert isinstance(result, ModuleFileResult)
+    assert "function_name: ok" in result.manifest
+    # binary files and links out of the module stay out
+    assert result.templates == {"sub/conf.j2": "{{ normal.bg }}"}
 
 
 @pytest.mark.asyncio
@@ -493,6 +572,7 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.ConfigGet(),
         c.ModuleGet(),
         c.ModuleOfficial(),
+        c.ModuleFileGet(module="m"),
         c.ThemeDict(),
         c.FiltersGet(),
         c.ThemeFileGet(theme="t"),

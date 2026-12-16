@@ -1662,7 +1662,23 @@ class ThemeManager:
         Returns:
             None
         """
-        module_name = await self.mm.install_module(source)
+        await self._apply_to_module(await self.mm.install_module(source))
+
+    async def update_module(self, module_name: str) -> None:
+        """
+        Pull a module cloned from git, and apply the current theme to it.
+
+        Args:
+            module_name (str): Module to update.
+
+        Returns:
+            None
+        """
+        await self.mm.update_module(module_name)
+        await self._apply_to_module(module_name)
+
+    async def _apply_to_module(self, module_name: str) -> None:
+        """Apply the current theme to one module, if it is enabled."""
         module = self.mm.modules[module_name]
 
         if not module.has_theme_actions:

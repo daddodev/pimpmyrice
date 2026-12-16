@@ -6,16 +6,21 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic import TypeAdapter
+
 from pimpmyrice import module_utils as mutils
 from pimpmyrice.changes import ChangeSink, ModuleDeleted, ModuleSaved, no_changes
 from pimpmyrice.config_file import ConfigFile
 from pimpmyrice.config_paths import (
     CORE_PID_FILE,
+    LAST_RUNS_FILE,
     MODULES_DIR,
     REPOS_API_ADDR,
     REPOS_BASE_ADDR,
+    Os,
 )
 from pimpmyrice.edit_args import child_path
+from pimpmyrice.files import write_atomic
 from pimpmyrice.logger import current_module
 from pimpmyrice.module_manifest import (
     create_module_dir,
@@ -31,6 +36,7 @@ from pimpmyrice.module_utils import (
 from pimpmyrice.progress import ModuleProgress, ProgressSink, no_progress
 from pimpmyrice.python_packages import install_packages
 from pimpmyrice.results import (
+    ModuleFileResult,
     ModuleListResult,
     ModuleRun,
     ModulesResult,
@@ -44,6 +50,25 @@ if TYPE_CHECKING:
     from pimpmyrice.theme import ThemeManager
 
 log = logging.getLogger(__name__)
+
+_runs = TypeAdapter(list[ModuleRun])
+# the repository topics that name an OS a module runs on
+_OS_TOPICS = {o.value for o in Os}
+# templates larger than this stay out of `module file`
+_MAX_TEMPLATE_BYTES = 256_000
+
+
+def _read_last_runs() -> dict[str, ModuleRun]:
+    """The last runs a run saved, or none when the file is missing or broken."""
+    try:
+        runs = _runs.validate_json(LAST_RUNS_FILE.read_bytes())
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        log.warning(f'ignoring "{LAST_RUNS_FILE}": {e}')
+        return {}
+    return {run.name: run for run in runs}
+
 
 _LOCAL_HINT = f'copy the folder into "{MODULES_DIR}" and run "pimp module init NAME"'
 
@@ -79,9 +104,9 @@ class ModuleManager:
         # later set, so the daemon never activates a set that leaves out a
         # script that may still be running.
         self._kept: dict[str, list[str]] = {}
-        # How each module ended its last run, for `module list`; exports
-        # don't count. Kept in memory, so only a daemon's list shows them.
-        self.last_runs: dict[str, ModuleRun] = {}
+        # how each module ended its last run, for `module list`; exports
+        # don't count
+        self.last_runs = _read_last_runs()
         config_file.on_disabled_change(self._apply_disabled)
         self.load_modules()
 
@@ -245,6 +270,8 @@ class ModuleManager:
                 modules.pop(name)
 
             ran = await mutils.run_stages(modules, theme_dict, out_dir, record)
+            if out_dir is None:
+                self._save_last_runs()
             ran |= not_installed
             modules_state = {name: ran.get(name, ModuleState.SKIPPED) for name in names}
 
@@ -267,6 +294,15 @@ class ModuleManager:
                 log.debug(f"{name}: {state.name}")
 
             return modules_state
+
+    def _save_last_runs(self) -> None:
+        """Save the last runs. A failed write costs only the saved status."""
+        try:
+            write_atomic(
+                LAST_RUNS_FILE, _runs.dump_json(list(self.last_runs.values())).decode()
+            )
+        except OSError as e:
+            log.warning(f'could not save "{LAST_RUNS_FILE}": {e}')
 
     def python_requirements(self, extra: Module | None = None) -> list[str]:
         """
@@ -553,6 +589,67 @@ class ModuleManager:
 
         return name
 
+    async def update_module(self, module_name: str) -> None:
+        """
+        Pull a module cloned from git and load it again.
+
+        Args:
+            module_name (str): Module to update.
+
+        Returns:
+            None
+
+        Raises:
+            Exception: If the module was not cloned from git, or the pull
+                fails.
+        """
+        if module_name not in self.modules:
+            raise not_found("module", module_name, self.modules)
+        module_dir = MODULES_DIR / module_name
+        if mutils.module_origin(module_dir) == "local":
+            raise Exception(f'module "{module_name}" was not cloned from git')
+        await mutils.pull_from_git(module_dir)
+        self.reload_module(module_name)
+        log.info(f'module "{module_name}" updated')
+
+    async def get_module_file(self, module_name: str) -> ModuleFileResult:
+        """
+        Read a module's module.yaml and the text files under its templates/.
+
+        A template that is binary, larger than 256 KB, or a link to a file
+        outside the module's folder stays out.
+
+        Args:
+            module_name (str): Module to read.
+
+        Returns:
+            ModuleFileResult: Its folder, manifest and templates.
+        """
+        if module_name not in self.modules:
+            raise not_found("module", module_name, self.modules)
+        module_dir = MODULES_DIR / module_name
+        root = module_dir.resolve()
+        templates_dir = module_dir / "templates"
+        templates: dict[str, str] = {}
+        for path in sorted(templates_dir.rglob("*")):
+            try:
+                if (
+                    not path.is_file()
+                    or not path.resolve().is_relative_to(root)
+                    or path.stat().st_size > _MAX_TEMPLATE_BYTES
+                ):
+                    continue
+                name = path.relative_to(templates_dir).as_posix()
+                templates[name] = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+        return ModuleFileResult(
+            name=module_name,
+            path=str(module_dir),
+            manifest=(module_dir / "module.yaml").read_text(encoding="utf-8"),
+            templates=templates,
+        )
+
     async def init_module(self, module_name: str) -> None:
         """
         Run the module initialization routine.
@@ -588,7 +685,8 @@ class ModuleManager:
         await mutils.delete_module(module)
         self.modules.pop(module_name)
         self._template_hashes.pop(module_name, None)
-        self.last_runs.pop(module_name, None)
+        if self.last_runs.pop(module_name, None):
+            self._save_last_runs()
         self._report(ModuleDeleted(name=module_name))
 
         # a module installed later under this name starts enabled
@@ -679,7 +777,11 @@ class ModuleManager:
         try:
             repos = await asyncio.to_thread(fetch)
             modules = [
-                OfficialModule(name=repo["name"], description=repo["description"] or "")
+                OfficialModule(
+                    name=repo["name"],
+                    description=repo["description"] or "",
+                    os=[t for t in repo.get("topics", []) if t in _OS_TOPICS],
+                )
                 for repo in repos
                 if not repo["archived"] and not repo["name"].startswith(".")
             ]

@@ -116,6 +116,10 @@ ARCHIVES_DIR = PIMP_CACHE_DIR / "archives"
 # the token every daemon request carries. Not in the config directory, which
 # is often a public dotfiles repository.
 DAEMON_TOKEN_FILE = PIMP_CACHE_DIR / "daemon_token"
+# the daemon's latest commands, for `GET /v1/activity`
+ACTIVITY_FILE = PIMP_CACHE_DIR / "activity.json"
+# how each module ended its last run, for `module list`
+LAST_RUNS_FILE = PIMP_CACHE_DIR / "last_runs.json"
 
 # Remote repos
 REPOS_BASE_ADDR = "https://github.com/pimpmyrice-modules"

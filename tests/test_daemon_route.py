@@ -131,6 +131,15 @@ def test_activity_lists_the_commands_that_ran_with_their_errors(
     assert error.startswith('theme "route_gone" not found')
     assert missing["id"] > applied["id"]
     assert missing["started"] >= applied["started"]
+    assert (applied["subject"], missing["subject"]) == (
+        "route_history dark",
+        "route_gone",
+    )
+
+    # a restarted daemon reads the list back, and numbers after it
+    restarted = DaemonContext(tray=None)
+    assert restarted.history[-1].id == missing["id"]
+    assert next(restarted._ids) > missing["id"]
 
 
 @pytest.mark.asyncio
@@ -146,8 +155,9 @@ async def test_activity_keeps_the_watcher_errors_and_leaves_previews_out(
     finally:
         await ctx.stop()
 
-    [record] = [r for r in ctx.history if r.id in (901, 902)]
+    record = ctx.history[-1]
     assert (record.id, record.source, record.status) == (901, "watcher", "failed")
+    assert all(r.id != 902 for r in ctx.history)
     [error] = record.errors
     assert error.startswith('theme set failed: theme "route_gone" not found')
     assert not ctx._errors.lines

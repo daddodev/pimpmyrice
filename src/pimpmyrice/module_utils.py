@@ -1384,6 +1384,48 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     return name
 
 
+async def pull_from_git(module_dir: Path) -> None:
+    """
+    Fast-forward a module's checkout to its remote branch.
+
+    Args:
+        module_dir (Path): The module's directory, a git checkout.
+
+    Returns:
+        None
+
+    Raises:
+        Exception: If git is missing or the pull fails.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(module_dir),
+            "pull",
+            "--ff-only",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except FileNotFoundError:
+        raise Exception("git not found") from None
+
+    try:
+        out, err = await proc.communicate()
+    except asyncio.CancelledError:
+        await _kill_process_tree(proc)
+        raise
+
+    if out:
+        log.debug(f"git pull stdout:\n{redact_url(out.decode())}")
+    if proc.returncode != 0:
+        raise Exception(
+            f"git pull failed with code {proc.returncode}:\r\n"
+            f"{redact_url(err.decode()).strip()}"
+        )
+
+
 async def delete_module(module: Module) -> None:
     """
     Remove a module directory and all its contents.

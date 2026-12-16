@@ -72,7 +72,7 @@ scripts:
 - Marks `SKIPPED` every module that is filtered out, disabled, incompatible or without actions in stages 1 to 3, and raises "no modules to run!" when none is left.
 - Takes a snapshot of the modules to run, so a daemon that reloads a module mid-run does not change the run.
 - Hands the snapshot to `run_stages`, logs one summary line and returns `dict[str, ModuleState]` for every module it started with.
-- Keeps how each module it ran ended in `last_runs`, as a `ModuleRun`, which `module list` returns as `last_run`. An export leaves it alone. It lives in memory, so it shows only in a daemon.
+- Keeps how each module it ran ended in `last_runs`, as a `ModuleRun`, which `module list` returns as `last_run`. An export leaves it alone. `ModuleManager` reads them from `<cache>/pimpmyrice/last_runs.json` when it starts and saves them after each run, so they outlast a daemon restart.
 
 `module_utils.run_stages(modules, theme_dict, out_dir)` runs the stages for a plain dict of modules and returns their states, so tests of the stage rules need no `ModuleManager`. Each module runs a stage with `Module.run_stage(stage, theme_dict, out_dir)`.
 
@@ -114,7 +114,9 @@ A new action subclasses `BaseAction` with `action: Literal["<name>"] = "<name>"`
 - `execute_init` runs `module_install`, then prepares each `file` action in `theme_apply`. It copies an existing target to `<target>.bkp`, keeping a `.bkp` that already exists, and symlinks `<target>.j2`, next to the target, to the module's template. The link only points the user at the template, since applies read it from the module, so a failed link logs a warning and init goes on. On Windows the warning names Developer Mode.
 - `create_module` checks the name, saves the module as disabled, then calls `module_manifest.create_module_dir`, which refuses a taken path and writes one action of each lifecycle type and an `apply.py`, `module.yaml` last. When the folder cannot be created, the module leaves `disabled_modules` again if `create_module` added it. `create_module` then runs `execute_init`.
 - `delete_module` removes the module directory and its `disabled_modules` entry. The links and `.bkp` files from init stay.
-- `list_official`, the `module official` command, reads the organization's repositories from the GitHub API (`REPOS_API_ADDR`), without archived ones and `.github`, for the app's install list.
+- `list_official`, the `module official` command, reads the organization's repositories from the GitHub API (`REPOS_API_ADDR`), without archived ones and `.github`, for the app's install list. Each module's `os` comes from its repository's topics (`linux`, `mac`, `windows`), which the organization keeps in step with module.yaml by hand.
+- `update_module`, the `module update` command, runs `git pull --ff-only` in a module cloned from git (`pull_from_git`, without a shell, `GIT_TERMINAL_PROMPT=0`), loads it again, and `ThemeManager.update_module` applies the current theme to it when it is enabled, as an install does. It refuses a local module and runs no init.
+- `get_module_file`, the `module file` command, returns module.yaml's text and each text file under `templates/` for the app's module page. A template that is binary, over 256 KB or a link outside the module's folder stays out.
 - Module names are one path component that does not start with `.` or `-` (`validate_module_name`).
 
 ## Python packages
