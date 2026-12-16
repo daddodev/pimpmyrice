@@ -272,8 +272,18 @@ class ThemeImportResult(BaseModel):
     name: str
 
 
+class StylesResult(BaseModel):
+    """Global styles, by name."""
+
+    kind: Literal["styles"] = "styles"
+    styles: dict[str, dict[str, Any]]
+
+
 class PalettesResult(BaseModel):
-    """A palette from each palette generator that succeeded, by its name."""
+    """
+    Palettes by name: global ones, or one from each palette generator that
+    succeeded.
+    """
 
     kind: Literal["palettes"] = "palettes"
     palettes: dict[str, PaletteJson]
@@ -324,6 +334,7 @@ type Result = Annotated[
     | ThemeFileResult
     | ThemeUpdateResult
     | ThemeImportResult
+    | StylesResult
     | PalettesResult
     | PaletteResult
     | SchemaResult

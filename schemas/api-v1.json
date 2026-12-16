@@ -352,12 +352,18 @@
           "module rewrite": "#/$defs/ModuleRewrite",
           "module script": "#/$defs/ModuleScript",
           "palette adjust": "#/$defs/PaletteAdjust",
+          "palette delete": "#/$defs/PaletteDelete",
           "palette generate": "#/$defs/PaletteGenerate",
+          "palette get": "#/$defs/PaletteGet",
           "palette list": "#/$defs/PaletteList",
+          "palette set": "#/$defs/PaletteSet",
           "random": "#/$defs/Random",
           "refresh": "#/$defs/Refresh",
           "schema get": "#/$defs/SchemaGet",
+          "style delete": "#/$defs/StyleDelete",
+          "style get": "#/$defs/StyleGet",
           "style list": "#/$defs/StyleList",
+          "style set": "#/$defs/StyleSet",
           "tags add": "#/$defs/TagsAdd",
           "tags list": "#/$defs/TagsList",
           "tags remove": "#/$defs/TagsRemove",
@@ -432,6 +438,24 @@
         },
         {
           "$ref": "#/$defs/PaletteList"
+        },
+        {
+          "$ref": "#/$defs/StyleGet"
+        },
+        {
+          "$ref": "#/$defs/StyleSet"
+        },
+        {
+          "$ref": "#/$defs/StyleDelete"
+        },
+        {
+          "$ref": "#/$defs/PaletteGet"
+        },
+        {
+          "$ref": "#/$defs/PaletteSet"
+        },
+        {
+          "$ref": "#/$defs/PaletteDelete"
         },
         {
           "$ref": "#/$defs/TagsAdd"
@@ -2403,6 +2427,26 @@
       "title": "PaletteColor",
       "type": "object"
     },
+    "PaletteDelete": {
+      "additionalProperties": false,
+      "description": "Delete a global palette that no theme links.",
+      "properties": {
+        "command": {
+          "const": "palette delete",
+          "default": "palette delete",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "name"
+      ],
+      "title": "PaletteDelete",
+      "type": "object"
+    },
     "PaletteGenerate": {
       "additionalProperties": false,
       "description": "Run every palette generator on a theme's wallpaper, the mode's own when\nit has one, or on `image`, without saving anything.",
@@ -2445,6 +2489,28 @@
       "title": "PaletteGenerate",
       "type": "object"
     },
+    "PaletteGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "palette get",
+          "default": "palette get",
+          "type": "string"
+        },
+        "names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "PaletteGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
     "PaletteList": {
       "additionalProperties": false,
       "properties": {
@@ -2479,6 +2545,30 @@
       "title": "PaletteResult",
       "type": "object"
     },
+    "PaletteSet": {
+      "additionalProperties": false,
+      "description": "Write a global palette, new or over the old one, and apply the current\ntheme when it links the palette.",
+      "properties": {
+        "command": {
+          "const": "palette set",
+          "default": "palette set",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "palette": {
+          "$ref": "#/$defs/Palette"
+        }
+      },
+      "required": [
+        "command",
+        "name",
+        "palette"
+      ],
+      "title": "PaletteSet",
+      "type": "object"
+    },
     "PalettesChanged": {
       "description": "A global palette was added, changed or removed.",
       "properties": {
@@ -2495,7 +2585,7 @@
       "type": "object"
     },
     "PalettesResult": {
-      "description": "A palette from each palette generator that succeeded, by its name.",
+      "description": "Palettes by name: global ones, or one from each palette generator that\nsucceeded.",
       "properties": {
         "kind": {
           "const": "palettes",
@@ -2775,6 +2865,7 @@
           "palette": "#/$defs/PaletteResult",
           "palettes": "#/$defs/PalettesResult",
           "schema": "#/$defs/SchemaResult",
+          "styles": "#/$defs/StylesResult",
           "theme_dict": "#/$defs/ThemeDictResult",
           "theme_file": "#/$defs/ThemeFileResult",
           "theme_filters": "#/$defs/ThemeFiltersResult",
@@ -2843,6 +2934,9 @@
         },
         {
           "$ref": "#/$defs/ThemeImportResult"
+        },
+        {
+          "$ref": "#/$defs/StylesResult"
         },
         {
           "$ref": "#/$defs/PalettesResult"
@@ -2972,6 +3066,48 @@
       "title": "ShellAction",
       "type": "object"
     },
+    "StyleDelete": {
+      "additionalProperties": false,
+      "description": "Delete a global style that no theme links.",
+      "properties": {
+        "command": {
+          "const": "style delete",
+          "default": "style delete",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "name"
+      ],
+      "title": "StyleDelete",
+      "type": "object"
+    },
+    "StyleGet": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "style get",
+          "default": "style get",
+          "type": "string"
+        },
+        "names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "StyleGet",
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
     "StyleList": {
       "additionalProperties": false,
       "properties": {
@@ -2987,6 +3123,31 @@
         "command"
       ]
     },
+    "StyleSet": {
+      "additionalProperties": false,
+      "description": "Write a global style, new or over the old one, and apply the current\ntheme when it links the style.",
+      "properties": {
+        "command": {
+          "const": "style set",
+          "default": "style set",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "style": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "command",
+        "name",
+        "style"
+      ],
+      "title": "StyleSet",
+      "type": "object"
+    },
     "StylesChanged": {
       "description": "A global style was added, changed or removed.",
       "properties": {
@@ -3000,6 +3161,29 @@
         "type"
       ],
       "title": "StylesChanged",
+      "type": "object"
+    },
+    "StylesResult": {
+      "description": "Global styles, by name.",
+      "properties": {
+        "kind": {
+          "const": "styles",
+          "default": "styles",
+          "type": "string"
+        },
+        "styles": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "styles"
+      ],
+      "title": "StylesResult",
       "type": "object"
     },
     "TagsAdd": {

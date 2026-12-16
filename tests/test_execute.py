@@ -41,6 +41,7 @@ from pimpmyrice.results import (
     PaletteResult,
     PalettesResult,
     SchemaResult,
+    StylesResult,
     ThemeDictResult,
     ThemeFileResult,
     ThemeFiltersResult,
@@ -356,6 +357,75 @@ async def test_filters_set_replaces_the_saved_filters(tm: ThemeManager) -> None:
         THEME_FILTERS_FILE.unlink(missing_ok=True)
 
 
+@pytest.mark.asyncio
+async def test_global_styles_and_palettes_round_trip(tm: ThemeManager) -> None:
+    style_file = STYLES_DIR / "exec_glob.yaml"
+    palette_file = PALETTES_DIR / "exec_glob.yaml"
+    try:
+        style = {"gaps": {"inner": 3}, "border": {"active": "rgb(255, 0, 0)"}}
+        assert await execute(tm, c.StyleSet(name="exec_glob", style=style)) is None
+        assert load_yaml(style_file) == style
+        styles = await execute(tm, c.StyleGet(names=["exec_glob"]))
+        assert styles == StylesResult(
+            styles={
+                "exec_glob": {"gaps": {"inner": 3}, "border": {"active": "#ff0000"}}
+            }
+        )
+
+        with pytest.raises(Exception, match="invalid palette: .*secondary"):
+            await execute(
+                tm,
+                c.PaletteSet(
+                    name="exec_glob",
+                    palette={**palette().model_dump(mode="json"), "secondary": {}},
+                ),
+            )
+        assert not palette_file.exists()
+        content = palette("#123456").model_dump(mode="json")
+        await execute(tm, c.PaletteSet(name="exec_glob", palette=content))
+        assert load_yaml(palette_file) == content
+        palettes = await execute(tm, c.PaletteGet(names=["exec_glob"]))
+        assert palettes == PalettesResult(palettes={"exec_glob": content})
+
+        with pytest.raises(Exception, match='invalid name "../x"'):
+            await execute(tm, c.StyleSet(name="../x", style={}))
+        with pytest.raises(Exception, match='style "exec_gone" not found'):
+            await execute(tm, c.StyleGet(names=["exec_gone"]))
+
+        # a theme that links a global keeps it from being deleted
+        tm.store.save(
+            example_theme(
+                "exec_glob_user",
+                mode_palette=LinkPalette(from_global="exec_glob"),
+                mode_style={"from_global": "exec_glob"},
+            )
+        )
+        for command in (
+            c.StyleDelete(name="exec_glob"),
+            c.PaletteDelete(name="exec_glob"),
+        ):
+            with pytest.raises(Exception, match="is used by exec_glob_user"):
+                await execute(tm, command)
+        assert style_file.exists() and palette_file.exists()
+
+        tm.store.delete("exec_glob_user")
+        modeless = example_theme("exec_glob_user", style={"from_global": "exec_glob"})
+        modeless.modes = {}
+        tm.store.save(modeless)
+        with pytest.raises(Exception, match="is used by exec_glob_user"):
+            await execute(tm, c.StyleDelete(name="exec_glob"))
+        tm.store.delete("exec_glob_user")
+        await execute(tm, c.StyleDelete(name="exec_glob"))
+        await execute(tm, c.PaletteDelete(name="exec_glob"))
+        assert not style_file.exists() and not palette_file.exists()
+        assert "exec_glob" not in tm.styles and "exec_glob" not in tm.palettes
+        with pytest.raises(Exception, match='palette "exec_glob" not found'):
+            await execute(tm, c.PaletteDelete(name="exec_glob"))
+    finally:
+        style_file.unlink(missing_ok=True)
+        palette_file.unlink(missing_ok=True)
+
+
 def test_commands_declare_how_the_daemon_queues_them() -> None:
     reads = [
         c.ThemeList(),
@@ -373,6 +443,8 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.PaletteAdjust(palette={}),
         c.SchemaGet(name="theme"),
         c.ThemeShare(theme="t"),
+        c.StyleGet(),
+        c.PaletteGet(),
     ]
     assert {command.kind for command in reads} == {"read"}
     assert c.ThemePreview(theme="t", file={}).kind == "preview"
@@ -397,6 +469,10 @@ def test_commands_declare_how_the_daemon_queues_them() -> None:
         c.FiltersSet(),
         c.ThemeUpdate(theme="t", file={}, apply=True),
         c.ThemeExportZip(theme="t"),
+        c.StyleSet(name="s", style={}),
+        c.StyleDelete(name="s"),
+        c.PaletteSet(name="p", palette={}),
+        c.PaletteDelete(name="p"),
     ]
     assert {command.kind for command in writes} == {"write"}
 
