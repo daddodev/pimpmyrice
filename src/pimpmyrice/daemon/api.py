@@ -246,7 +246,8 @@ def build_routes(
             data += chunk
             if len(data) > MAX_UPLOAD_BYTES:
                 raise too_large
-        zipped = request.headers.get("content-type", "").startswith(ZIP_TYPE)
+        media_type = request.headers.get("content-type", "").split(";")[0]
+        zipped = media_type.strip().lower() == ZIP_TYPE
         try:
             save = save_share_upload if zipped else save_upload
             upload_id = await asyncio.to_thread(save, bytes(data))

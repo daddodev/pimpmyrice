@@ -46,7 +46,7 @@ with the image, its `ETag` and `Last-Modified`, or with 304 and no body when \
 50 MB and answers 201 with an `upload`. Commands name it as `upload:<id>`: \
 the images of `gen`, the wallpaper paths of `theme update` and \
 `theme preview`, the `image` of `palette generate`, and the share file of \
-`theme import`. It is kept for an hour.
+`theme import`. It goes after an hour unused.
 - `GET /v1/uploads/{id}` answers with the uploaded file.
 - `GET /v1/archives/{id}` answers with the .zip of an `archive` result, as \
 an attachment named after its `filename`, for an hour after the command.

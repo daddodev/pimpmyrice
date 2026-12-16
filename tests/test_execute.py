@@ -730,6 +730,49 @@ def test_unpack_share_zip_keeps_to_the_share_layout(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_reads_no_global_outside_the_share_file(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    # a style file that reading would migrate, and so rewrite
+    victim = tmp_path / "victim.yaml"
+    victim.write_text("color: $primary\n")
+    archive = tmp_path / "escape.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.write(EXAMPLE, "themes/exec_esc/a.jpg")
+        zipped.writestr(
+            "themes/exec_esc/theme.yaml",
+            f"wallpaper: a.jpg\nstyle: {{from_global: {tmp_path / 'victim'}}}\n",
+        )
+    with pytest.raises(Exception, match="invalid name"):
+        await execute(tm, c.ThemeImport(archive=str(archive)))
+    assert victim.read_text() == "color: $primary\n"
+    assert "exec_esc" not in tm.themes
+
+
+@pytest.mark.asyncio
+async def test_import_writes_no_global_when_the_theme_fails(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    local = STYLES_DIR / "exec_part.yaml"
+    local.write_text("gaps: {inner: 1}\n")
+    tm.reload_style("exec_part")
+    archive = tmp_path / "part.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(
+            "themes/exec_part/theme.yaml",
+            "wallpaper: missing.jpg\nstyle: {from_global: exec_part}\n",
+        )
+        zipped.writestr("styles/exec_part.yaml", "gaps: {inner: 2}\n")
+    try:
+        with pytest.raises(FileNotFoundError, match="missing.jpg"):
+            await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert not (STYLES_DIR / "exec_part_2.yaml").exists()
+        assert "exec_part_2" not in tm.styles
+    finally:
+        local.unlink()
+
+
+@pytest.mark.asyncio
 async def test_import_refuses_a_wallpaper_outside_the_share_file(
     tm: ThemeManager, tmp_path: Path
 ) -> None:

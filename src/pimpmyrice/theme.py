@@ -1388,7 +1388,8 @@ class ThemeManager:
             folder = await asyncio.to_thread(
                 theme_export.unpack_share_zip, archive, unpacked
             )
-            theme = read_theme(folder)
+            # off the event loop: YAML aliases can make it slow
+            theme = await asyncio.to_thread(read_theme, folder)
             for wallpaper in (
                 theme.wallpaper,
                 *(m.wallpaper for m in theme.modes.values()),
@@ -1398,7 +1399,7 @@ class ThemeManager:
                         f'wallpaper "{wallpaper.path}" is not in the share file'
                     )
 
-            # check every global file before writing any
+            # check every global file before the theme saves
             styles, palettes = theme_export.linked_globals(theme)
             imports: list[tuple[Path, Path]] = []
             renamed: dict[str, dict[str, str]] = {"style": {}, "palette": {}}
@@ -1407,7 +1408,8 @@ class ThemeManager:
                 ("palette", palettes, PALETTES_DIR, style_files.read_palette_file),
             ):
                 for name in sorted(names):
-                    source = unpacked / directory.name / f"{name}.yaml"
+                    # a name from theme.yaml, which must not leave the folder
+                    source = child_path(unpacked / directory.name, name, ".yaml")
                     if not source.is_file():
                         continue
                     try:
@@ -1433,6 +1435,8 @@ class ThemeManager:
                     if new:
                         mode.palette = LinkPalette(from_global=new)
 
+            # the globals go in once the theme saved, which can still fail
+            saved = await self.save_theme(theme)
             for source, dest in imports:
                 write_atomic(dest, source.read_text(encoding="utf-8"))
                 if dest.parent == STYLES_DIR:
@@ -1440,7 +1444,6 @@ class ThemeManager:
                 else:
                     self.reload_palette(dest.stem)
                 log.info(f'"{dest.name}" imported into {dest.parent.name}')
-            saved = await self.save_theme(theme)
         log.info(f'theme "{saved}" imported')
         return ThemeImportResult(name=saved)
 

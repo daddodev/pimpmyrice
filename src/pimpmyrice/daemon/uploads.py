@@ -8,12 +8,13 @@ photo keeps no location or camera data. Commands name an upload as
 `upload:<id>`: `gen`'s images, the wallpapers of `theme update` and
 `theme preview`, `palette generate`'s image and `theme import`'s archive.
 The command route replaces that with the file before the command is queued,
-so the managers only see paths. Uploads older than an hour are deleted.
+so the managers only see paths. An upload unused for an hour is deleted.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
 import zipfile
 from copy import deepcopy
@@ -133,9 +134,11 @@ def upload_path(image: str) -> Path:
         raise Exception(f'"{image}" is not an upload id')
     folder = UPLOADS_DIR / upload_id
     if folder.is_dir():
+        # an upload in use, such as an editor draft's wallpaper, stays
+        os.utime(folder)
         for path in folder.iterdir():
             return path
-    raise Exception(f'upload "{upload_id}" not found: uploads are kept for an hour')
+    raise Exception(f'upload "{upload_id}" not found: uploads go after an hour unused')
 
 
 def _resolve(image: str) -> str:
