@@ -35,14 +35,16 @@ def boom(theme_dict):
 """
 
 
-def write_module(name: str, function_name: str = "ok", **fields: Any) -> Path:
+def write_module(
+    name: str, function_name: str = "ok", exist_ok: bool = False, **fields: Any
+) -> Path:
     """
     A module in the test home whose apply runs one function from APPLY_PY.
 
     Its actions stay inside the test home.
     """
     module_dir = MODULES_DIR / name
-    module_dir.mkdir(parents=True)
+    module_dir.mkdir(parents=True, exist_ok=exist_ok)
     (module_dir / "apply.py").write_text(APPLY_PY)
     action = {
         "action": "python",

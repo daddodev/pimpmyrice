@@ -292,6 +292,23 @@ class ModuleList(_Read):
     command: Literal["module list"] = "module list"
 
 
+class ModuleUpdate(_Command):
+    """
+    Pull a module cloned from git, and apply the current theme to it when
+    it is enabled.
+    """
+
+    command: Literal["module update"] = "module update"
+    module: str
+
+
+class ModuleFileGet(_Read):
+    """A module's folder, module.yaml and templates, as text."""
+
+    command: Literal["module file"] = "module file"
+    module: str
+
+
 class ModuleOfficial(_Read):
     """The official modules, from the GitHub organization that holds them."""
 
@@ -499,6 +516,8 @@ type Command = Annotated[
     | ModuleDisable
     | ModuleList
     | ModuleOfficial
+    | ModuleUpdate
+    | ModuleFileGet
     | ModuleRewrite
     | Info
     | ThemeGet

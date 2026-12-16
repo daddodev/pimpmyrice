@@ -364,10 +364,14 @@ class FileAction(BaseAction):
         """
         target = self.target_path(ctx).absolute()
         copy_path = target.with_name(f"{target.name}.bkp")
-        if copy_path.exists():
+        if copy_path.exists() or copy_path.is_symlink():
             log.info(f'keeping existing backup "{copy_path}"')
         elif target.exists():
-            shutil.copyfile(target, copy_path)
+            # private until it has the target's mode, which a private file needs
+            fd = os.open(copy_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as copy, target.open("rb") as original:
+                shutil.copyfileobj(original, copy)
+            shutil.copystat(target, copy_path)
             log.info(f'"{target}" copied to "{copy_path.name}"')
 
         link_path = target.with_name(target.name + ".j2")
@@ -661,12 +665,34 @@ class Module(BaseModel):
         ctx = ActionContext(self.name)
         for init_action in self.on_events.module_install:
             await init_action.run(ctx)
-
-        for action in self.on_events.theme_apply:
-            if isinstance(action, FileAction):
-                action.link_template(ctx)
-
+        self.back_up_targets()
         log.info(f'module "{self.name}" initialized')
+
+    def file_targets(self) -> set[str]:
+        """The targets of its apply's `file` actions, as module.yaml writes them."""
+        return {
+            action.target
+            for action in self.on_events.theme_apply
+            if isinstance(action, FileAction)
+        }
+
+    def back_up_targets(self, known: set[str] | None = None) -> None:
+        """
+        Back up each file its apply writes and link the template next to it
+        (`FileAction.link_template`), except the targets in `known`. An
+        existing backup stays.
+
+        Args:
+            known (set[str] | None): Targets to leave alone, such as the ones
+                the module had before an update.
+
+        Returns:
+            None
+        """
+        ctx = ActionContext(self.name)
+        for action in self.on_events.theme_apply:
+            if isinstance(action, FileAction) and action.target not in (known or ()):
+                action.link_template(ctx)
 
     def stage(self, stage: Stage) -> list[ModuleLifecycleAction]:
         """The module's actions for an apply stage."""
@@ -1382,6 +1408,49 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return name
+
+
+async def run_git(module_dir: Path, *args: str) -> str:
+    """
+    Run git in a module's checkout, without a shell or a terminal prompt.
+
+    Args:
+        module_dir (Path): The module's directory, a git checkout.
+        *args (str): git's arguments after `-C <module_dir>`.
+
+    Returns:
+        str: What git wrote on stdout.
+
+    Raises:
+        Exception: If git is missing or fails, with its stderr, URLs
+            redacted.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(module_dir),
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except FileNotFoundError:
+        raise Exception("git not found") from None
+
+    try:
+        out, err = await proc.communicate()
+    except asyncio.CancelledError:
+        await _kill_process_tree(proc)
+        raise
+
+    if proc.returncode != 0:
+        command = next((a for a in args if not a.startswith("-")), "")
+        raise Exception(
+            f"git {command} failed with code {proc.returncode}:\r\n"
+            f"{redact_url(err.decode()).strip()}"
+        )
+    return out.decode()
 
 
 async def delete_module(module: Module) -> None:

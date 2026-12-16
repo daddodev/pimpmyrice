@@ -191,6 +191,10 @@ async def execute(
             return await tm.mm.list_modules()
         case c.ModuleOfficial():
             return await tm.mm.list_official()
+        case c.ModuleUpdate():
+            await tm.update_module(command.module)
+        case c.ModuleFileGet():
+            return await tm.mm.get_module_file(command.module)
         case c.ModuleRewrite():
             await tm.mm.rewrite_modules(
                 name_includes=command.name, names=command.modules

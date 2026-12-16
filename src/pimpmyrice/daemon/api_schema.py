@@ -41,8 +41,8 @@ the daemon no longer has them.
 - `GET /v1/hello` answers with a `hello`.
 - `GET /v1/activity` answers with an `activity`: the last 100 \
 state-changing commands the daemon ran, previews left out, oldest first, \
-with the errors each logged. The daemon keeps them in memory, so a restart \
-empties it.
+with the errors each logged and what each acted on. The daemon keeps them \
+in its cache folder across restarts.
 - `GET /v1/themes/{name}/wallpaper?mode=<mode>&size=thumb|full` answers \
 with the image, its `ETag` and `Last-Modified`, or with 304 and no body when \
 `If-None-Match` names its `ETag`.

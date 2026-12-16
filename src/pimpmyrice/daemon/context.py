@@ -8,12 +8,14 @@ from collections import deque
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Literal
 
+from pimpmyrice import commands as c
 from pimpmyrice.archives import remove_old_folders
 from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
 from pimpmyrice.commands import Command
-from pimpmyrice.config_paths import ARCHIVES_DIR, UPLOADS_DIR
+from pimpmyrice.config_paths import ACTIVITY_FILE, ARCHIVES_DIR, UPLOADS_DIR
 from pimpmyrice.daemon.event_log import (
+    Activity,
     CommandProgress,
     CommandRecord,
     EventLog,
@@ -23,9 +25,18 @@ from pimpmyrice.daemon.queue import Client, CommandQueue, Job, Status
 from pimpmyrice.daemon.watcher import watch_config
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
+from pimpmyrice.files import write_atomic
 from pimpmyrice.logger import ContextFilter, request_id
+from pimpmyrice.module_utils import redact_url
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import ErrorEvent, ProgressEvent, ResultEvent
+from pimpmyrice.results import (
+    ApplyResult,
+    GenResult,
+    Result,
+    ThemeImportResult,
+    ThemeUpdateResult,
+)
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -59,6 +70,43 @@ class _ErrorLog(logging.Handler):
         self.lines.setdefault(key, []).append(f"[{module}] {line}" if module else line)
 
 
+def _read_activity() -> list[CommandRecord]:
+    """The commands a daemon saved, or none when the file is missing or broken."""
+    try:
+        return Activity.model_validate_json(ACTIVITY_FILE.read_bytes()).commands
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        log.warning(f'ignoring "{ACTIVITY_FILE}": {e}')
+        return []
+
+
+def _subject(command: Command, result: Result | None) -> str | None:
+    """
+    What a command acted on, for the history: the theme and mode an apply
+    applied, else the theme, module, style or palette it names.
+    """
+    if isinstance(result, GenResult):
+        return ", ".join(result.themes) or None
+    if isinstance(result, ApplyResult):
+        return f"{result.theme} {result.mode}"
+    # the name a theme was saved, renamed or imported under
+    if isinstance(result, (ThemeUpdateResult, ThemeImportResult)):
+        return result.name
+    # these take `name` as a filter, not as what they act on
+    filters = isinstance(command, (c.Random, c.ThemeRewrite, c.ModuleRewrite))
+    for field in ("theme", "module", "name"):
+        value = getattr(command, field, None)
+        if isinstance(value, str) and not (field == "name" and filters):
+            return value
+    for field in ("modules", "sources", "themes"):
+        values = getattr(command, field, None)
+        if values:
+            # a source URL can carry credentials
+            return redact_url(", ".join(values))
+    return None
+
+
 class DaemonContext:
     """
     The daemon's state: one ThemeManager, the queue its state-changing
@@ -79,12 +127,13 @@ class DaemonContext:
         self.tm = ThemeManager(changes=self._on_change)
         self._tray_follows = True
         self.queue = CommandQueue(self._run, self.events.publish)
-        self._ids = itertools.count(1)
+        self.history: deque[CommandRecord] = deque(_read_activity(), maxlen=_HISTORY)
+        # after the saved commands, so the history never holds an id twice
+        self._ids = itertools.count(max((r.id for r in self.history), default=0) + 1)
         # reads, which skip the queue, and the watcher
         self._tasks: set[asyncio.Task[Any]] = set()
         self._stopping = False
         self._errors = _ErrorLog()
-        self.history: deque[CommandRecord] = deque(maxlen=_HISTORY)
         self._recolor_tray(self.tm.palette_for() if self.tm.config.theme else None)
 
     async def start(self, watch: bool = True) -> None:
@@ -160,6 +209,7 @@ class DaemonContext:
         token = request_id.set(job.log_key)
         started, start = time.time(), time.monotonic()
         raised: list[str] = []
+        result: Result | None = None
 
         def progress(event: ModuleProgress) -> None:
             job.put(ProgressEvent(progress=event))
@@ -174,8 +224,8 @@ class DaemonContext:
                 log.error(f"{job.command.command} failed: {exc}")
             else:
                 raised.append(str(exc))
-            failed = exc.result if isinstance(exc, CommandFailed) else None
-            job.put(ErrorEvent(message=str(exc), result=failed))
+            result = exc.result if isinstance(exc, CommandFailed) else None
+            job.put(ErrorEvent(message=str(exc), result=result))
         else:
             job.put(ResultEvent(result=result))
         finally:
@@ -192,8 +242,16 @@ class DaemonContext:
                     started=started,
                     elapsed=time.monotonic() - start,
                     errors=errors,
+                    subject=_subject(job.command, result),
                 )
             )
+            try:
+                write_atomic(
+                    ACTIVITY_FILE,
+                    Activity(commands=list(self.history)).model_dump_json(),
+                )
+            except OSError as e:
+                log.warning(f'could not save "{ACTIVITY_FILE}": {e}')
         return status
 
     def _on_change(self, change: Change) -> None:
