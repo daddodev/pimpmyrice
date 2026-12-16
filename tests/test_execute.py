@@ -19,6 +19,7 @@ from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
     ARCHIVES_DIR,
     MODULES_DIR,
+    OS_CONFIG_DIR,
     PALETTES_DIR,
     STYLES_DIR,
     THEME_FILTERS_FILE,
@@ -243,28 +244,42 @@ async def test_module_update_pulls_and_applies(tm: ThemeManager) -> None:
     try:
         git("init", "-q", "--bare", remote)
         git("clone", "-q", remote, module_dir)
-        write_module("exec_upd", exist_ok=True)
+        # a legacy key, which loading removes from the checkout's file
+        write_module("exec_upd", exist_ok=True, enabled=True)
         git("-C", module_dir, "add", ".")
         git("-C", module_dir, "commit", "-q", "-m", "first")
         git("-C", module_dir, "push", "-q", "-u", "origin", "HEAD")
         tm.mm.load_module(module_dir)
+        assert "enabled" not in load_yaml(module_dir / "module.yaml")
 
-        # someone pushes a script
+        # someone pushes a script and a file action over a file the user has
         git("clone", "-q", remote, other)
         script = {"action": "python", "py_file_path": "apply.py", "function_name": "ok"}
+        write = {"action": "file", "target": "{{CONFIG_DIR}}/exec_upd/out.conf"}
         manifest = other / "module.yaml"
-        save_yaml(manifest, {**load_yaml(manifest), "scripts": {"reload": [script]}})
-        git("-C", other, "commit", "-q", "-am", "add a script")
+        data = load_yaml(manifest)
+        data["scripts"] = {"reload": [script]}
+        data["on_events"]["theme_apply"].append(write)
+        save_yaml(manifest, data)
+        (other / "templates").mkdir()
+        (other / "templates" / "out.conf.j2").write_text("from the module")
+        git("-C", other, "add", ".")
+        git("-C", other, "commit", "-q", "-m", "add a script and a file")
         git("-C", other, "push", "-q")
+        mine = OS_CONFIG_DIR / "exec_upd" / "out.conf"
+        mine.parent.mkdir(parents=True, exist_ok=True)
+        mine.write_text("mine")
 
         assert await execute(tm, c.ModuleUpdate(module="exec_upd")) is None
         assert list(tm.mm.modules["exec_upd"].scripts) == ["reload"]
-        # the current theme applied to it
-        run = tm.mm.last_runs["exec_upd"]
-        assert run.status == "finished"
+        # the current theme applied to it, after a backup of the user's file
+        assert tm.mm.last_runs["exec_upd"].status == "finished"
+        assert mine.read_text() == "from the module"
+        assert mine.with_name("out.conf.bkp").read_text() == "mine"
     finally:
         shutil.rmtree(remote, ignore_errors=True)
         shutil.rmtree(other, ignore_errors=True)
+        shutil.rmtree(OS_CONFIG_DIR / "exec_upd", ignore_errors=True)
 
     add_module(tm, "exec_upd_local", "ok")
     with pytest.raises(Exception, match="was not cloned from git"):

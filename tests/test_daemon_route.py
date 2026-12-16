@@ -13,7 +13,7 @@ from pimpmyrice import commands as c
 from pimpmyrice.config_paths import MODULES_DIR, UPLOADS_DIR
 from pimpmyrice.daemon import api
 from pimpmyrice.daemon.app import create_app
-from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.context import DaemonContext, _subject
 from pimpmyrice.daemon.queue import Job
 from pimpmyrice.daemon.uploads import save_upload
 from pimpmyrice.dispatch import COMMAND_ROUTE, read_events
@@ -29,6 +29,7 @@ from pimpmyrice.results import (
     PalettesResult,
     ThemeFileResult,
     ThemeImportResult,
+    ThemeUpdateResult,
 )
 from tests.helpers import EXAMPLE, example_theme, write_module
 
@@ -161,6 +162,21 @@ async def test_activity_keeps_the_watcher_errors_and_leaves_previews_out(
     [error] = record.errors
     assert error.startswith('theme set failed: theme "route_gone" not found')
     assert not ctx._errors.lines
+
+
+def test_activity_subjects_name_what_a_command_acted_on() -> None:
+    assert (
+        _subject(c.ThemeImport(archive="upload:x"), ThemeImportResult(name="a_2"))
+        == "a_2"
+    )
+    renamed = ThemeUpdateResult(name="new")
+    assert _subject(c.ThemeUpdate(theme="old", file={}), renamed) == "new"
+    # credentials in a source stay out of the cache file
+    install = c.ModuleInstall(sources=["https://alice:secret@example.com/mod"])
+    assert "secret" not in (_subject(install, None) or "")
+    # a name filter names nothing
+    assert _subject(c.Random(name="dark"), None) is None
+    assert _subject(c.StyleSet(name="rounded", style={}), None) == "rounded"
 
 
 def test_logs_replay_and_errors_raise(

@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Literal
 
+from pimpmyrice import commands as c
 from pimpmyrice.archives import remove_old_folders
 from pimpmyrice.changes import Applied, Change, ConfigChanged, Previewed
 from pimpmyrice.colors import Palette
@@ -26,9 +27,16 @@ from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.execute import execute
 from pimpmyrice.files import write_atomic
 from pimpmyrice.logger import ContextFilter, request_id
+from pimpmyrice.module_utils import redact_url
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import ErrorEvent, ProgressEvent, ResultEvent
-from pimpmyrice.results import ApplyResult, GenResult, Result
+from pimpmyrice.results import (
+    ApplyResult,
+    GenResult,
+    Result,
+    ThemeImportResult,
+    ThemeUpdateResult,
+)
 from pimpmyrice.theme import ThemeManager
 
 if TYPE_CHECKING:
@@ -82,14 +90,20 @@ def _subject(command: Command, result: Result | None) -> str | None:
         return ", ".join(result.themes) or None
     if isinstance(result, ApplyResult):
         return f"{result.theme} {result.mode}"
+    # the name a theme was saved, renamed or imported under
+    if isinstance(result, (ThemeUpdateResult, ThemeImportResult)):
+        return result.name
+    # these take `name` as a filter, not as what they act on
+    filters = isinstance(command, (c.Random, c.ThemeRewrite, c.ModuleRewrite))
     for field in ("theme", "module", "name"):
         value = getattr(command, field, None)
-        if isinstance(value, str):
+        if isinstance(value, str) and not (field == "name" and filters):
             return value
     for field in ("modules", "sources", "themes"):
         values = getattr(command, field, None)
         if values:
-            return ", ".join(values)
+            # a source URL can carry credentials
+            return redact_url(", ".join(values))
     return None
 
 

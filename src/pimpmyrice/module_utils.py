@@ -661,12 +661,21 @@ class Module(BaseModel):
         ctx = ActionContext(self.name)
         for init_action in self.on_events.module_install:
             await init_action.run(ctx)
+        self.back_up_targets()
+        log.info(f'module "{self.name}" initialized')
 
+    def back_up_targets(self) -> None:
+        """
+        Back up each file its apply writes and link the template next to it
+        (`FileAction.link_template`). An existing backup stays.
+
+        Returns:
+            None
+        """
+        ctx = ActionContext(self.name)
         for action in self.on_events.theme_apply:
             if isinstance(action, FileAction):
                 action.link_template(ctx)
-
-        log.info(f'module "{self.name}" initialized')
 
     def stage(self, stage: Stage) -> list[ModuleLifecycleAction]:
         """The module's actions for an apply stage."""
@@ -1384,26 +1393,27 @@ async def clone_from_git(url: str, out_dir: Path = MODULES_DIR) -> str:
     return name
 
 
-async def pull_from_git(module_dir: Path) -> None:
+async def run_git(module_dir: Path, *args: str) -> str:
     """
-    Fast-forward a module's checkout to its remote branch.
+    Run git in a module's checkout, without a shell or a terminal prompt.
 
     Args:
         module_dir (Path): The module's directory, a git checkout.
+        *args (str): git's arguments after `-C <module_dir>`.
 
     Returns:
-        None
+        str: What git wrote on stdout.
 
     Raises:
-        Exception: If git is missing or the pull fails.
+        Exception: If git is missing or fails, with its stderr, URLs
+            redacted.
     """
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
             "-C",
             str(module_dir),
-            "pull",
-            "--ff-only",
+            *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
@@ -1417,13 +1427,13 @@ async def pull_from_git(module_dir: Path) -> None:
         await _kill_process_tree(proc)
         raise
 
-    if out:
-        log.debug(f"git pull stdout:\n{redact_url(out.decode())}")
     if proc.returncode != 0:
+        command = next((a for a in args if not a.startswith("-")), "")
         raise Exception(
-            f"git pull failed with code {proc.returncode}:\r\n"
+            f"git {command} failed with code {proc.returncode}:\r\n"
             f"{redact_url(err.decode()).strip()}"
         )
+    return out.decode()
 
 
 async def delete_module(module: Module) -> None:
