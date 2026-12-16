@@ -440,7 +440,7 @@ async def test_palette_reads_generate_and_adjust(tm: ThemeManager) -> None:
         await execute(tm, c.PaletteGenerate(theme="exec_palettes", mode="lihgt"))
     # an image other than the wallpaper, relative to the theme's folder
     other = c.PaletteGenerate(theme="exec_palettes", image="nope.jpg")
-    with pytest.raises(FileNotFoundError, match="exec_palettes/nope.jpg"):
+    with pytest.raises(FileNotFoundError, match=r"exec_palettes[\\/]nope\.jpg"):
         await execute(tm, other)
 
     async def adjusted(color: str, **shift: float) -> str:
