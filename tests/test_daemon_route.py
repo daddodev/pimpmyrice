@@ -14,13 +14,21 @@ from pimpmyrice.config_paths import MODULES_DIR, UPLOADS_DIR
 from pimpmyrice.daemon import api
 from pimpmyrice.daemon.app import create_app
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.uploads import save_upload
 from pimpmyrice.dispatch import COMMAND_ROUTE, read_events
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.logger import request_id
 from pimpmyrice.progress import ModuleProgress
 from pimpmyrice.protocol import Hello, encode
-from pimpmyrice.results import ApplyResult, ArchiveResult, GenResult
+from pimpmyrice.results import (
+    ApplyResult,
+    ArchiveResult,
+    GenResult,
+    PalettesResult,
+    ThemeFileResult,
+    ThemeImportResult,
+)
 from tests.helpers import EXAMPLE, example_theme, write_module
 
 TOKEN = "route-test-token"
@@ -150,11 +158,13 @@ def test_every_route_checks_the_token(
     monkeypatch.setattr(ctx.events, "follow", no_events)
     command = {"source": "app", "command": {"command": "info"}}
     image = EXAMPLE.read_bytes()
+    upload_id = save_upload(image)
     routes: list[tuple[str, str, dict[str, Any], bool]] = [
         ("GET", "/v1/hello", {}, False),
         ("POST", "/v1/command", {"json": command}, False),
         ("GET", "/v1/events", {}, True),
         ("GET", "/v1/themes/route_wall/wallpaper", {}, True),
+        ("GET", f"/v1/uploads/{upload_id}", {}, True),
         (
             "POST",
             "/v1/uploads",
@@ -271,22 +281,78 @@ def test_uploads_lose_their_metadata_and_feed_gen(client: TestClient) -> None:
     assert response.status_code == 201
     upload_id = response.json()["id"]
 
-    [stored] = UPLOADS_DIR.glob(f"{upload_id}.*")
+    [stored] = UPLOADS_DIR.glob(f"{upload_id}/*")
     with Image.open(stored) as img:
         assert not img.getexif()
         assert "exif" not in img.info
         # the orientation went into the pixels
         assert img.size == (20, 40)
 
+    shown = client.get(f"/v1/uploads/{upload_id}?token={TOKEN}")
+    assert shown.status_code == 200
+    assert shown.content == stored.read_bytes()
+    missing = client.get(f"/v1/uploads/{'0' * 32}", headers=AUTH)
+    assert missing.status_code == 404
+
     command = c.Gen(images=[f"upload:{upload_id}"], name="route_upload")
     result = read_events(post(client, command), lambda _: None)
     assert isinstance(result, GenResult)
     assert result.themes == ["route_upload"]
+    # the theme's folder gets a readable name for the image
+    file = read_events(post(client, c.ThemeFileGet(theme="route_upload")), print)
+    assert isinstance(file, ThemeFileResult)
+    assert file.file["wallpaper"] == {"path": "wallpaper.jpg"}
 
     # an id the daemon does not hold fails with the reason
     gone = c.Gen(images=[f"upload:{'0' * 32}"])
-    with pytest.raises(CommandFailed, match="uploads are kept for an hour"):
+    with pytest.raises(CommandFailed, match="uploads go after an hour unused"):
         read_events(post(client, gone), lambda _: None)
+
+
+def test_uploads_replace_wallpapers_and_feed_palettes(
+    ctx: DaemonContext, client: TestClient
+) -> None:
+    ctx.tm.store.save(example_theme("route_replace"))
+    headers = {**AUTH, "Content-Type": "image/jpeg"}
+    response = client.post("/v1/uploads", content=jpeg_with_exif(), headers=headers)
+    upload = f"upload:{response.json()['id']}"
+
+    generate = c.PaletteGenerate(theme="route_replace", image=upload)
+    palettes = read_events(post(client, generate), lambda _: None)
+    assert isinstance(palettes, PalettesResult)
+    assert palettes.palettes
+
+    read = read_events(post(client, c.ThemeFileGet(theme="route_replace")), print)
+    assert isinstance(read, ThemeFileResult)
+    file = read.file
+    file["modes"]["dark"]["wallpaper"] = {"path": upload, "mode": "fit"}
+    update = c.ThemeUpdate(theme="route_replace", file=file)
+    assert read_events(post(client, update), print) is not None
+
+    saved = ctx.tm.themes["route_replace"]
+    assert saved.wallpaper.path.name == "example.jpg"
+    dark = saved.modes["dark"].wallpaper
+    assert dark is not None
+    assert dark.path == saved.path / "wallpaper.jpg"
+    assert dark.mode == "fit"
+
+
+def test_share_files_upload_for_import(ctx: DaemonContext, client: TestClient) -> None:
+    ctx.tm.store.save(example_theme("route_shared"))
+    shared = read_events(post(client, c.ThemeShare(theme="route_shared")), print)
+    assert isinstance(shared, ArchiveResult)
+    data = client.get(f"/v1/archives/{shared.id}", headers=AUTH).content
+
+    headers = {**AUTH, "Content-Type": "application/zip"}
+    response = client.post("/v1/uploads", content=data, headers=headers)
+    assert response.status_code == 201
+    command = c.ThemeImport(archive=f"upload:{response.json()['id']}")
+    result = read_events(post(client, command), print)
+    assert isinstance(result, ThemeImportResult)
+    assert result.name == "route_shared_2"
+
+    not_zip = client.post("/v1/uploads", content=b"nope", headers=headers)
+    assert not_zip.status_code == 400
 
 
 def test_uploads_must_be_small_images(

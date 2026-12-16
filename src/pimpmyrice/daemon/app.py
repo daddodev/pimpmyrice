@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from pimpmyrice.config_paths import SERVER_PID_FILE
 from pimpmyrice.daemon.api import build_routes, http_error
 from pimpmyrice.daemon.context import DaemonContext
+from pimpmyrice.daemon.uploads import ZIP_TYPE
 from pimpmyrice.daemon_control import load_token, remove_address, write_address
 from pimpmyrice.utils import Lock
 
@@ -66,8 +67,9 @@ class RequestGuardMiddleware:
     CORS alone does not stop a page from sending a simple POST, so requests
     carrying an unknown Origin are rejected here. Requests without Origin
     (the pimp CLI, curl) pass. The Host must be localhost or an IP address,
-    which stops DNS rebinding. Bodies must be JSON, or an image on the
-    uploads route, so that a form or text/plain post cannot reach a route.
+    which stops DNS rebinding. Bodies must be JSON, or an image or a .zip
+    on the uploads route, so that a form or text/plain post cannot reach a
+    route.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -96,8 +98,8 @@ class RequestGuardMiddleware:
             )
             media_type = headers.get("content-type", "").split(";")[0].strip().lower()
             if scope["path"] == UPLOADS_ROUTE:
-                allowed = media_type.startswith("image/")
-                expected = "an image/* type"
+                allowed = media_type.startswith("image/") or media_type == ZIP_TYPE
+                expected = f"an image/* type or {ZIP_TYPE}"
             else:
                 allowed = media_type == "application/json"
                 expected = "application/json"

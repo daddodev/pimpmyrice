@@ -2,7 +2,8 @@
 .zip files the app downloads from the daemon: a theme to share, or a
 theme's module export. Each lives alone in `ARCHIVES_DIR/<id>/`, under the
 name to save it as, until it is an hour old. `GET /v1/archives/{id}` serves
-it.
+it. Uploads (`daemon/uploads.py`) use the same helpers, and each use of
+an upload touches its folder, so it goes an hour after its last use.
 """
 
 from __future__ import annotations
@@ -25,20 +26,23 @@ _ID = re.compile(r"[0-9a-f]{32}")
 
 
 @contextmanager
-def new_archive() -> Iterator[tuple[str, Path]]:
+def new_folder(directory: Path = ARCHIVES_DIR) -> Iterator[tuple[str, Path]]:
     """
-    Make the folder for a new archive, after removing the old ones. The
-    folder goes again when the block fails.
+    Make a folder with a new id in `directory`, after removing the folders
+    there older than an hour. The folder goes again when the block fails.
+
+    Args:
+        directory (Path): Where to make it, the archives by default.
 
     Yields:
-        tuple[str, Path]: The archive's id and its empty folder.
+        tuple[str, Path]: The folder's id and the empty folder.
     """
-    remove_old_archives()
-    archive_id = secrets.token_hex(16)
-    folder = ARCHIVES_DIR / archive_id
+    remove_old_folders(directory)
+    folder_id = secrets.token_hex(16)
+    folder = directory / folder_id
     folder.mkdir(parents=True)
     try:
-        yield archive_id, folder
+        yield folder_id, folder
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -70,17 +74,20 @@ def archive_file(archive_id: str) -> Path | None:
     return entries[0]
 
 
-def remove_old_archives() -> None:
+def remove_old_folders(directory: Path = ARCHIVES_DIR) -> None:
     """
-    Delete the archives older than an hour.
+    Delete what `directory` holds that is older than an hour.
+
+    Args:
+        directory (Path): The folder, the archives by default.
 
     Returns:
         None
     """
-    if not ARCHIVES_DIR.is_dir():
+    if not directory.is_dir():
         return
     now = time.time()
-    for folder in ARCHIVES_DIR.iterdir():
+    for folder in directory.iterdir():
         try:
             if now - folder.lstat().st_mtime <= _MAX_AGE:
                 continue
@@ -89,4 +96,4 @@ def remove_old_archives() -> None:
             else:
                 folder.unlink()
         except OSError as e:
-            log.debug(f'failed to delete the old archive "{folder}": {e!r}')
+            log.debug(f'failed to delete "{folder}": {e!r}')

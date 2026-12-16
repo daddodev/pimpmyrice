@@ -214,7 +214,9 @@ async def execute(
                 command.theme, command.file, command.mode, progress
             )
         case c.PaletteGenerate():
-            return await tm.generate_palettes(command.theme, command.mode)
+            return await tm.generate_palettes(
+                command.theme, command.mode, command.image
+            )
         case c.PaletteAdjust():
             try:
                 palette = Palette.model_validate(command.palette)
@@ -232,6 +234,8 @@ async def execute(
             return await tm.get_schema(command.name)
         case c.ThemeShare():
             return await tm.share_theme(command.theme)
+        case c.ThemeImport():
+            return await tm.import_theme(Path(command.archive))
         case c.ThemeExportZip():
             return await tm.export_theme_zip(
                 command.theme, mode_name=command.mode, **_apply_kwargs(command)

@@ -264,6 +264,14 @@ class ThemeUpdateResult(BaseModel):
     applied: ApplyResult | None = None
 
 
+class ThemeImportResult(BaseModel):
+    """A theme added from a share file."""
+
+    kind: Literal["theme_import"] = "theme_import"
+    # the name it was saved under
+    name: str
+
+
 class PalettesResult(BaseModel):
     """A palette from each palette generator that succeeded, by its name."""
 
@@ -315,6 +323,7 @@ type Result = Annotated[
     | ThemeFiltersResult
     | ThemeFileResult
     | ThemeUpdateResult
+    | ThemeImportResult
     | PalettesResult
     | PaletteResult
     | SchemaResult

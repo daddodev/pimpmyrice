@@ -11,7 +11,7 @@ import yaml
 from PIL import Image
 
 from pimpmyrice import commands as c
-from pimpmyrice.archives import archive_file, remove_old_archives
+from pimpmyrice.archives import archive_file, remove_old_folders
 from pimpmyrice.color_extract import extract_colors
 from pimpmyrice.colors import LinkPalette, Palette
 from pimpmyrice.config_paths import (
@@ -44,12 +44,13 @@ from pimpmyrice.results import (
     ThemeDictResult,
     ThemeFileResult,
     ThemeFiltersResult,
+    ThemeImportResult,
     ThemeListResult,
     ThemeShowResult,
     ThemesResult,
 )
 from pimpmyrice.theme import ThemeManager
-from pimpmyrice.theme_export import share_zip
+from pimpmyrice.theme_export import share_zip, unpack_share_zip
 from pimpmyrice.theme_filters import ThemeFilter
 from pimpmyrice.theme_utils import Mode, Theme, Wallpaper
 from tests.helpers import EXAMPLE, example_theme, palette, write_module
@@ -437,6 +438,10 @@ async def test_palette_reads_generate_and_adjust(tm: ThemeManager) -> None:
     Palette.model_validate(generated.palettes["dark"])
     with pytest.raises(Exception, match='^mode "lihgt" not found'):
         await execute(tm, c.PaletteGenerate(theme="exec_palettes", mode="lihgt"))
+    # an image other than the wallpaper, relative to the theme's folder
+    other = c.PaletteGenerate(theme="exec_palettes", image="nope.jpg")
+    with pytest.raises(FileNotFoundError, match=r"exec_palettes[\\/]nope\.jpg"):
+        await execute(tm, other)
 
     async def adjusted(color: str, **shift: float) -> str:
         red = palette(color).model_dump(mode="json")
@@ -634,8 +639,186 @@ async def test_share_and_export_zip_build_archives(tm: ThemeManager) -> None:
     os.utime(path.parent, (hour_ago, hour_ago))
     assert archive_file(exported.id) is None
     assert path.is_file()
-    remove_old_archives()
+    remove_old_folders()
     assert not path.exists()
     assert archive_file(exported.id) is None
     assert archive_file(shared.id) is not None
     shutil.rmtree(ARCHIVES_DIR)
+
+
+@pytest.mark.asyncio
+async def test_import_adds_a_shared_theme_with_its_globals(tm: ThemeManager) -> None:
+    style_file = STYLES_DIR / "exec_imp_style.yaml"
+    palette_file = PALETTES_DIR / "exec_imp_palette.yaml"
+    style_file.write_text("gaps: {inner: 3}\n")
+    save_yaml(palette_file, palette("#123456").model_dump(mode="json"))
+    tm.reload_style("exec_imp_style")
+    tm.reload_palette("exec_imp_palette")
+    tm.store.save(
+        example_theme(
+            "exec_imp",
+            mode_palette=LinkPalette(from_global="exec_imp_palette"),
+            style={"from_global": "exec_imp_style"},
+        )
+    )
+    shared = await execute(tm, c.ThemeShare(theme="exec_imp"))
+    assert isinstance(shared, ArchiveResult)
+    archive = archive_file(shared.id)
+    assert archive is not None
+    try:
+        # identical globals are reused, and the theme gets a free name
+        copy = await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert isinstance(copy, ThemeImportResult)
+        assert copy.name == "exec_imp_2"
+        theme = tm.themes[copy.name]
+        assert theme.style["from_global"] == "exec_imp_style"
+        assert (theme.path / "example.jpg").is_file()
+        assert not (STYLES_DIR / "exec_imp_style_2.yaml").exists()
+
+        # a global that differs here comes in under a free name, linked
+        style_file.write_text("gaps: {inner: 9}\n")
+        tm.reload_style("exec_imp_style")
+        other = await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert isinstance(other, ThemeImportResult)
+        theme = tm.themes[other.name]
+        assert theme.style["from_global"] == "exec_imp_style_2"
+        assert load_yaml(STYLES_DIR / "exec_imp_style_2.yaml") == {"gaps": {"inner": 3}}
+        assert "exec_imp_style_2" in tm.styles
+        dark = theme.modes["dark"].palette
+        assert dark == LinkPalette(from_global="exec_imp_palette")
+    finally:
+        for name in [n for n in tm.themes if n.startswith("exec_imp")]:
+            tm.store.delete(name)
+        for file in (*STYLES_DIR.glob("exec_imp*"), *PALETTES_DIR.glob("exec_imp*")):
+            file.unlink()
+
+
+def test_unpack_share_zip_keeps_to_the_share_layout(tmp_path: Path) -> None:
+    def zipped(*members: str) -> Path:
+        path = tmp_path / "share.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for member in members:
+                archive.writestr(member, "wallpaper: {path: a.jpg}\n")
+        return path
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    archive = zipped(
+        "themes/x/theme.yaml",
+        "themes/x/../../evil.txt",
+        "/abs.txt",
+        "notes/readme.txt",
+        "styles/s.yaml",
+        "styles/deeper/t.yaml",
+    )
+    assert unpack_share_zip(archive, dest) == dest / "themes" / "x"
+    found = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*.*"))
+    assert found == ["styles/s.yaml", "themes/x/theme.yaml"]
+    assert not (tmp_path / "evil.txt").exists()
+
+    for members, message in (
+        (("themes/x/theme.yaml", "themes/y/theme.yaml"), "one folder in themes/"),
+        (("themes/x/a.jpg",), "has no theme.yaml"),
+    ):
+        shutil.rmtree(dest)
+        dest.mkdir()
+        with pytest.raises(Exception, match=message):
+            unpack_share_zip(zipped(*members), dest)
+    (tmp_path / "plain.zip").write_text("no")
+    with pytest.raises(Exception, match="it is not a .zip"):
+        unpack_share_zip(tmp_path / "plain.zip", dest)
+
+    shutil.rmtree(dest)
+    dest.mkdir()
+    aliased = tmp_path / "aliased.zip"
+    with zipfile.ZipFile(aliased, "w") as written:
+        written.writestr("themes/x/theme.yaml", "a: &x [1]\nb: *x\n")
+    with pytest.raises(Exception, match="uses YAML aliases"):
+        unpack_share_zip(aliased, dest)
+
+
+@pytest.mark.asyncio
+async def test_import_reads_no_global_outside_the_share_file(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    # a style file that reading would migrate, and so rewrite
+    victim = tmp_path / "victim.yaml"
+    victim.write_text("color: $primary\n")
+    archive = tmp_path / "escape.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.write(EXAMPLE, "themes/exec_esc/a.jpg")
+        zipped.writestr(
+            "themes/exec_esc/theme.yaml",
+            f"wallpaper: a.jpg\nstyle: {{from_global: {tmp_path / 'victim'}}}\n",
+        )
+    with pytest.raises(Exception, match="invalid name"):
+        await execute(tm, c.ThemeImport(archive=str(archive)))
+    assert victim.read_text() == "color: $primary\n"
+    assert "exec_esc" not in tm.themes
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_a_missing_link_name_free(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    local = STYLES_DIR / "exec_res.yaml"
+    local.write_text("gaps: {inner: 1}\n")
+    tm.reload_style("exec_res")
+    archive = tmp_path / "reserved.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.write(EXAMPLE, "themes/exec_res/a.jpg")
+        zipped.writestr(
+            "themes/exec_res/theme.yaml",
+            "wallpaper: a.jpg\nstyle: {from_global: exec_res}\n"
+            "modes:\n  dark:\n    palette: {from_global: x}\n"
+            "    style: {from_global: exec_res_2}\n",
+        )
+        zipped.writestr("styles/exec_res.yaml", "gaps: {inner: 2}\n")
+    try:
+        result = await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert isinstance(result, ThemeImportResult)
+        theme = tm.themes[result.name]
+        # the shared file skips exec_res_2, which the theme links without one
+        assert theme.style["from_global"] == "exec_res_3"
+        assert theme.modes["dark"].style["from_global"] == "exec_res_2"
+        assert not (STYLES_DIR / "exec_res_2.yaml").exists()
+    finally:
+        for name in [n for n in tm.themes if n.startswith("exec_res")]:
+            tm.store.delete(name)
+        for file in STYLES_DIR.glob("exec_res*"):
+            file.unlink()
+
+
+@pytest.mark.asyncio
+async def test_import_writes_no_global_when_the_theme_fails(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    local = STYLES_DIR / "exec_part.yaml"
+    local.write_text("gaps: {inner: 1}\n")
+    tm.reload_style("exec_part")
+    archive = tmp_path / "part.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(
+            "themes/exec_part/theme.yaml",
+            "wallpaper: missing.jpg\nstyle: {from_global: exec_part}\n",
+        )
+        zipped.writestr("styles/exec_part.yaml", "gaps: {inner: 2}\n")
+    try:
+        with pytest.raises(FileNotFoundError, match="missing.jpg"):
+            await execute(tm, c.ThemeImport(archive=str(archive)))
+        assert not (STYLES_DIR / "exec_part_2.yaml").exists()
+        assert "exec_part_2" not in tm.styles
+    finally:
+        local.unlink()
+
+
+@pytest.mark.asyncio
+async def test_import_refuses_a_wallpaper_outside_the_share_file(
+    tm: ThemeManager, tmp_path: Path
+) -> None:
+    archive = tmp_path / "outside.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("themes/exec_out/theme.yaml", f"wallpaper: {EXAMPLE}\n")
+    with pytest.raises(Exception, match="is not in the share file"):
+        await execute(tm, c.ThemeImport(archive=str(archive)))
+    assert "exec_out" not in tm.themes
