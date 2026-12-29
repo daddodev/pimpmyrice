@@ -9,6 +9,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 from rich.console import Console, Group, RenderableType
@@ -25,6 +26,8 @@ from pimpmyrice.results import (
     ModuleListResult,
     NameListResult,
     PaletteColor,
+    PalettesResult,
+    StylesResult,
     ThemeListResult,
     ThemeShowResult,
 )
@@ -101,6 +104,10 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
             )
         case NameListResult():
             return _name_list(result) if rich else _plain(*result.names)
+        case StylesResult():
+            return _yaml(result.styles)
+        case PalettesResult():
+            return _yaml(result.palettes)
         case ModuleListResult():
             return _module_list(result, rich)
         case ThemeShowResult():
@@ -119,6 +126,16 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
                 lines.append("removed the old script in the oh-my-zsh cache")
             return _plain(*lines)
     return _plain(str(result))
+
+
+def _yaml(named: dict[str, dict[str, Any]]) -> str:
+    """The content of the one style or palette `get` asked for."""
+    import yaml
+
+    [content] = named.values()
+    return yaml.safe_dump(
+        content, sort_keys=False, allow_unicode=True, width=float("inf")
+    )
 
 
 def _theme_list(result: ThemeListResult) -> RenderableType:

@@ -15,7 +15,7 @@ import happens inside a function.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from cyclopts import App, Group, Parameter
 from cyclopts.completion._engine import CompletionContext
@@ -138,6 +138,11 @@ EXCLUDE_TAG_OPTION = Parameter(
 )
 PRINT_OPTION = Parameter(help="Log the theme_dict the modules get.")
 IMAGE_ARGUMENTS = Parameter(help="Image files or http(s) URLs.")
+# a lone - is stdin, not an option
+CONTENT_FILE = Parameter(allow_leading_hyphen=True)
+UNLINK_OPTION = Parameter(
+    help="First give each theme that links it a copy, instead of refusing."
+)
 
 
 def _version() -> str:
@@ -609,6 +614,24 @@ def mode_list() -> object:
 # --- style and palette ---
 
 
+def _read_content(file: str | Path) -> dict[str, Any]:
+    """The style or palette in a YAML or JSON file, or on stdin for "-"."""
+    import sys
+
+    import yaml
+
+    from pimpmyrice.files import YAML_LOADER
+
+    stdin = str(file) == "-"
+    data = sys.stdin.buffer.read() if stdin else Path(file).read_bytes()
+    content = yaml.load(data, Loader=YAML_LOADER)
+    # also when it is empty, as after a failed command in a pipe
+    if not isinstance(content, dict):
+        where = "stdin" if stdin else f'"{file}"'
+        raise Exception(f"no YAML or JSON mapping in {where}")
+    return content
+
+
 @style_app.command(name="list")
 def style_list() -> object:
     """List the global styles.
@@ -643,6 +666,78 @@ def style_edit(
     return local.Edit(kind="style", name=style)
 
 
+@style_app.command(name="get")
+def style_get(style: Annotated[str, Parameter(completer=complete_style)], /) -> object:
+    """Print a global style as YAML, which style set reads.
+
+    For example:
+
+        pimp style get rounded
+        pimp style get rounded | pimp style set square -
+
+    Parameters
+    ----------
+    style
+        Style to print.
+    """
+    from pimpmyrice import commands as c
+
+    return c.StyleGet(names=[style])
+
+
+@style_app.command(name="set")
+def style_set(
+    style: Annotated[str, Parameter(completer=complete_style)],
+    file: Annotated[str | Path, CONTENT_FILE],
+    /,
+) -> object:
+    """Write a global style, new or over the old one.
+
+    Applies the current theme when it links the style.
+
+    For example:
+
+        pimp style set rounded rounded.yaml
+        echo '{"border": {"radius": 10}}' | pimp style set rounded -
+
+    Parameters
+    ----------
+    style
+        Style to write.
+    file
+        YAML or JSON file with its content, or - for stdin.
+    """
+    from pimpmyrice import commands as c
+
+    return c.StyleSet(name=style, style=_read_content(file))
+
+
+@style_app.command(name="delete")
+def style_delete(
+    style: Annotated[str, Parameter(completer=complete_style)],
+    /,
+    *,
+    unlink: Annotated[bool, UNLINK_OPTION] = False,
+) -> object:
+    """Delete a global style that no theme links.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    For example:
+
+        pimp style delete rounded
+        pimp style delete rounded --unlink --yes
+
+    Parameters
+    ----------
+    style
+        Style to delete.
+    """
+    from pimpmyrice import commands as c
+
+    return c.StyleDelete(name=style, unlink=unlink)
+
+
 @palette_app.command(name="list")
 def palette_list() -> object:
     """List the global palettes.
@@ -674,6 +769,80 @@ def palette_edit(
     from pimpmyrice.cli import local
 
     return local.Edit(kind="palette", name=palette)
+
+
+@palette_app.command(name="get")
+def palette_get(
+    palette: Annotated[str, Parameter(completer=complete_palette)], /
+) -> object:
+    """Print a global palette as YAML, which palette set reads.
+
+    For example:
+
+        pimp palette get nord
+        pimp palette get nord | pimp palette set nord-soft -
+
+    Parameters
+    ----------
+    palette
+        Palette to print.
+    """
+    from pimpmyrice import commands as c
+
+    return c.PaletteGet(names=[palette])
+
+
+@palette_app.command(name="set")
+def palette_set(
+    palette: Annotated[str, Parameter(completer=complete_palette)],
+    file: Annotated[str | Path, CONTENT_FILE],
+    /,
+) -> object:
+    """Write a global palette, new or over the old one.
+
+    It needs every color. Applies the current theme when it links the palette.
+
+    For example:
+
+        pimp palette set nord nord.yaml
+        pimp palette get gruvbox | pimp palette set my-gruvbox -
+
+    Parameters
+    ----------
+    palette
+        Palette to write.
+    file
+        YAML or JSON file with its content, or - for stdin.
+    """
+    from pimpmyrice import commands as c
+
+    return c.PaletteSet(name=palette, palette=_read_content(file))
+
+
+@palette_app.command(name="delete")
+def palette_delete(
+    palette: Annotated[str, Parameter(completer=complete_palette)],
+    /,
+    *,
+    unlink: Annotated[bool, UNLINK_OPTION] = False,
+) -> object:
+    """Delete a global palette that no theme links.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    For example:
+
+        pimp palette delete nord
+        pimp palette delete nord --unlink --yes
+
+    Parameters
+    ----------
+    palette
+        Palette to delete.
+    """
+    from pimpmyrice import commands as c
+
+    return c.PaletteDelete(name=palette, unlink=unlink)
 
 
 # --- tags ---

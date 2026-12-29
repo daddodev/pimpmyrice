@@ -123,6 +123,10 @@ def confirm_delete(command: c.Command, output: Output) -> None:
     match command:
         case c.ThemeDelete():
             what = f'theme "{command.theme}"'
+        case c.StyleDelete():
+            what = f'style "{command.name}"'
+        case c.PaletteDelete():
+            what = f'palette "{command.name}"'
         case c.ModuleDelete():
             plural = "module" if len(command.modules) == 1 else "modules"
             what = f"{plural} " + ", ".join(f'"{m}"' for m in command.modules)
@@ -160,18 +164,15 @@ def launch(app: Any, tokens: tuple[str, ...], output: Output) -> int:
     handler = set_up_logging(
         output.err, logging.DEBUG if output.verbose else logging.INFO
     )
-    try:
-        planned = app(tokens)
-    except CycloptsError as e:
-        return usage_error(e, output.json)
-    if planned is None:
-        # help or the version
-        return 0
-
     errors = ErrorLog()
     logging.getLogger().addHandler(errors)
     display: ApplyDisplay | None = None
     try:
+        # inside the try: a command function can fail to read a file
+        planned = app(tokens)
+        if planned is None:
+            # help or the version
+            return 0
         result: Renderable
         if isinstance(planned, Local):
             result = run_local(planned, output.verbose)
@@ -190,6 +191,8 @@ def launch(app: Any, tokens: tuple[str, ...], output: Output) -> int:
             _print_json_error("\n".join(errors.messages), result)
             return EXIT_FAILED
         render(result, output)
+    except CycloptsError as e:
+        return usage_error(e, output.json)
     except Exception as e:
         failed = e.result if isinstance(e, CommandFailed) else None
         if display is not None:

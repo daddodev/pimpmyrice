@@ -1,17 +1,20 @@
+import io
 import json
 import logging
 import shutil
+from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
+import yaml
 from rich.logging import RichHandler
 
 from pimpmyrice import commands as c
 from pimpmyrice.cli.app import app, main
-from pimpmyrice.config_paths import MODULES_DIR
+from pimpmyrice.config_paths import MODULES_DIR, PALETTES_DIR, STYLES_DIR
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.theme_store import ThemeStore
-from tests.helpers import example_theme, write_module
+from tests.helpers import example_theme, palette, write_module
 
 
 def parse(*argv: str) -> Any:
@@ -137,3 +140,56 @@ def test_json_output(themes: ThemeStore, capsys: pytest.CaptureFixture[str]) -> 
     code, failed = run_json(capsys, "theme", "show", "cli_theme")
     assert code == 1
     assert 'did you mean "cli_renamed"' in failed["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "folder", "content"),
+    [
+        ("style", STYLES_DIR, {"gaps": {"inner": 3}, "on": "yes", "é": "#ff0000"}),
+        ("palette", PALETTES_DIR, palette("#123456").model_dump(mode="json")),
+    ],
+)
+def test_global_get_set_delete(
+    kind: str,
+    folder: Path,
+    content: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def pipe(text: str) -> None:
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(text.encode())))
+
+    create_config_dirs()
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps(content))
+    first, second = folder / "cli_first.yaml", folder / "cli_second.yaml"
+    try:
+        assert main([kind, "set", "cli_first", str(source)]) == 0
+        capsys.readouterr()
+        assert main([kind, "get", "cli_first"]) == 0
+        printed = capsys.readouterr().out
+        assert yaml.safe_load(printed) == content
+
+        # what get prints, set reads back
+        pipe(printed)
+        assert main([kind, "set", "cli_second", "-"]) == 0
+        assert second.read_text() == first.read_text()
+
+        # nothing on stdin, as after a failed get, keeps the old content
+        pipe("")
+        code, failed = run_json(capsys, kind, "set", "cli_second", "-")
+        assert code == 1 and "mapping in stdin" in failed["error"]["message"]
+        code, failed = run_json(capsys, kind, "set", "cli_second", "gone.yaml")
+        assert code == 1 and "gone.yaml" in failed["error"]["message"]
+        assert second.read_text() == first.read_text()
+
+        code, failed = run_json(capsys, kind, "delete", "cli_first")
+        assert code == 1 and "pass --yes" in failed["error"]["message"]
+        assert first.exists()
+        assert main([kind, "delete", "cli_first", "--yes"]) == 0
+        assert not first.exists()
+        assert parse(kind, "delete", "x", "--unlink").unlink
+    finally:
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
