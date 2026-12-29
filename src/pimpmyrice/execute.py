@@ -149,13 +149,17 @@ async def execute(
         case c.StyleGet():
             return await tm.get_styles(command.names)
         case c.StyleSet():
-            await tm.save_global("style", command.name, command.style, progress)
+            await tm.save_global(
+                "style", command.name, command.style, progress, command.replace
+            )
         case c.StyleDelete():
             await tm.delete_global("style", command.name, command.unlink)
         case c.PaletteGet():
             return await tm.get_palettes(command.names)
         case c.PaletteSet():
-            await tm.save_global("palette", command.name, command.palette, progress)
+            await tm.save_global(
+                "palette", command.name, command.palette, progress, command.replace
+            )
         case c.PaletteDelete():
             await tm.delete_global("palette", command.name, command.unlink)
         case c.TagsAdd():

@@ -23,6 +23,8 @@ from cyclopts.completion._engine import CompletionContext
 from pimpmyrice import completion_data as data
 
 Shell = Literal["bash", "zsh", "fish"]
+# the `kind` of the results that hold what a command such as `style set` reads
+JSON_KINDS = ("styles", "palettes", "base_style", "theme_file", "theme_filters")
 Candidates = list[tuple[str, str]]
 
 
@@ -138,8 +140,15 @@ EXCLUDE_TAG_OPTION = Parameter(
 )
 PRINT_OPTION = Parameter(help="Log the theme_dict the modules get.")
 IMAGE_ARGUMENTS = Parameter(help="Image files or http(s) URLs.")
+
+
+def _content_file(_type: object, value: str | Path) -> None:
+    if str(value).startswith("-") and str(value) != "-":
+        raise ValueError(f"unknown option {value}")
+
+
 # a lone - is stdin, not an option
-CONTENT_FILE = Parameter(allow_leading_hyphen=True)
+CONTENT_FILE = Parameter(allow_leading_hyphen=True, validator=_content_file)
 UNLINK_OPTION = Parameter(
     help="First give each theme that links it a copy, instead of refusing."
 )
@@ -222,19 +231,42 @@ for sub_app in (
 
 def _read_content(file: str | Path) -> dict[str, Any]:
     """The mapping in a YAML or JSON file, or on stdin for "-"."""
+    import json
     import sys
 
     import yaml
 
-    from pimpmyrice.files import YAML_LOADER
+    from pimpmyrice.files import YAML_LOADER, same_data
 
     stdin = str(file) == "-"
+    where = "stdin" if stdin else f'"{file}"'
     data = sys.stdin.buffer.read() if stdin else Path(file).read_bytes()
-    content = yaml.load(data, Loader=YAML_LOADER)
+    try:
+        # YAML 1.1 would read a JSON number such as 1e-3 as text
+        content = json.loads(data)
+    except ValueError:
+        content = yaml.load(data, Loader=YAML_LOADER)
     # also when it is empty, as after a failed command in a pipe
     if not isinstance(content, dict):
-        where = "stdin" if stdin else f'"{file}"'
         raise Exception(f"no YAML or JSON mapping in {where}")
+
+    # a style takes any key, so it would save the envelope as the style
+    error = content.get("error")
+    if content.get("kind") in JSON_KINDS or (
+        isinstance(error, dict) and error.keys() == {"message"}
+    ):
+        raise Exception(f"{where} holds the output of --json: get it without --json")
+
+    try:
+        # the daemon gets it as JSON
+        sent = json.loads(json.dumps(content, allow_nan=False))
+    except (TypeError, ValueError):
+        sent = None
+    if not same_data(sent, content):
+        raise Exception(
+            f"{where} has a key that is not text, a date or an infinite number: "
+            "put it in quotes"
+        )
     return content
 
 
@@ -388,6 +420,8 @@ def theme_edit(theme: ThemeName | None = None, /) -> object:
 @theme_app.command(name="get")
 def theme_get(theme: ThemeName, /) -> object:
     """Print a theme's theme.yaml content, which theme replace reads.
+
+    Leaves out the comments. theme replace keeps those in theme.yaml.
 
     For example:
 

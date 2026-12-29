@@ -212,8 +212,11 @@ def test_global_get_set_delete(
         pipe("")
         code, failed = run_json(capsys, *command)
         assert code == 1 and "pass --yes to replace" in failed["error"]["message"]
+        # Ctrl+D
+        monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO(b"")))
+        assert main(list(command)) == 1
+        assert "cancelled" in "".join(capsys.readouterr())
         monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO(b"n\n")))
-        capsys.readouterr()
         assert main(list(command)) == 1
         shown = "".join(capsys.readouterr())
         assert f'replace all of {kind} "cli_second"? [y/N]' in shown
@@ -266,9 +269,8 @@ def test_whole_files_need_yes_to_be_replaced(
         ),
     ]
     try:
-        # the first filters replace nothing
         pipe(json.dumps({"filters": [{"name": "a", "expression": "'x' in tags"}]}))
-        assert main(["filters", "set", "-"]) == 0
+        assert main(["filters", "set", "-", "--yes"]) == 0
 
         for get, write, file, change in cases:
             capsys.readouterr()
@@ -316,3 +318,50 @@ def test_get_prints_what_set_reads_without_utf8(
     finally:
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
+
+
+def test_set_refuses_a_style_only_the_writer_sees(
+    pipe: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    create_config_dirs()
+    style = STYLES_DIR / "cli_first.yaml"
+    try:
+        style.write_text("a: 1\n", encoding="utf-8")
+        # as when the daemon has another config folder than the shell
+        monkeypatch.setattr("pimpmyrice.cli.run.STYLES_DIR", tmp_path)
+        pipe("b: 1")
+        code, failed = run_json(capsys, "style", "set", "cli_first", "-")
+        assert code == 1 and "exists: pass --yes" in failed["error"]["message"]
+        assert style.read_text(encoding="utf-8") == "a: 1\n"
+        pipe("b: 1")
+        assert main(["style", "set", "cli_first", "-", "--yes"]) == 0
+        assert yaml.safe_load(style.read_text(encoding="utf-8")) == {"b": 1}
+    finally:
+        style.unlink(missing_ok=True)
+
+
+def test_content_that_would_not_arrive_as_typed(
+    pipe: Callable[[str], None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    def read(text: str) -> Any:
+        pipe(text)
+        return parse("style", "set", "x", "-").style
+
+    assert read('{"a": 1e-3, "b": 1E5}') == {"a": 0.001, "b": 100000.0}
+    # a style may use the names of the envelope
+    for style in ({"kind": "round"}, {"error": {"bg": "#ff0000"}}):
+        assert read(json.dumps(style)) == style
+
+    for text in ("a: {1: web}", "on: 1", "a: 2026-01-01", "a: .inf"):
+        with pytest.raises(Exception, match="put it in quotes"):
+            read(text)
+    for command in (["style", "get-base"], ["style", "get", "cli_gone"]):
+        _, printed = run_json(capsys, *command)
+        with pytest.raises(Exception, match="output of --json"):
+            read(json.dumps(printed))
+
+    # not a file name
+    assert main(["style", "set", "x", "--foo"]) == 2

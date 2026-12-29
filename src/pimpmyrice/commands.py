@@ -187,6 +187,8 @@ class StyleSet(_Command):
     command: Literal["style set"] = "style set"
     name: str
     style: dict[str, Any]
+    # False refuses to write over a style that exists
+    replace: bool = True
 
 
 class StyleDelete(_Command):
@@ -215,6 +217,8 @@ class PaletteSet(_Command):
     command: Literal["palette set"] = "palette set"
     name: str
     palette: PaletteJson
+    # False refuses to write over a palette that exists
+    replace: bool = True
 
 
 class PaletteDelete(_Command):

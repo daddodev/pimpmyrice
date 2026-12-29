@@ -25,7 +25,7 @@ from pimpmyrice import commands as c
 from pimpmyrice.cli.live import ApplyDisplay
 from pimpmyrice.cli.local import Local, run_local
 from pimpmyrice.cli.render import Output, Renderable, render
-from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR, THEME_FILTERS_FILE
+from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR
 from pimpmyrice.dispatch import dispatch
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import set_up_logging
@@ -139,16 +139,21 @@ def confirm(command: c.Command, output: Output) -> None:
         case c.ModuleDelete():
             plural = "module" if len(command.modules) == 1 else "modules"
             what = f"{plural} " + ", ".join(f'"{m}"' for m in command.modules)
-        # a new name replaces nothing
-        case c.StyleSet() if _exists(STYLES_DIR, command.name):
-            verb, what = "replace", f'all of style "{command.name}"'
-        case c.PaletteSet() if _exists(PALETTES_DIR, command.name):
-            verb, what = "replace", f'all of palette "{command.name}"'
+        case c.StyleSet() | c.PaletteSet():
+            is_style = isinstance(command, c.StyleSet)
+            exists = _exists(STYLES_DIR if is_style else PALETTES_DIR, command.name)
+            # The daemon can have another config folder than this shell. It
+            # refuses to replace one that is missing here.
+            command.replace = exists or output.yes
+            if not exists:
+                return
+            kind = "style" if is_style else "palette"
+            verb, what = "replace", f'all of {kind} "{command.name}"'
         case c.ThemeUpdate():
             verb, what = "replace", f'all of theme "{command.theme}"'
         case c.BaseStyleSet():
             verb, what = "replace", "all of the base style"
-        case c.FiltersSet() if THEME_FILTERS_FILE.exists():
+        case c.FiltersSet():
             verb, what = "replace", "every saved filter"
         case _:
             return
@@ -158,8 +163,11 @@ def confirm(command: c.Command, output: Output) -> None:
         raise Exception(
             f"not {verb[:-1]}ing {what}: pass --yes to {verb} without a terminal"
         )
-    # as markup, [y/N] would be a tag and not show
-    answer = output.err.input(f"{verb} {what}? [y/N] ", markup=False)
+    try:
+        # as markup, [y/N] would be a tag and not show
+        answer = output.err.input(f"{verb} {what}? [y/N] ", markup=False)
+    except EOFError:
+        answer = ""
     if answer.strip().lower() not in ("y", "yes"):
         raise Exception("cancelled")
 

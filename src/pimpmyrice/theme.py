@@ -1072,6 +1072,7 @@ class ThemeManager:
         name: str,
         content: dict[str, Any],
         progress: ProgressSink = no_progress,
+        replace: bool = True,
     ) -> None:
         """
         Write `styles/<name>.yaml` or `palettes/<name>.yaml`, new or over the
@@ -1082,6 +1083,7 @@ class ThemeManager:
             name (str): Its name, the file's stem.
             content (dict[str, Any]): The style, or a full palette.
             progress (ProgressSink): Gets each module's progress.
+            replace (bool): Write over a global that exists, or refuse.
 
         Returns:
             None
@@ -1092,7 +1094,10 @@ class ThemeManager:
             except ValidationError as e:
                 raise Exception(f"invalid palette: {validation_message(e)}") from e
         directory = STYLES_DIR if kind == "style" else PALETTES_DIR
-        save_yaml(child_path(directory, name, ".yaml"), content)
+        file = child_path(directory, name, ".yaml")
+        if not replace and file.exists():
+            raise Exception(f'{kind} "{name}" exists: pass --yes to replace it')
+        save_yaml(file, content)
         # reading the file back makes memory match the disk, so the
         # watcher finds nothing to reload
         reload = self.reload_style if kind == "style" else self.reload_palette
