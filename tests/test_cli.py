@@ -3,7 +3,7 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import pytest
 import yaml
@@ -11,7 +11,14 @@ from rich.logging import RichHandler
 
 from pimpmyrice import commands as c
 from pimpmyrice.cli.app import app, main
-from pimpmyrice.config_paths import MODULES_DIR, PALETTES_DIR, STYLES_DIR
+from pimpmyrice.config_paths import (
+    BASE_STYLE_FILE,
+    MODULES_DIR,
+    PALETTES_DIR,
+    STYLES_DIR,
+    THEME_FILTERS_FILE,
+    THEMES_DIR,
+)
 from pimpmyrice.files import create_config_dirs
 from pimpmyrice.theme_store import ThemeStore
 from tests.helpers import example_theme, palette, write_module
@@ -142,6 +149,21 @@ def test_json_output(themes: ThemeStore, capsys: pytest.CaptureFixture[str]) -> 
     assert 'did you mean "cli_renamed"' in failed["error"]["message"]
 
 
+class Terminal(io.TextIOWrapper):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def pipe(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Sets what the next command reads from a stdin that is no terminal."""
+
+    def set_stdin(text: str) -> None:
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(text.encode())))
+
+    return set_stdin
+
+
 @pytest.mark.parametrize(
     ("kind", "folder", "content"),
     [
@@ -154,12 +176,10 @@ def test_global_get_set_delete(
     folder: Path,
     content: dict[str, Any],
     tmp_path: Path,
+    pipe: Callable[[str], None],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def pipe(text: str) -> None:
-        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(text.encode())))
-
     create_config_dirs()
     source = tmp_path / "source.json"
     source.write_text(json.dumps(content))
@@ -184,6 +204,26 @@ def test_global_get_set_delete(
         assert code == 1 and "gone.yaml" in failed["error"]["message"]
         assert second.read_text() == first.read_text()
 
+        # replacing one asks, or needs --yes
+        old = second.read_text()
+        other = {**content, "normal": {"bg": "#abcdef", "fg": "#000000"}}
+        source.write_text(json.dumps(other))
+        command = (kind, "set", "cli_second", str(source))
+        pipe("")
+        code, failed = run_json(capsys, *command)
+        assert code == 1 and "pass --yes to replace" in failed["error"]["message"]
+        monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO(b"n\n")))
+        capsys.readouterr()
+        assert main(list(command)) == 1
+        shown = "".join(capsys.readouterr())
+        assert f'replace all of {kind} "cli_second"? [y/N]' in shown
+        assert second.read_text() == old
+        monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO(b"y\n")))
+        assert main(list(command)) == 0
+        assert yaml.safe_load(second.read_text()) == other
+        assert main(["--yes", kind, "set", "cli_second", str(source)]) == 0
+
+        pipe("")
         code, failed = run_json(capsys, kind, "delete", "cli_first")
         assert code == 1 and "pass --yes" in failed["error"]["message"]
         assert first.exists()
@@ -193,3 +233,64 @@ def test_global_get_set_delete(
     finally:
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
+
+
+def test_whole_files_need_yes_to_be_replaced(
+    themes: ThemeStore,
+    pipe: Callable[[str], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    themes.save(example_theme("cli_theme", tags={"warm"}))
+    # writes the default base style
+    assert main(["style", "get-base"]) == 0
+    base_style = BASE_STYLE_FILE.read_text()
+    THEME_FILTERS_FILE.unlink(missing_ok=True)
+    cases: list[tuple[list[str], list[str], Path, dict[str, Any]]] = [
+        (
+            ["theme", "get", "cli_theme"],
+            ["theme", "replace", "cli_theme", "-"],
+            THEMES_DIR / "cli_theme" / "theme.yaml",
+            {"tags": ["cold"]},
+        ),
+        (
+            ["style", "get-base"],
+            ["style", "set-base", "-"],
+            BASE_STYLE_FILE,
+            {"cli": 1},
+        ),
+        (
+            ["filters", "get"],
+            ["filters", "set", "-"],
+            THEME_FILTERS_FILE,
+            {"filters": [{"name": "b", "expression": ""}]},
+        ),
+    ]
+    try:
+        # the first filters replace nothing
+        pipe(json.dumps({"filters": [{"name": "a", "expression": "'x' in tags"}]}))
+        assert main(["filters", "set", "-"]) == 0
+
+        for get, write, file, change in cases:
+            capsys.readouterr()
+            assert main(get) == 0
+            changed = {**yaml.safe_load(capsys.readouterr().out), **change}
+            old = file.read_text()
+
+            pipe(json.dumps(changed))
+            code, failed = run_json(capsys, *write)
+            assert code == 1 and "pass --yes to replace" in failed["error"]["message"]
+            assert file.read_text() == old
+
+            pipe(json.dumps(changed))
+            assert main([*write, "--yes"]) == 0
+            capsys.readouterr()
+            assert main(get) == 0
+            assert yaml.safe_load(capsys.readouterr().out) == changed
+
+        # a file for something else
+        pipe(json.dumps({"border": {"radius": 1}}))
+        code, failed = run_json(capsys, "filters", "set", "-", "--yes")
+        assert code == 1 and "invalid filters: border" in failed["error"]["message"]
+    finally:
+        BASE_STYLE_FILE.write_text(base_style)
+        THEME_FILTERS_FILE.unlink(missing_ok=True)

@@ -19,6 +19,7 @@ from rich.text import Text
 from pimpmyrice.cli.local import CompletionsInstalled, DaemonPairing
 from pimpmyrice.results import (
     ApplyResult,
+    BaseStyleResult,
     DaemonStatus,
     ExportResult,
     GenResult,
@@ -28,8 +29,11 @@ from pimpmyrice.results import (
     PaletteColor,
     PalettesResult,
     StylesResult,
+    ThemeFileResult,
+    ThemeFiltersResult,
     ThemeListResult,
     ThemeShowResult,
+    ThemeUpdateResult,
 )
 
 Renderable = BaseModel | str | None
@@ -87,8 +91,8 @@ def _plain(*lines: str) -> str:
 def _render(result: Renderable, output: Output) -> RenderableType | str | None:
     rich = output.rich
     match result:
-        case None | ApplyResult():
-            # an apply reports on stderr, with the progress
+        case None | ApplyResult() | ThemeUpdateResult():
+            # a save and an apply report on stderr, with the progress
             return None
         case str():
             return result
@@ -104,10 +108,16 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
             )
         case NameListResult():
             return _name_list(result) if rich else _plain(*result.names)
-        case StylesResult():
-            return _yaml(result.styles)
-        case PalettesResult():
-            return _yaml(result.palettes)
+        # `pimp` asks for one style or palette
+        case StylesResult(styles=named) | PalettesResult(palettes=named):
+            [content] = named.values()
+            return _yaml(content)
+        case BaseStyleResult():
+            return _yaml(result.style)
+        case ThemeFileResult():
+            return _yaml(result.file)
+        case ThemeFiltersResult():
+            return _yaml(result.model_dump(exclude={"kind"}))
         case ModuleListResult():
             return _module_list(result, rich)
         case ThemeShowResult():
@@ -128,11 +138,10 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
     return _plain(str(result))
 
 
-def _yaml(named: dict[str, dict[str, Any]]) -> str:
-    """The content of the one style or palette `get` asked for."""
+def _yaml(content: dict[str, Any]) -> str:
+    """YAML that the command which writes the content reads back."""
     import yaml
 
-    [content] = named.values()
     return yaml.safe_dump(
         content, sort_keys=False, allow_unicode=True, width=float("inf")
     )

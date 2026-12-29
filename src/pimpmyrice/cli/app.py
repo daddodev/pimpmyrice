@@ -192,6 +192,10 @@ module_app = App(
     name="module",
     help="Install and manage modules.\n\nFor example: pimp module install kitty",
 )
+filters_app = App(
+    name="filters",
+    help="Read and replace the saved theme filters.\n\nFor example: pimp filters get",
+)
 daemon_app = App(
     name="daemon",
     help="Start, stop, inspect and pair the daemon, and start it at login.\n\n"
@@ -209,10 +213,29 @@ for sub_app in (
     palette_app,
     tags_app,
     module_app,
+    filters_app,
     daemon_app,
     completions_app,
 ):
     app.command(sub_app)
+
+
+def _read_content(file: str | Path) -> dict[str, Any]:
+    """The mapping in a YAML or JSON file, or on stdin for "-"."""
+    import sys
+
+    import yaml
+
+    from pimpmyrice.files import YAML_LOADER
+
+    stdin = str(file) == "-"
+    data = sys.stdin.buffer.read() if stdin else Path(file).read_bytes()
+    content = yaml.load(data, Loader=YAML_LOADER)
+    # also when it is empty, as after a failed command in a pipe
+    if not isinstance(content, dict):
+        where = "stdin" if stdin else f'"{file}"'
+        raise Exception(f"no YAML or JSON mapping in {where}")
+    return content
 
 
 # --- theme ---
@@ -360,6 +383,57 @@ def theme_edit(theme: ThemeName | None = None, /) -> object:
     from pimpmyrice.cli import local
 
     return local.Edit(kind="theme", name=theme)
+
+
+@theme_app.command(name="get")
+def theme_get(theme: ThemeName, /) -> object:
+    """Print a theme's theme.yaml content, which theme replace reads.
+
+    For example:
+
+        pimp theme get nord
+        pimp theme get nord > nord.yaml
+
+    Parameters
+    ----------
+    theme
+        Theme to print.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeFileGet(theme=theme)
+
+
+@theme_app.command(name="replace")
+def theme_replace(
+    theme: ThemeName,
+    file: Annotated[str | Path, CONTENT_FILE],
+    /,
+    *,
+    apply: Annotated[bool, Parameter(help="Apply the theme once saved.")] = False,
+) -> object:
+    """Replace all of a theme's theme.yaml content.
+
+    What the file leaves out is gone from the theme. Relative wallpaper paths
+    name files in the theme's folder, and an image elsewhere is copied in.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    For example:
+
+        pimp theme replace nord nord.yaml
+        pimp theme replace nord - --yes --apply < nord.yaml
+
+    Parameters
+    ----------
+    theme
+        Theme to replace.
+    file
+        YAML or JSON file with its content, or - for stdin.
+    """
+    from pimpmyrice import commands as c
+
+    return c.ThemeUpdate(theme=theme, file=_read_content(file), apply=apply)
 
 
 @theme_app.command(name="regen")
@@ -614,24 +688,6 @@ def mode_list() -> object:
 # --- style and palette ---
 
 
-def _read_content(file: str | Path) -> dict[str, Any]:
-    """The style or palette in a YAML or JSON file, or on stdin for "-"."""
-    import sys
-
-    import yaml
-
-    from pimpmyrice.files import YAML_LOADER
-
-    stdin = str(file) == "-"
-    data = sys.stdin.buffer.read() if stdin else Path(file).read_bytes()
-    content = yaml.load(data, Loader=YAML_LOADER)
-    # also when it is empty, as after a failed command in a pipe
-    if not isinstance(content, dict):
-        where = "stdin" if stdin else f'"{file}"'
-        raise Exception(f"no YAML or JSON mapping in {where}")
-    return content
-
-
 @style_app.command(name="list")
 def style_list() -> object:
     """List the global styles.
@@ -691,14 +747,15 @@ def style_set(
     file: Annotated[str | Path, CONTENT_FILE],
     /,
 ) -> object:
-    """Write a global style, new or over the old one.
+    """Write a global style, and apply the current theme when it links it.
 
-    Applies the current theme when it links the style.
+    Asks before it replaces all of a style that exists. Without a terminal,
+    that needs --yes.
 
     For example:
 
         pimp style set rounded rounded.yaml
-        echo '{"border": {"radius": 10}}' | pimp style set rounded -
+        echo '{"border": {"radius": 10}}' | pimp style set rounded - --yes
 
     Parameters
     ----------
@@ -710,6 +767,42 @@ def style_set(
     from pimpmyrice import commands as c
 
     return c.StyleSet(name=style, style=_read_content(file))
+
+
+@style_app.command(name="get-base")
+def style_get_base() -> object:
+    """Print the base style as YAML, which style set-base reads.
+
+    For example:
+
+        pimp style get-base > base.yaml
+    """
+    from pimpmyrice import commands as c
+
+    return c.BaseStyleGet()
+
+
+@style_app.command(name="set-base")
+def style_set_base(file: Annotated[str | Path, CONTENT_FILE], /) -> object:
+    """Replace all of the base style, and apply the current theme.
+
+    What the file leaves out is gone from the base style.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    For example:
+
+        pimp style set-base base.yaml
+        pimp style set-base - --yes < base.yaml
+
+    Parameters
+    ----------
+    file
+        YAML or JSON file with its content, or - for stdin.
+    """
+    from pimpmyrice import commands as c
+
+    return c.BaseStyleSet(style=_read_content(file))
 
 
 @style_app.command(name="delete")
@@ -798,9 +891,10 @@ def palette_set(
     file: Annotated[str | Path, CONTENT_FILE],
     /,
 ) -> object:
-    """Write a global palette, new or over the old one.
+    """Write a global palette, and apply the current theme when it links it.
 
-    It needs every color. Applies the current theme when it links the palette.
+    It needs every color. Asks before it replaces a palette that exists.
+    Without a terminal, that needs --yes.
 
     For example:
 
@@ -1136,6 +1230,52 @@ def module_rewrite(
     return c.ModuleRewrite(modules=modules or [], name=name)
 
 
+# --- filters ---
+
+
+@filters_app.command(name="get")
+def filters_get() -> object:
+    """Print the saved theme filters as YAML, which filters set reads.
+
+    For example:
+
+        pimp filters get
+    """
+    from pimpmyrice import commands as c
+
+    return c.FiltersGet()
+
+
+@filters_app.command(name="set")
+def filters_set(file: Annotated[str | Path, CONTENT_FILE], /) -> object:
+    """Replace every saved theme filter.
+
+    A filter the file leaves out is gone.
+
+    Asks first in a terminal. Without a terminal, needs --yes.
+
+    For example:
+
+        pimp filters get > filters.yaml
+        pimp filters set filters.yaml
+
+    Parameters
+    ----------
+    file
+        YAML or JSON file with the filters, or - for stdin.
+    """
+    from pydantic import ValidationError
+
+    from pimpmyrice import commands as c
+    from pimpmyrice.utils import validation_message
+
+    content = _read_content(file)
+    try:
+        return c.FiltersSet.model_validate(content)
+    except ValidationError as e:
+        raise Exception(f"invalid filters: {validation_message(e)}") from e
+
+
 # --- info ---
 
 
@@ -1391,7 +1531,9 @@ def launcher(
     ] = False,
     yes: Annotated[
         bool,
-        Parameter(name=["--yes", "-y"], group=GLOBAL, help="Delete without asking."),
+        Parameter(
+            name=["--yes", "-y"], group=GLOBAL, help="Delete or replace without asking."
+        ),
     ] = False,
 ) -> int:
     from rich.console import Console
