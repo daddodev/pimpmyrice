@@ -1095,7 +1095,8 @@ class ThemeManager:
                 raise Exception(f"invalid palette: {validation_message(e)}") from e
         directory = STYLES_DIR if kind == "style" else PALETTES_DIR
         file = child_path(directory, name, ".yaml")
-        if not replace and file.exists():
+        # a .json that was not migrated yet is the same global
+        if not replace and (file.exists() or file.with_suffix(".json").exists()):
             raise Exception(f'{kind} "{name}" exists: pass --yes to replace it')
         save_yaml(file, content)
         # reading the file back makes memory match the disk, so the

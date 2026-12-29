@@ -23,8 +23,15 @@ from cyclopts.completion._engine import CompletionContext
 from pimpmyrice import completion_data as data
 
 Shell = Literal["bash", "zsh", "fish"]
-# the `kind` of the results that hold what a command such as `style set` reads
-JSON_KINDS = ("styles", "palettes", "base_style", "theme_file", "theme_filters")
+# the `kind` of the results that hold what a command such as `style set` reads,
+# and the key they hold it under
+JSON_RESULTS = (
+    ("styles", "styles"),
+    ("palettes", "palettes"),
+    ("base_style", "style"),
+    ("theme_file", "file"),
+    ("theme_filters", "filters"),
+)
 Candidates = list[tuple[str, str]]
 
 
@@ -252,8 +259,9 @@ def _read_content(file: str | Path) -> dict[str, Any]:
 
     # a style takes any key, so it would save the envelope as the style
     error = content.get("error")
-    if content.get("kind") in JSON_KINDS or (
-        isinstance(error, dict) and error.keys() == {"message"}
+    failed = isinstance(error, dict) and error.keys() == {"message"}
+    if (failed and content.keys() <= {"error", "result"}) or any(
+        content.get("kind") == kind and key in content for kind, key in JSON_RESULTS
     ):
         raise Exception(f"{where} holds the output of --json: get it without --json")
 
@@ -264,8 +272,8 @@ def _read_content(file: str | Path) -> dict[str, Any]:
         sent = None
     if not same_data(sent, content):
         raise Exception(
-            f"{where} has a key that is not text, a date or an infinite number: "
-            "put it in quotes"
+            f"{where} has something JSON cannot hold, such as a date, .inf or a "
+            "number as a key: put it in quotes"
         )
     return content
 

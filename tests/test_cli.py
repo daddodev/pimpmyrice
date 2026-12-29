@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -20,6 +21,7 @@ from pimpmyrice.config_paths import (
     THEMES_DIR,
 )
 from pimpmyrice.files import create_config_dirs
+from pimpmyrice.theme import ThemeManager
 from pimpmyrice.theme_store import ThemeStore
 from tests.helpers import example_theme, palette, write_module
 
@@ -327,6 +329,7 @@ def test_set_refuses_a_style_only_the_writer_sees(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     create_config_dirs()
+    tm = ThemeManager()
     style = STYLES_DIR / "cli_first.yaml"
     try:
         style.write_text("a: 1\n", encoding="utf-8")
@@ -336,6 +339,11 @@ def test_set_refuses_a_style_only_the_writer_sees(
         code, failed = run_json(capsys, "style", "set", "cli_first", "-")
         assert code == 1 and "exists: pass --yes" in failed["error"]["message"]
         assert style.read_text(encoding="utf-8") == "a: 1\n"
+        old_format = style.with_suffix(".json")
+        style.rename(old_format)
+        with pytest.raises(Exception, match="exists: pass --yes"):
+            asyncio.run(tm.save_global("style", "cli_first", {"b": 1}, replace=False))
+        old_format.rename(style)
         pipe("b: 1")
         assert main(["style", "set", "cli_first", "-", "--yes"]) == 0
         assert yaml.safe_load(style.read_text(encoding="utf-8")) == {"b": 1}
@@ -352,7 +360,10 @@ def test_content_that_would_not_arrive_as_typed(
 
     assert read('{"a": 1e-3, "b": 1E5}') == {"a": 0.001, "b": 100000.0}
     # a style may use the names of the envelope
-    for style in ({"kind": "round"}, {"error": {"bg": "#ff0000"}}):
+    for style in (
+        {"kind": "palettes", "border": 1},
+        {"error": {"message": "#ff0000"}, "border": 1},
+    ):
         assert read(json.dumps(style)) == style
 
     for text in ("a: {1: web}", "on: 1", "a: 2026-01-01", "a: .inf"):
