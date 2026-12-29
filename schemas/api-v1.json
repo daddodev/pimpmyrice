@@ -2775,6 +2775,10 @@
         },
         "palette": {
           "$ref": "#/$defs/Palette"
+        },
+        "replace": {
+          "default": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -3362,6 +3366,10 @@
         "style": {
           "additionalProperties": true,
           "type": "object"
+        },
+        "replace": {
+          "default": true,
+          "type": "boolean"
         }
       },
       "required": [

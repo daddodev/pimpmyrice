@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 from contextlib import contextmanager, redirect_stdout
+from pathlib import Path
 from typing import Any, Iterator
 
 from cyclopts.exceptions import CycloptsError
@@ -24,10 +25,11 @@ from pimpmyrice import commands as c
 from pimpmyrice.cli.live import ApplyDisplay
 from pimpmyrice.cli.local import Local, run_local
 from pimpmyrice.cli.render import Output, Renderable, render
+from pimpmyrice.config_paths import PALETTES_DIR, STYLES_DIR
 from pimpmyrice.dispatch import dispatch
 from pimpmyrice.exceptions import CommandFailed
 from pimpmyrice.logger import set_up_logging
-from pimpmyrice.results import ApplyResult, GenResult
+from pimpmyrice.results import ApplyResult, GenResult, ThemeUpdateResult
 
 log = logging.getLogger(__name__)
 
@@ -109,9 +111,15 @@ def _print_json_error(message: str, result: Renderable = None) -> None:
     sys.stdout.flush()
 
 
-def confirm_delete(command: c.Command, output: Output) -> None:
+def _exists(directory: Path, name: str) -> bool:
+    """Whether a global style or palette exists, also as a .json to migrate."""
+    return any((directory / f"{name}{s}").exists() for s in (".yaml", ".json"))
+
+
+def confirm(command: c.Command, output: Output) -> None:
     """
-    Ask before a delete. Without a terminal, a delete needs --yes.
+    Ask before a command deletes something or replaces a whole file. Without
+    a terminal, it needs --yes.
 
     Args:
         command (Command): The command about to run.
@@ -120,19 +128,46 @@ def confirm_delete(command: c.Command, output: Output) -> None:
     Raises:
         Exception: If the user declines, or there is no terminal to ask in.
     """
+    verb = "delete"
     match command:
         case c.ThemeDelete():
             what = f'theme "{command.theme}"'
+        case c.StyleDelete():
+            what = f'style "{command.name}"'
+        case c.PaletteDelete():
+            what = f'palette "{command.name}"'
         case c.ModuleDelete():
             plural = "module" if len(command.modules) == 1 else "modules"
             what = f"{plural} " + ", ".join(f'"{m}"' for m in command.modules)
+        case c.StyleSet() | c.PaletteSet():
+            is_style = isinstance(command, c.StyleSet)
+            exists = _exists(STYLES_DIR if is_style else PALETTES_DIR, command.name)
+            # The daemon can have another config folder than this shell. It
+            # refuses to replace one that is missing here.
+            command.replace = exists or output.yes
+            if not exists:
+                return
+            kind = "style" if is_style else "palette"
+            verb, what = "replace", f'all of {kind} "{command.name}"'
+        case c.ThemeUpdate():
+            verb, what = "replace", f'all of theme "{command.theme}"'
+        case c.BaseStyleSet():
+            verb, what = "replace", "all of the base style"
+        case c.FiltersSet():
+            verb, what = "replace", "every saved filter"
         case _:
             return
     if output.yes:
         return
     if not sys.stdin.isatty():
-        raise Exception(f"not deleting {what}: pass --yes to delete without a terminal")
-    answer = output.err.input(f"delete {what}? [y/N] ")
+        raise Exception(
+            f"not {verb[:-1]}ing {what}: pass --yes to {verb} without a terminal"
+        )
+    try:
+        # as markup, [y/N] would be a tag and not show
+        answer = output.err.input(f"{verb} {what}? [y/N] ", markup=False)
+    except EOFError:
+        answer = ""
     if answer.strip().lower() not in ("y", "yes"):
         raise Exception("cancelled")
 
@@ -140,7 +175,7 @@ def confirm_delete(command: c.Command, output: Output) -> None:
 def _applied(result: Renderable) -> ApplyResult | None:
     if isinstance(result, ApplyResult):
         return result
-    if isinstance(result, GenResult):
+    if isinstance(result, (GenResult, ThemeUpdateResult)):
         return result.applied
     return None
 
@@ -160,23 +195,20 @@ def launch(app: Any, tokens: tuple[str, ...], output: Output) -> int:
     handler = set_up_logging(
         output.err, logging.DEBUG if output.verbose else logging.INFO
     )
-    try:
-        planned = app(tokens)
-    except CycloptsError as e:
-        return usage_error(e, output.json)
-    if planned is None:
-        # help or the version
-        return 0
-
     errors = ErrorLog()
     logging.getLogger().addHandler(errors)
     display: ApplyDisplay | None = None
     try:
+        # inside the try: a command function can fail to read a file
+        planned = app(tokens)
+        if planned is None:
+            # help or the version
+            return 0
         result: Renderable
         if isinstance(planned, Local):
             result = run_local(planned, output.verbose)
         else:
-            confirm_delete(planned, output)
+            confirm(planned, output)
             if not output.json:
                 display = ApplyDisplay(output.err, handler, output.verbose)
             with stdout_to_stderr():
@@ -190,6 +222,8 @@ def launch(app: Any, tokens: tuple[str, ...], output: Output) -> int:
             _print_json_error("\n".join(errors.messages), result)
             return EXIT_FAILED
         render(result, output)
+    except CycloptsError as e:
+        return usage_error(e, output.json)
     except Exception as e:
         failed = e.result if isinstance(e, CommandFailed) else None
         if display is not None:

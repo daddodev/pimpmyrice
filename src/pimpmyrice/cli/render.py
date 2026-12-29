@@ -9,6 +9,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 from rich.console import Console, Group, RenderableType
@@ -18,6 +19,7 @@ from rich.text import Text
 from pimpmyrice.cli.local import CompletionsInstalled, DaemonPairing
 from pimpmyrice.results import (
     ApplyResult,
+    BaseStyleResult,
     DaemonStatus,
     ExportResult,
     GenResult,
@@ -25,8 +27,13 @@ from pimpmyrice.results import (
     ModuleListResult,
     NameListResult,
     PaletteColor,
+    PalettesResult,
+    StylesResult,
+    ThemeFileResult,
+    ThemeFiltersResult,
     ThemeListResult,
     ThemeShowResult,
+    ThemeUpdateResult,
 )
 
 Renderable = BaseModel | str | None
@@ -84,8 +91,8 @@ def _plain(*lines: str) -> str:
 def _render(result: Renderable, output: Output) -> RenderableType | str | None:
     rich = output.rich
     match result:
-        case None | ApplyResult():
-            # an apply reports on stderr, with the progress
+        case None | ApplyResult() | ThemeUpdateResult():
+            # a save and an apply report on stderr, with the progress
             return None
         case str():
             return result
@@ -101,6 +108,16 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
             )
         case NameListResult():
             return _name_list(result) if rich else _plain(*result.names)
+        # `pimp` asks for one style or palette
+        case StylesResult(styles=named) | PalettesResult(palettes=named):
+            [content] = named.values()
+            return _yaml(content)
+        case BaseStyleResult():
+            return _yaml(result.style)
+        case ThemeFileResult():
+            return _yaml(result.file)
+        case ThemeFiltersResult():
+            return _yaml(result.model_dump(exclude={"kind"}))
         case ModuleListResult():
             return _module_list(result, rich)
         case ThemeShowResult():
@@ -119,6 +136,18 @@ def _render(result: Renderable, output: Output) -> RenderableType | str | None:
                 lines.append("removed the old script in the oh-my-zsh cache")
             return _plain(*lines)
     return _plain(str(result))
+
+
+def _yaml(content: dict[str, Any]) -> str:
+    """YAML that the command which writes the content reads back."""
+    import yaml
+
+    # a Windows pipe has the code page's encoding, which nothing reads back as
+    # YAML: escapes keep the text ASCII there
+    utf8 = sys.stdout.encoding.lower().replace("-", "") == "utf8"
+    return yaml.safe_dump(
+        content, sort_keys=False, allow_unicode=utf8, width=float("inf")
+    )
 
 
 def _theme_list(result: ThemeListResult) -> RenderableType:
