@@ -142,8 +142,11 @@ def _yaml(content: dict[str, Any]) -> str:
     """YAML that the command which writes the content reads back."""
     import yaml
 
+    # a Windows pipe has the code page's encoding, which nothing reads back as
+    # YAML: escapes keep the text ASCII there
+    utf8 = sys.stdout.encoding.lower().replace("-", "") == "utf8"
     return yaml.safe_dump(
-        content, sort_keys=False, allow_unicode=True, width=float("inf")
+        content, sort_keys=False, allow_unicode=utf8, width=float("inf")
     )
 
 

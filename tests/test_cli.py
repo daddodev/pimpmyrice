@@ -194,7 +194,7 @@ def test_global_get_set_delete(
         # what get prints, set reads back
         pipe(printed)
         assert main([kind, "set", "cli_second", "-"]) == 0
-        assert second.read_text() == first.read_text()
+        assert second.read_text(encoding="utf-8") == first.read_text(encoding="utf-8")
 
         # nothing on stdin, as after a failed get, keeps the old content
         pipe("")
@@ -202,10 +202,10 @@ def test_global_get_set_delete(
         assert code == 1 and "mapping in stdin" in failed["error"]["message"]
         code, failed = run_json(capsys, kind, "set", "cli_second", "gone.yaml")
         assert code == 1 and "gone.yaml" in failed["error"]["message"]
-        assert second.read_text() == first.read_text()
+        assert second.read_text(encoding="utf-8") == first.read_text(encoding="utf-8")
 
         # replacing one asks, or needs --yes
-        old = second.read_text()
+        old = second.read_text(encoding="utf-8")
         other = {**content, "normal": {"bg": "#abcdef", "fg": "#000000"}}
         source.write_text(json.dumps(other))
         command = (kind, "set", "cli_second", str(source))
@@ -217,10 +217,10 @@ def test_global_get_set_delete(
         assert main(list(command)) == 1
         shown = "".join(capsys.readouterr())
         assert f'replace all of {kind} "cli_second"? [y/N]' in shown
-        assert second.read_text() == old
+        assert second.read_text(encoding="utf-8") == old
         monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO(b"y\n")))
         assert main(list(command)) == 0
-        assert yaml.safe_load(second.read_text()) == other
+        assert yaml.safe_load(second.read_text(encoding="utf-8")) == other
         assert main(["--yes", kind, "set", "cli_second", str(source)]) == 0
 
         pipe("")
@@ -243,7 +243,7 @@ def test_whole_files_need_yes_to_be_replaced(
     themes.save(example_theme("cli_theme", tags={"warm"}))
     # writes the default base style
     assert main(["style", "get-base"]) == 0
-    base_style = BASE_STYLE_FILE.read_text()
+    base_style = BASE_STYLE_FILE.read_text(encoding="utf-8")
     THEME_FILTERS_FILE.unlink(missing_ok=True)
     cases: list[tuple[list[str], list[str], Path, dict[str, Any]]] = [
         (
@@ -274,12 +274,12 @@ def test_whole_files_need_yes_to_be_replaced(
             capsys.readouterr()
             assert main(get) == 0
             changed = {**yaml.safe_load(capsys.readouterr().out), **change}
-            old = file.read_text()
+            old = file.read_text(encoding="utf-8")
 
             pipe(json.dumps(changed))
             code, failed = run_json(capsys, *write)
             assert code == 1 and "pass --yes to replace" in failed["error"]["message"]
-            assert file.read_text() == old
+            assert file.read_text(encoding="utf-8") == old
 
             pipe(json.dumps(changed))
             assert main([*write, "--yes"]) == 0
@@ -292,5 +292,27 @@ def test_whole_files_need_yes_to_be_replaced(
         code, failed = run_json(capsys, "filters", "set", "-", "--yes")
         assert code == 1 and "invalid filters: border" in failed["error"]["message"]
     finally:
-        BASE_STYLE_FILE.write_text(base_style)
+        BASE_STYLE_FILE.write_text(base_style, encoding="utf-8")
         THEME_FILTERS_FILE.unlink(missing_ok=True)
+
+
+def test_get_prints_what_set_reads_without_utf8(
+    pipe: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_config_dirs()
+    first, second = STYLES_DIR / "cli_first.yaml", STYLES_DIR / "cli_second.yaml"
+    try:
+        pipe('{"é": "日本"}')
+        assert main(["style", "set", "cli_first", "-"]) == 0
+        # a pipe on Windows
+        printed = io.BytesIO()
+        with monkeypatch.context() as patch:
+            patch.setattr("sys.stdout", io.TextIOWrapper(printed, encoding="cp1252"))
+            assert main(["style", "get", "cli_first"]) == 0
+            text = printed.getvalue().decode("ascii")
+        pipe(text)
+        assert main(["style", "set", "cli_second", "-"]) == 0
+        assert yaml.safe_load(second.read_text(encoding="utf-8")) == {"é": "日本"}
+    finally:
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
